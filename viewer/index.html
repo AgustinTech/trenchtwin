@@ -1,0 +1,1135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>TrenchTwin Viewer</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0b0f14;
+    --surface: #121923;
+    --surface-2: #19232f;
+    --glass: rgba(14, 20, 28, 0.86);
+    --line: #263243;
+    --text: #e6edf3;
+    --muted: #8fa0b5;
+    --accent: #4fd1ff;
+    --accent-ink: #04202b;
+    --ok: #3ddc84;
+    --warn: #ffb020;
+    --err: #ff6b6b;
+    --info: #5aa9ff;
+    --measure: #ffd54a;
+    --gutter: 12px;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body {
+    height: 100%; margin: 0; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    -webkit-text-size-adjust: 100%;
+  }
+  #app {
+    position: fixed; inset: 0; display: grid;
+    grid-template-columns: minmax(0, 1fr) 340px;
+  }
+  #app:not(.panel-open) { grid-template-columns: minmax(0, 1fr); }
+  #app:not(.panel-open) #panel { display: none; }
+
+  /* ---- stage ---- */
+  #stage { position: relative; min-width: 0; min-height: 0; overflow: hidden; background: var(--bg); }
+  #gl { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
+  #labels { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+  .dlabel {
+    position: absolute; left: 0; top: 0; padding: 2px 9px; border-radius: 999px;
+    background: rgba(10, 14, 20, 0.88); border: 1px solid var(--measure); color: #ffe9a6;
+    font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; will-change: transform;
+  }
+  #top {
+    position: absolute; top: var(--gutter); left: var(--gutter); right: var(--gutter);
+    display: flex; flex-direction: column; align-items: flex-start; gap: 8px; pointer-events: none;
+  }
+  #toolbar {
+    display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; pointer-events: auto;
+    background: var(--glass); border: 1px solid var(--line); border-radius: 12px;
+    -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  }
+  .btn {
+    appearance: none; -webkit-appearance: none; font: inherit; font-weight: 500; color: var(--text);
+    background: var(--surface-2); border: 1px solid var(--line); border-radius: 8px;
+    padding: 6px 12px; min-height: 38px; cursor: pointer; touch-action: manipulation;
+  }
+  .btn:hover { border-color: #3a4b61; }
+  .btn:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .btn[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+  .btn.small { min-height: 30px; padding: 3px 10px; font-size: 13px; }
+  #hint {
+    pointer-events: none; padding: 6px 12px; border-radius: 999px; font-weight: 500;
+    background: var(--glass); border: 1px solid var(--measure); color: #ffe9a6;
+  }
+  #legend {
+    position: absolute; left: var(--gutter); bottom: var(--gutter); width: 190px; padding: 8px 10px;
+    background: var(--glass); border: 1px solid var(--line); border-radius: 10px; font-size: 12px; color: var(--muted);
+    pointer-events: none;
+  }
+  #legend .bar { height: 8px; border-radius: 4px; margin: 6px 0 4px; }
+  #legend .ends { display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; color: var(--text); }
+  #toasts {
+    position: absolute; left: 50%; bottom: var(--gutter); transform: translateX(-50%);
+    width: min(520px, calc(100% - 2 * var(--gutter))); display: flex; flex-direction: column; gap: 6px; pointer-events: none;
+  }
+  .toast {
+    pointer-events: auto; display: flex; gap: 10px; align-items: flex-start; padding: 8px 10px;
+    background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--warn); border-radius: 8px;
+  }
+  .toast.error { border-left-color: var(--err); }
+  .toast.info { border-left-color: var(--info); }
+  .toast span { flex: 1; overflow-wrap: anywhere; }
+  .toast button { background: none; border: 0; color: var(--muted); font-size: 18px; line-height: 1; cursor: pointer; padding: 0 4px; }
+
+  #overlay {
+    position: absolute; inset: 0; display: grid; place-items: center; padding: var(--gutter);
+    background: rgba(11, 15, 20, 0.82); z-index: 5;
+  }
+  .ov-card {
+    width: min(460px, 100%); padding: 20px; background: var(--surface); border: 1px solid var(--line);
+    border-radius: 14px; text-align: center;
+  }
+  .ov-card h1 { margin: 0 0 6px; font-size: 18px; }
+  .ov-card p { margin: 0 0 14px; color: var(--muted); overflow-wrap: anywhere; }
+  .ov-card.error h1 { color: var(--err); }
+  .spinner {
+    width: 26px; height: 26px; margin: 0 auto 12px; border-radius: 50%;
+    border: 3px solid var(--line); border-top-color: var(--accent); animation: spin 0.9s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+  #drop {
+    position: absolute; inset: var(--gutter); z-index: 6; display: grid; place-items: center; pointer-events: none;
+    border: 2px dashed var(--accent); border-radius: 16px; background: rgba(79, 209, 255, 0.1);
+    font-size: 18px; font-weight: 600; color: var(--accent);
+  }
+
+  /* ---- side panel ---- */
+  #panel { background: var(--surface); border-left: 1px solid var(--line); overflow: auto; min-height: 0; padding-bottom: 12px; }
+  .p-head { padding: 14px 16px 10px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--surface); z-index: 1; }
+  .brand { font-weight: 700; letter-spacing: 0.02em; }
+  .brand b { color: var(--accent); }
+  .muted { color: var(--muted); }
+  #source { font-size: 12px; overflow-wrap: anywhere; }
+  .card { padding: 14px 16px; border-bottom: 1px solid var(--line); }
+  .card h2 {
+    margin: 0 0 8px; font-size: 12px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted);
+    display: flex; align-items: center; gap: 8px;
+  }
+  .kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 0; }
+  .kv dt { color: var(--muted); }
+  .kv dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .badge { padding: 1px 8px; border-radius: 999px; font-size: 12px; letter-spacing: 0.04em; color: #08121a; background: var(--muted); }
+  .badge.pass { background: var(--ok); }
+  .badge.fail { background: var(--err); }
+  .issues { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .issue {
+    --sev: var(--muted); display: grid; grid-template-columns: 1fr; gap: 2px; padding: 8px 10px;
+    background: var(--surface-2); border-left: 3px solid var(--sev); border-radius: 6px;
+  }
+  .issue.sev-error { --sev: var(--err); }
+  .issue.sev-warning { --sev: var(--warn); }
+  .issue.sev-info { --sev: var(--info); }
+  .issue .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; }
+  .issue .code { font-weight: 700; font-size: 12px; letter-spacing: 0.04em; color: var(--sev); }
+  .issue .sev { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--sev); opacity: 0.9; }
+  .issue .msg { overflow-wrap: anywhere; }
+  .issue .vals { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  #measure-list { margin: 8px 0; padding-left: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+  #measure-list li { padding: 6px 10px; background: var(--surface-2); border-left: 3px solid var(--measure); border-radius: 6px; font-variant-numeric: tabular-nums; }
+  #measure-list li small { display: block; color: var(--muted); }
+  .ctl { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 6px 12px; margin: 0 0 8px; }
+  .ctl label { color: var(--muted); }
+  .ctl input[type="range"] { width: 130px; accent-color: var(--accent); }
+  select {
+    font: inherit; color: var(--text); background: var(--surface-2); border: 1px solid var(--line);
+    border-radius: 8px; padding: 6px 8px; min-height: 34px;
+  }
+  .layers { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 12px; }
+  .layers label { display: flex; align-items: center; gap: 8px; min-height: 34px; cursor: pointer; }
+  .layers input { width: 18px; height: 18px; accent-color: var(--accent); }
+  .keys { font-size: 12px; color: var(--muted); padding: 12px 16px 0; }
+  kbd { font: inherit; font-size: 11px; padding: 0 5px; border: 1px solid var(--line); border-radius: 4px; background: var(--surface-2); color: var(--text); }
+
+  /* ---- phone: panel becomes a bottom sheet under the canvas ---- */
+  @media (max-width: 760px) {
+    #app { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+    #panel { max-height: 46vh; border-left: 0; border-top: 1px solid var(--line); }
+    @supports (height: 1dvh) { #panel { max-height: 46dvh; } }
+    #legend { width: 150px; }
+    #toolbar { gap: 4px; padding: 4px; }
+    .btn { padding: 6px 9px; font-size: 13px; }
+    .toast { font-size: 13px; }
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.module.min.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="app" class="panel-open">
+  <main id="stage">
+    <canvas id="gl" tabindex="0" aria-label="3D point cloud of the trench. Drag to orbit, scroll or pinch to zoom, right-drag or two fingers to pan."></canvas>
+    <div id="labels" aria-hidden="true"></div>
+
+    <div id="top">
+      <div id="toolbar" role="toolbar" aria-label="Viewer tools">
+        <button class="btn" id="btn-measure" type="button" aria-pressed="false" title="Measure point-to-point distance (M)">Measure</button>
+        <button class="btn" id="btn-reset" type="button" title="Reset view (R)">Reset view</button>
+        <button class="btn" id="btn-top" type="button" title="Top-down plan view (T)">Top</button>
+        <button class="btn" id="btn-open" type="button" title="Open a viewer_data.json file">Open&hellip;</button>
+        <button class="btn" id="btn-panel" type="button" aria-pressed="true" aria-controls="panel" title="Show or hide the side panel (P)">Panel</button>
+      </div>
+      <div id="hint" role="status" aria-live="polite" hidden></div>
+    </div>
+
+    <div id="legend" hidden>
+      <div>Height (z, m)</div>
+      <div class="bar" id="legend-bar"></div>
+      <div class="ends"><span id="legend-lo">0</span><span id="legend-hi">1</span></div>
+    </div>
+
+    <div id="toasts" aria-live="polite"></div>
+
+    <div id="overlay" role="status">
+      <div class="ov-card" id="ov-card">
+        <div class="spinner" id="ov-spin"></div>
+        <h1 id="ov-title">Loading&hellip;</h1>
+        <p id="ov-text"></p>
+        <button class="btn" id="ov-open" type="button" hidden>Open viewer_data.json&hellip;</button>
+      </div>
+    </div>
+    <div id="drop" hidden>Drop viewer_data.json to load it</div>
+    <input type="file" id="file-input" accept=".json,application/json" hidden>
+  </main>
+
+  <aside id="panel" aria-label="Scene details">
+    <header class="p-head">
+      <div class="brand">Trench<b>Twin</b> viewer</div>
+      <div id="source" class="muted">No data loaded</div>
+    </header>
+
+    <section class="card" aria-labelledby="h-meas">
+      <h2 id="h-meas">Measurements</h2>
+      <dl class="kv" id="meas"></dl>
+    </section>
+
+    <section class="card" aria-labelledby="h-qa">
+      <h2 id="h-qa">QA <span class="badge" id="qa-badge">n/a</span></h2>
+      <ul class="issues" id="qa-list"></ul>
+    </section>
+
+    <section class="card" aria-labelledby="h-tool">
+      <h2 id="h-tool">Distance tool</h2>
+      <p class="muted" id="measure-help" style="margin:0">Press <kbd>M</kbd> or the Measure button, then click two points on the cloud. Clicks snap to the nearest point.</p>
+      <ol id="measure-list"></ol>
+      <button class="btn small" id="btn-clear" type="button" hidden>Clear measurements</button>
+    </section>
+
+    <section class="card" aria-labelledby="h-disp">
+      <h2 id="h-disp">Display</h2>
+      <div class="ctl"><label for="point-size">Point size</label><input id="point-size" type="range" min="1" max="8" step="0.5" value="2.5"></div>
+      <div class="ctl"><label for="color-mode">Point colour</label>
+        <select id="color-mode"><option value="height">By height</option><option value="rgb" disabled>Scan RGB</option></select></div>
+      <div class="layers" role="group" aria-label="Layers">
+        <label><input type="checkbox" data-layer="points" checked> Points</label>
+        <label><input type="checkbox" data-layer="pipes" checked> Pipes</label>
+        <label><input type="checkbox" data-layer="outline" checked> Outline</label>
+        <label><input type="checkbox" data-layer="grid" checked> Grid</label>
+      </div>
+    </section>
+
+    <div class="keys"><kbd>M</kbd> measure &middot; <kbd>R</kbd> reset &middot; <kbd>T</kbd> top &middot; <kbd>P</kbd> panel &middot; <kbd>Esc</kbd> cancel</div>
+  </aside>
+</div>
+
+<script type="module" id="app-module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { Line2 } from 'three/addons/lines/Line2.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
+import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
+import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
+
+// Colours in the JSON are plain 0-255 sRGB values; show them exactly as given.
+THREE.ColorManagement.enabled = false;
+
+// ------------------------------------------------------------------ constants
+const MAX_POINTS = 2_000_000;           // hard cap on rendered points (stride-subsampled above this)
+const MAX_FILE_BYTES = 600 * 1024 * 1024;
+const SEV_ORDER = { error: 0, warning: 1, info: 2 };
+const HEIGHT_STOPS = [[0, [61, 90, 254]], [0.25, [0, 184, 212]], [0.5, [61, 220, 132]], [0.75, [255, 213, 74]], [1, [255, 110, 64]]];
+const PIPE_COLORS = [0xff9f43, 0xf368e0, 0x1dd1a1, 0x54a0ff, 0xfeca57, 0xff6b6b];
+const CYAN = 0x4fd1ff;
+const MEASURE_COLOR = 0xffd54a;
+
+// ------------------------------------------------------------------ tiny helpers
+const $ = (id) => document.getElementById(id);
+const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const vec3 = (v) => (Array.isArray(v) && v.length >= 3 && isNum(v[0]) && isNum(v[1]) && isNum(v[2]) ? [v[0], v[1], v[2]] : null);
+
+/** Build a DOM node. Text is always set via textContent/text nodes, never innerHTML (data comes from untrusted files). */
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  if (attrs) {
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v == null || v === false) continue;
+      if (k === 'class') n.className = v;
+      else if (k === 'text') n.textContent = v;
+      else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
+      else n.setAttribute(k, v === true ? '' : String(v));
+    }
+  }
+  for (const kid of kids) if (kid != null) n.append(kid);
+  return n;
+}
+const fmt = (v, d = 2, unit = '') => (isNum(v) ? `${v.toFixed(d)}${unit ? ' ' + unit : ''}` : '—');
+const fmtInt = (v) => (isNum(v) ? Math.round(v).toLocaleString('en-US') : '—');
+const trimNum = (v) => (isNum(v) ? String(parseFloat(v.toFixed(3))) : '—');
+const humanize = (k) => k.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+
+function percentile(sorted, p) {
+  if (!sorted.length) return NaN;
+  const i = (sorted.length - 1) * p, lo = Math.floor(i), hi = Math.ceil(i);
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo);
+}
+
+const HEIGHT_LUT = (() => {
+  const lut = new Uint8Array(256 * 3);
+  for (let i = 0; i < 256; i++) {
+    const t = i / 255;
+    let k = 1;
+    while (k < HEIGHT_STOPS.length - 1 && t > HEIGHT_STOPS[k][0]) k++;
+    const [t0, c0] = HEIGHT_STOPS[k - 1], [t1, c1] = HEIGHT_STOPS[k];
+    const u = (t - t0) / (t1 - t0);
+    for (let c = 0; c < 3; c++) lut[i * 3 + c] = Math.round(c0[c] + (c1[c] - c0[c]) * u);
+  }
+  return lut;
+})();
+$('legend-bar').style.background = `linear-gradient(90deg, ${HEIGHT_STOPS.map(([t, c]) => `rgb(${c.join(',')}) ${t * 100}%`).join(', ')})`;
+
+// ------------------------------------------------------------------ data normalisation
+/**
+ * Validate and convert a parsed viewer_data.json into typed arrays + sanitised sub-objects.
+ * Throws a human-readable Error for unusable input; pushes recoverable problems into `warnings`.
+ * Schema (version 1): {points[], colors[]|null, bounds{min,max}, trench{ground_z,floor_z,width,length,outline[[x,y,z]]},
+ *                      pipes[{start,end,radius}], measurements{}, qa{passed, issues[{code,severity,message,value,limit}]}}
+ */
+function normalize(raw) {
+  if (!isObj(raw)) throw new Error('The file must contain a JSON object (a viewer_data.json bundle) at the top level.');
+  const warnings = [];
+  if (raw.version !== 1) {
+    warnings.push(raw.version === undefined
+      ? 'No "version" field; assuming schema version 1.'
+      : `Unknown schema version ${JSON.stringify(raw.version)}; reading it as version 1.`);
+  }
+
+  // ---- points / colours
+  let flat = raw.points ?? [];
+  if (!Array.isArray(flat) && !ArrayBuffer.isView(flat)) throw new Error('"points" must be a flat array of numbers [x,y,z,x,y,z,...].');
+  if (flat.length && Array.isArray(flat[0])) flat = flat.flat();          // tolerate [[x,y,z],...]
+  if (flat.length % 3) warnings.push(`"points" has ${flat.length} values (not a multiple of 3); the trailing ${flat.length % 3} were ignored.`);
+  const nIn = Math.floor(flat.length / 3);
+
+  let colIn = raw.colors ?? null;
+  if (colIn && Array.isArray(colIn) && colIn.length && Array.isArray(colIn[0])) colIn = colIn.flat();
+  let hasRgb = false;
+  if (colIn != null) {
+    if (Array.isArray(colIn) && colIn.length === nIn * 3 && nIn > 0) hasRgb = true;
+    else if (!(Array.isArray(colIn) && colIn.length === 0)) {
+      warnings.push(`"colors" has ${Array.isArray(colIn) ? colIn.length : '?'} values but ${nIn * 3} were expected; using height colouring.`);
+    }
+  }
+
+  // pass 1: which points are finite, and their bounds
+  const valid = new Uint8Array(nIn);
+  let nValid = 0;
+  const dMin = [Infinity, Infinity, Infinity], dMax = [-Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < nIn; i++) {
+    const x = flat[3 * i], y = flat[3 * i + 1], z = flat[3 * i + 2];
+    if (!isNum(x) || !isNum(y) || !isNum(z)) continue;
+    valid[i] = 1; nValid++;
+    if (x < dMin[0]) dMin[0] = x; if (x > dMax[0]) dMax[0] = x;
+    if (y < dMin[1]) dMin[1] = y; if (y > dMax[1]) dMax[1] = y;
+    if (z < dMin[2]) dMin[2] = z; if (z > dMax[2]) dMax[2] = z;
+  }
+  if (nValid < nIn) warnings.push(`${(nIn - nValid).toLocaleString('en-US')} points with non-numeric/NaN/infinite coordinates were dropped.`);
+  const stride = Math.max(1, Math.ceil(nValid / MAX_POINTS));
+  if (stride > 1) warnings.push(`${nValid.toLocaleString('en-US')} points is a lot; showing every ${stride}th point (${Math.ceil(nValid / stride).toLocaleString('en-US')}).`);
+
+  // pass 1b: robust percentiles from a sample (outliers must not drive framing / colour range)
+  const sampleStep = Math.max(1, Math.floor(nValid / 20000));
+  const sx = [], sy = [], sz = [];
+  for (let i = 0, j = 0; i < nIn; i++) {
+    if (!valid[i]) continue;
+    if (j++ % sampleStep === 0) { sx.push(flat[3 * i]); sy.push(flat[3 * i + 1]); sz.push(flat[3 * i + 2]); }
+  }
+  const asc = (a, b) => a - b;
+  [sx, sy, sz].forEach((a) => a.sort(asc));
+
+  // ---- pipes
+  const pipes = [];
+  (Array.isArray(raw.pipes) ? raw.pipes : []).forEach((p, i) => {
+    const s = isObj(p) ? vec3(p.start) : null, e = isObj(p) ? vec3(p.end) : null, r = isObj(p) ? p.radius : NaN;
+    if (!s || !e || !isNum(r) || r <= 0) { warnings.push(`Pipe ${i + 1} skipped (needs numeric start, end and a positive radius).`); return; }
+    if (Math.hypot(e[0] - s[0], e[1] - s[1], e[2] - s[2]) < 1e-6) { warnings.push(`Pipe ${i + 1} skipped (start and end coincide).`); return; }
+    pipes.push({ start: s, end: e, radius: r, index: i + 1 });
+  });
+
+  // ---- trench
+  let trench = null;
+  if (isObj(raw.trench)) {
+    const t = raw.trench;
+    let outline = Array.isArray(t.outline) ? t.outline.map(vec3).filter(Boolean) : [];
+    if (outline.length < 2) outline = [];
+    else {
+      const a = outline[0], b = outline[outline.length - 1];
+      if (Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) > 1e-6) outline.push(a.slice());   // close the polygon
+    }
+    const floorZ = isNum(t.floor_z) ? t.floor_z : null;
+    // optional exact floor ring (export writes "floor_outline"); otherwise project the ground ring down to floor_z
+    let floorOutline = Array.isArray(t.floor_outline) ? t.floor_outline.map(vec3).filter(Boolean) : [];
+    if (floorOutline.length < 2) {
+      const meanZ = outline.length ? outline.reduce((a, p) => a + p[2], 0) / outline.length : 0;
+      floorOutline = floorZ !== null && outline.length && Math.abs(meanZ - floorZ) > 1e-3 ? outline.map((p) => [p[0], p[1], floorZ]) : [];
+    }
+    trench = {
+      groundZ: isNum(t.ground_z) ? t.ground_z : null, floorZ,
+      width: isNum(t.width) ? t.width : null, length: isNum(t.length) ? t.length : null, outline, floorOutline,
+    };
+  }
+
+  // ---- framing box (robust): trimmed point bounds + outline + pipes
+  const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  const grow = (p, pad = 0) => { for (let a = 0; a < 3; a++) { lo[a] = Math.min(lo[a], p[a] - pad); hi[a] = Math.max(hi[a], p[a] + pad); } };
+  if (nValid > 0) {
+    const trim = nValid >= 200 ? 0.005 : 0;
+    const q = (arr, a) => [percentile(arr, trim), percentile(arr, 1 - trim)][a];
+    grow([q(sx, 0), q(sy, 0), q(sz, 0)]); grow([q(sx, 1), q(sy, 1), q(sz, 1)]);
+  }
+  if (trench) { trench.outline.forEach((p) => grow(p)); trench.floorOutline.forEach((p) => grow(p)); }
+  pipes.forEach((p) => { grow(p.start, p.radius); grow(p.end, p.radius); });
+  const rb = isObj(raw.bounds) ? { min: vec3(raw.bounds.min), max: vec3(raw.bounds.max) } : null;
+  if (!isFinite(lo[0])) {
+    if (rb && rb.min && rb.max) { grow(rb.min); grow(rb.max); }
+    else { grow([-1, -1, -1]); grow([1, 1, 1]); }
+    warnings.push('Nothing drawable in this file (no points, outline or pipes).');
+  }
+  for (let a = 0; a < 3; a++) if (hi[a] - lo[a] < 1e-3) { lo[a] -= 0.5e-3; hi[a] += 0.5e-3; }   // degenerate extent
+  const origin = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2];                   // recentre: float32-safe for map coords
+
+  // displayed extent of the data (declared bounds win, else computed)
+  let extent = null;
+  if (rb && rb.min && rb.max) extent = [rb.max[0] - rb.min[0], rb.max[1] - rb.min[1], rb.max[2] - rb.min[2]];
+  else if (nValid > 0) extent = [dMax[0] - dMin[0], dMax[1] - dMin[1], dMax[2] - dMin[2]];
+
+  // ---- pass 2: fill relative float32 positions + colours
+  const nOut = Math.ceil(nValid / stride);
+  const positions = new Float32Array(nOut * 3);
+  const heightColors = new Uint8Array(nOut * 3);
+  const rgbColors = hasRgb ? new Uint8Array(nOut * 3) : null;
+  const zLo = nValid ? percentile(sz, nValid >= 200 ? 0.01 : 0) : 0, zHi = nValid ? percentile(sz, nValid >= 200 ? 0.99 : 1) : 1;
+  const zSpan = zHi - zLo;
+  const clamp255 = (v) => (isNum(v) ? (v < 0 ? 0 : v > 255 ? 255 : v) : 0);
+  for (let i = 0, j = 0, k = 0; i < nIn; i++) {
+    if (!valid[i]) continue;
+    if (j++ % stride) continue;
+    const z = flat[3 * i + 2];
+    positions[3 * k] = flat[3 * i] - origin[0];
+    positions[3 * k + 1] = flat[3 * i + 1] - origin[1];
+    positions[3 * k + 2] = z - origin[2];
+    const t = zSpan > 1e-9 ? Math.min(1, Math.max(0, (z - zLo) / zSpan)) : 0.5;
+    const li = Math.round(t * 255) * 3;
+    heightColors[3 * k] = HEIGHT_LUT[li]; heightColors[3 * k + 1] = HEIGHT_LUT[li + 1]; heightColors[3 * k + 2] = HEIGHT_LUT[li + 2];
+    if (rgbColors) { rgbColors[3 * k] = clamp255(colIn[3 * i]); rgbColors[3 * k + 1] = clamp255(colIn[3 * i + 1]); rgbColors[3 * k + 2] = clamp255(colIn[3 * i + 2]); }
+    k++;
+  }
+
+  // ---- measurements / QA (sanitised, optional)
+  const measurements = isObj(raw.measurements) ? raw.measurements : null;
+  let qa = null;
+  if (isObj(raw.qa)) {
+    const issues = (Array.isArray(raw.qa.issues) ? raw.qa.issues : []).filter(isObj).map((q) => ({
+      code: String(q.code ?? 'ISSUE'), severity: String(q.severity ?? 'info').toLowerCase(),
+      message: String(q.message ?? ''), value: isNum(q.value) ? q.value : null, limit: isNum(q.limit) ? q.limit : null,
+    }));
+    issues.sort((a, b) => (SEV_ORDER[a.severity] ?? 3) - (SEV_ORDER[b.severity] ?? 3));
+    const passed = typeof raw.qa.passed === 'boolean' ? raw.qa.passed : !issues.some((q) => q.severity === 'error');
+    qa = { passed, issues };
+  }
+
+  const nTotal = isNum(raw.n_points_total) && raw.n_points_total >= nIn ? Math.round(raw.n_points_total) : nIn;
+  return { n: nOut, nInput: nIn, nTotal, positions, heightColors, rgbColors, origin, lo, hi, zLo, zHi, extent, trench, pipes, measurements, qa, warnings };
+}
+
+// ------------------------------------------------------------------ three.js scene
+const canvas = $('gl');
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+} catch (err) {
+  showOverlay('WebGL is not available', 'This viewer needs WebGL to draw the point cloud. Try a different browser or enable hardware acceleration.', { error: true });
+  throw err;
+}
+renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0b0f14);
+const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 1000);
+camera.up.set(0, 0, 1);                                    // data is z-up
+camera.position.set(8, -8, 6);
+const controls = new OrbitControls(camera, canvas);
+controls.enableDamping = true;
+controls.dampingFactor = 0.12;
+controls.screenSpacePanning = true;
+controls.maxPolarAngle = Math.PI * 0.495;                  // stay above the horizon
+scene.add(new THREE.AmbientLight(0xffffff, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 2.4);
+sun.position.set(0.4, -0.6, 1);
+scene.add(sun);
+
+const world = new THREE.Group();                           // everything replaced on (re)load
+const overlayGroup = new THREE.Group();                    // measurement markers/lines
+scene.add(world, overlayGroup);
+
+const state = { data: null, center: new THREE.Vector3(), radius: 1, axis: new THREE.Vector3(1, 0, 0), frameLo: [0, 0, 0], frameHi: [1, 1, 1], source: '', autoFrame: false, frameKind: 'oblique', fitPts: [] };
+const layers = { points: null, pipes: null, outline: null, grid: null };
+const lineMats = new Set();
+const stage = { w: 1, h: 1 };
+let dirty = true;
+
+function makeLineMat(opts) {
+  const m = new LineMaterial(opts);
+  m.resolution.set(stage.w, stage.h);
+  lineMats.add(m);
+  return m;
+}
+
+function resize() {
+  const r = $('stage').getBoundingClientRect();
+  stage.w = Math.max(1, Math.floor(r.width)); stage.h = Math.max(1, Math.floor(r.height));
+  renderer.setSize(stage.w, stage.h, false);
+  camera.aspect = stage.w / stage.h;
+  camera.updateProjectionMatrix();
+  lineMats.forEach((m) => m.resolution.set(stage.w, stage.h));
+  if (state.autoFrame && state.data) frameView(state.frameKind);   // keep the scene fitted until the user touches the camera
+  dirty = true;
+}
+new ResizeObserver(resize).observe($('stage'));
+resize();
+
+/** World units covered by one CSS pixel at a given distance from the camera. */
+const wpp = (dist) => (2 * Math.tan((camera.fov * Math.PI) / 360) * dist) / stage.h;
+
+// ------------------------------------------------------------------ build / dispose scene content
+function disposeObject(root) {
+  root.traverse((o) => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.material) { (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => { lineMats.delete(m); m.dispose(); }); }
+  });
+}
+function clearWorld() {
+  disposeObject(world);
+  world.clear();
+  Object.keys(layers).forEach((k) => { layers[k] = null; });
+}
+
+function niceStep(raw) {
+  const p = Math.pow(10, Math.floor(Math.log10(raw)));
+  const m = raw / p;
+  return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p;
+}
+
+function buildScene(d) {
+  clearWorld();
+  const [ox, oy, oz] = d.origin;
+  const rel = (p) => new THREE.Vector3(p[0] - ox, p[1] - oy, p[2] - oz);
+
+  // sample of real geometry used to fit the camera (robust: skips points outside the trimmed framing box)
+  const fit = [];
+  const fstep = Math.max(1, Math.floor(d.n / 1500));
+  const inLo = d.lo.map((v, i) => v - d.origin[i]), inHi = d.hi.map((v, i) => v - d.origin[i]);
+  for (let i = 0; i < d.n; i += fstep) {
+    const x = d.positions[3 * i], y = d.positions[3 * i + 1], z = d.positions[3 * i + 2];
+    if (x >= inLo[0] && x <= inHi[0] && y >= inLo[1] && y <= inHi[1] && z >= inLo[2] && z <= inHi[2]) fit.push(new THREE.Vector3(x, y, z));
+  }
+  if (d.trench) {
+    d.trench.outline.forEach((p) => fit.push(rel(p)));
+    d.trench.floorOutline.forEach((p) => fit.push(rel(p)));
+  }
+  d.pipes.forEach((p) => { fit.push(rel(p.start), rel(p.end)); });
+  if (!fit.length) for (const x of [inLo[0], inHi[0]]) for (const y of [inLo[1], inHi[1]]) for (const z of [inLo[2], inHi[2]]) fit.push(new THREE.Vector3(x, y, z));
+  state.fitPts = fit;
+  state.frameLo = d.lo.map((v, i) => v - d.origin[i]);
+  state.frameHi = d.hi.map((v, i) => v - d.origin[i]);
+  state.center.set(0, 0, 0);
+  state.radius = Math.max(0.05, 0.5 * Math.hypot(d.hi[0] - d.lo[0], d.hi[1] - d.lo[1], d.hi[2] - d.lo[2]));
+
+  // dominant horizontal direction (trench axis): longest outline edge -> first pipe -> +x
+  let ax = null, best = 0;
+  const ol = d.trench ? d.trench.outline : [];
+  for (let i = 0; i + 1 < ol.length; i++) {
+    const dx = ol[i + 1][0] - ol[i][0], dy = ol[i + 1][1] - ol[i][1], l = Math.hypot(dx, dy);
+    if (l > best) { best = l; ax = [dx / l, dy / l]; }
+  }
+  if (!ax && d.pipes.length) {
+    const p = d.pipes[0], dx = p.end[0] - p.start[0], dy = p.end[1] - p.start[1], l = Math.hypot(dx, dy);
+    if (l > 1e-6) ax = [dx / l, dy / l];
+  }
+  state.axis.set(ax ? ax[0] : 1, ax ? ax[1] : 0, 0);
+
+  // --- points
+  if (d.n > 0) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(d.positions, 3));
+    d.heightAttr = new THREE.BufferAttribute(d.heightColors, 3, true);
+    d.rgbAttr = d.rgbColors ? new THREE.BufferAttribute(d.rgbColors, 3, true) : null;
+    g.setAttribute('color', d.heightAttr);
+    g.computeBoundingSphere();
+    const mat = new THREE.PointsMaterial({ size: pointSize(), sizeAttenuation: false, vertexColors: true });
+    mat.onBeforeCompile = (shader) => {                        // round points instead of squares
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <clipping_planes_fragment>',
+        '#include <clipping_planes_fragment>\n vec2 pc = gl_PointCoord - vec2(0.5); if (dot(pc, pc) > 0.25) discard;');
+    };
+    const pts = new THREE.Points(g, mat);
+    pts.name = 'points';
+    world.add(pts);
+    layers.points = pts;
+  }
+
+  // --- pipes
+  const pipeGroup = new THREE.Group();
+  const up = new THREE.Vector3(0, 1, 0);
+  d.pipes.forEach((p, i) => {
+    const a = rel(p.start), b = rel(p.end);
+    const dir = b.clone().sub(a), len = dir.length();
+    dir.normalize();
+    const color = PIPE_COLORS[i % PIPE_COLORS.length];
+    const geo = new THREE.CylinderGeometry(p.radius, p.radius, len, 32, 1, false);
+    const mesh = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ color, transparent: true, opacity: 0.55 }));
+    mesh.position.copy(a).add(b).multiplyScalar(0.5);
+    mesh.quaternion.setFromUnitVectors(up, dir);
+    const rings = new THREE.LineSegments(new THREE.EdgesGeometry(geo, 30), new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95 }));
+    mesh.add(rings);
+    mesh.userData.pipe = { index: p.index, diameterMm: p.radius * 2000 };
+    pipeGroup.add(mesh);
+  });
+  world.add(pipeGroup);
+  layers.pipes = pipeGroup;
+
+  // --- trench outline (+ faint floor projection)
+  const outlineGroup = new THREE.Group();
+  if (d.trench && d.trench.outline.length >= 2) {
+    const o = d.trench.outline;
+    const flatPos = o.flatMap((p) => { const v = rel(p); return [v.x, v.y, v.z]; });
+    const top = new Line2(new LineGeometry().setPositions(flatPos), makeLineMat({ color: CYAN, linewidth: 2.5, depthTest: false }));
+    top.renderOrder = 3;
+    outlineGroup.add(top);
+    const fo = d.trench.floorOutline;
+    if (fo.length >= 2) {
+      const floorPos = fo.flatMap((p) => { const v = rel(p); return [v.x, v.y, v.z]; });
+      const fl = new Line2(new LineGeometry().setPositions(floorPos),
+        makeLineMat({ color: CYAN, linewidth: 1.5, dashed: true, dashSize: state.radius / 60, gapSize: state.radius / 90, transparent: true, opacity: 0.55, depthTest: false }));
+      fl.computeLineDistances();
+      outlineGroup.add(fl);
+      if (o.length <= 13 && fo.length === o.length) {           // vertical edges only for simple polygons
+        const seg = [];
+        for (let i = 0; i < o.length - 1; i++) seg.push(o[i][0] - ox, o[i][1] - oy, o[i][2] - oz, fo[i][0] - ox, fo[i][1] - oy, fo[i][2] - oz);
+        const vl = new LineSegments2(new LineSegmentsGeometry().setPositions(seg),
+          makeLineMat({ color: CYAN, linewidth: 1, transparent: true, opacity: 0.3, depthTest: false }));
+        outlineGroup.add(vl);
+      }
+    }
+  }
+  world.add(outlineGroup);
+  layers.outline = outlineGroup;
+
+  // --- ground grid under the scene
+  const spanX = state.frameHi[0] - state.frameLo[0], spanY = state.frameHi[1] - state.frameLo[1];
+  const step = niceStep(Math.max(spanX, spanY) / 18);
+  const size = Math.ceil((Math.max(spanX, spanY) * 1.3) / step / 2) * 2 * step;
+  const grid = new THREE.GridHelper(size, Math.max(2, Math.round(size / step)), 0x3a4b61, 0x1e2a38);
+  grid.rotation.x = Math.PI / 2;                                  // GridHelper is XZ by default -> lie in XY (z up)
+  const gz = (d.trench && d.trench.floorZ != null ? d.trench.floorZ - oz : state.frameLo[2]) - state.radius * 0.002;
+  grid.position.set((state.frameLo[0] + state.frameHi[0]) / 2, (state.frameLo[1] + state.frameHi[1]) / 2, gz);
+  grid.material.transparent = true; grid.material.opacity = 0.7;
+  grid.userData.step = step;
+  world.add(grid);
+  layers.grid = grid;
+  Object.entries({ points: layers.points, pipes: layers.pipes, outline: layers.outline, grid: layers.grid }).forEach(([k, obj]) => {
+    const cb = document.querySelector(`[data-layer="${k}"]`);
+    if (obj) obj.visible = cb.checked;
+    cb.disabled = !obj;
+  });
+}
+
+// ------------------------------------------------------------------ camera framing
+function frameView(kind = 'oblique', manual = false) {
+  state.frameKind = kind;
+  state.autoFrame = !manual && state.autoFrame;
+  const axis = state.axis, perp = new THREE.Vector3(-axis.y, axis.x, 0);
+  const dir = kind === 'top'
+    ? new THREE.Vector3(0, 0, 1).addScaledVector(perp, -0.012)
+    : new THREE.Vector3().addScaledVector(perp, -1).addScaledVector(axis, 0.55).add(new THREE.Vector3(0, 0, 0.85));
+  dir.normalize();
+  const f = dir.clone().negate(), up = new THREE.Vector3(0, 0, 1);
+  const right = new THREE.Vector3().crossVectors(f, up).normalize();
+  const upv = new THREE.Vector3().crossVectors(right, f).normalize();
+  const tanV = Math.tan((camera.fov * Math.PI) / 360), tanH = tanV * camera.aspect;
+  let dist = state.radius * 0.1;
+  for (const c of state.fitPts) {
+    const depth = c.dot(f);                                    // distance along the view axis relative to the target
+    dist = Math.max(dist, Math.abs(c.dot(right)) / tanH - depth, Math.abs(c.dot(upv)) / tanV - depth);
+  }
+  dist = Math.max(dist * 1.1, state.radius * 2.6);            // never sit inside tiny/degenerate scenes
+  controls.minDistance = state.radius * 0.005;
+  controls.maxDistance = Math.max(dist * 4, state.radius * 10);
+  camera.near = Math.max(state.radius / 1000, 1e-3);
+  camera.far = controls.maxDistance + state.radius * 3;
+  camera.updateProjectionMatrix();
+  controls.target.copy(state.center);
+  camera.position.copy(state.center).addScaledVector(dir, dist);
+  controls.update();
+  dirty = true;
+}
+
+// ------------------------------------------------------------------ overlay / toasts / hint
+function showOverlay(title, text, { error = false, spinner = false, openBtn = false } = {}) {
+  $('ov-title').textContent = title;
+  $('ov-text').textContent = text || '';
+  $('ov-card').classList.toggle('error', error);
+  $('ov-spin').hidden = !spinner;
+  $('ov-open').hidden = !openBtn;
+  $('overlay').hidden = false;
+}
+const hideOverlay = () => { $('overlay').hidden = true; };
+
+function toast(message, kind = 'warn', ms = 9000) {
+  const t = el('div', { class: `toast ${kind}`, role: kind === 'error' ? 'alert' : null }, el('span', { text: message }));
+  const close = el('button', { type: 'button', 'aria-label': 'Dismiss', text: '×', onclick: () => t.remove() });
+  t.append(close);
+  $('toasts').append(t);
+  while ($('toasts').children.length > 4) $('toasts').firstChild.remove();
+  if (ms) setTimeout(() => t.remove(), ms);
+}
+
+// ------------------------------------------------------------------ panels
+const MEAS_ROWS = [
+  ['length_m', 'Length', 'm', 2], ['mean_width_m', 'Mean width', 'm', 2], ['max_depth_m', 'Max depth', 'm', 2],
+  ['mean_depth_m', 'Mean depth', 'm', 2], ['volume_m3', 'Volume', 'm³', 2], ['n_pipes', 'Pipes', '', 0],
+  ['pipe_diameters_mm', 'Pipe diameters', 'mm', 'list'], ['point_count', 'Points (scan)', '', 'int'],
+];
+function renderMeasurements(d) {
+  const dl = $('meas');
+  dl.replaceChildren();
+  const add = (k, v) => dl.append(el('dt', { text: k }), el('dd', { text: v }));
+  const m = d.measurements;
+  if (!m) { dl.append(el('dd', { class: 'muted', text: 'No measurements in this file.', style: 'grid-column:1/-1;text-align:left' })); }
+  else {
+    const known = new Set();
+    for (const [key, label, unit, mode] of MEAS_ROWS) {
+      known.add(key);
+      if (!(key in m)) continue;
+      const v = m[key];
+      let txt;
+      if (mode === 'list') txt = Array.isArray(v) && v.length ? `${v.filter(isNum).map((x) => trimNum(Math.round(x * 10) / 10)).join(', ')} ${unit}` : '—';
+      else if (mode === 'int') txt = fmtInt(v);
+      else txt = fmt(v, mode, unit);
+      add(label, txt);
+    }
+    for (const [key, v] of Object.entries(m)) {                      // forward-compatible: show unknown fields too
+      if (known.has(key)) continue;
+      add(humanize(key), isNum(v) ? trimNum(v) : (typeof v === 'string' || typeof v === 'boolean') ? String(v) : JSON.stringify(v));
+    }
+  }
+  add('Points shown', d.n === d.nTotal ? fmtInt(d.n) : `${fmtInt(d.n)} of ${fmtInt(d.nTotal)}`);
+  if (d.extent) add('Extent', `${d.extent.map((v) => v.toFixed(1)).join(' × ')} m`);
+}
+
+function renderQA(d) {
+  const badge = $('qa-badge'), list = $('qa-list');
+  list.replaceChildren();
+  badge.className = 'badge';
+  if (!d.qa) { badge.textContent = 'n/a'; list.append(el('li', { class: 'muted', text: 'No QA report in this file.' })); return; }
+  badge.textContent = d.qa.passed ? 'PASS' : 'FAIL';
+  badge.classList.add(d.qa.passed ? 'pass' : 'fail');
+  if (!d.qa.issues.length) { list.append(el('li', { class: 'muted', text: 'No issues reported.' })); return; }
+  for (const q of d.qa.issues) {
+    const sev = q.severity in SEV_ORDER ? q.severity : 'other';
+    const vals = [q.value != null ? `value ${trimNum(q.value)}` : null, q.limit != null ? `limit ${trimNum(q.limit)}` : null].filter(Boolean).join(' · ');
+    list.append(el('li', { class: `issue sev-${sev}` },
+      el('div', { class: 'row' }, el('span', { class: 'code', text: q.code }), el('span', { class: 'sev', text: q.severity })),
+      q.message ? el('div', { class: 'msg', text: q.message }) : null,
+      vals ? el('div', { class: 'vals', text: vals }) : null));
+  }
+}
+
+function updateLegend(d) {
+  const show = d.n > 0 && $('color-mode').value === 'height';
+  $('legend').hidden = !show;
+  $('legend-lo').textContent = trimNum(Math.round(d.zLo * 100) / 100);
+  $('legend-hi').textContent = trimNum(Math.round(d.zHi * 100) / 100);
+}
+
+// ------------------------------------------------------------------ distance measurement tool
+const raycaster = new THREE.Raycaster();
+const ndc = new THREE.Vector2();
+const sphereGeo = new THREE.SphereGeometry(1, 16, 12);
+const measure = { active: false, pending: null, items: [], hover: null, markers: new Set() };
+
+function makeMarker(color, px, opacity = 1) {
+  const m = new THREE.Mesh(sphereGeo, new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity }));
+  m.renderOrder = 10; m.userData.px = px;
+  overlayGroup.add(m); measure.markers.add(m);
+  return m;
+}
+function removeMarker(m) { overlayGroup.remove(m); measure.markers.delete(m); m.material.dispose(); }
+
+/** Snap a screen position to the nearest cloud point using a Points raycaster threshold given in screen pixels. */
+function pickPoint(clientX, clientY, px = 9) {
+  const pts = layers.points;
+  if (!pts || !pts.visible) return null;
+  const rect = canvas.getBoundingClientRect();
+  ndc.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  const base = wpp(camera.position.distanceTo(controls.target));
+  for (const mult of [1, 2.2]) {                                 // second pass: more forgiving near sparse areas
+    const thr = px * mult * base;
+    raycaster.params.Points.threshold = thr;
+    const hits = raycaster.intersectObject(pts, false);
+    if (!hits.length) continue;
+    const front = hits[0].distance;                              // sorted by distance along the ray
+    let bestHit = null;
+    for (const h of hits) {
+      if (h.distance - front > thr * 4) break;                   // ignore points far behind the visible surface
+      if (!bestHit || h.distanceToRay < bestHit.distanceToRay) bestHit = h;
+    }
+    const attr = pts.geometry.attributes.position;
+    return { index: bestHit.index, position: new THREE.Vector3().fromBufferAttribute(attr, bestHit.index) };
+  }
+  return null;
+}
+
+function updateHint() {
+  const h = $('hint');
+  if (!measure.active) { h.hidden = true; return; }
+  h.hidden = false;
+  h.textContent = measure.pending ? 'Click the second point (Esc cancels)' : 'Measure: click the first point on the cloud';
+}
+
+function setMeasuring(on) {
+  measure.active = on;
+  $('btn-measure').setAttribute('aria-pressed', String(on));
+  canvas.style.cursor = on ? 'crosshair' : '';
+  if (!on) { cancelPending(); hideHover(); }
+  updateHint();
+  if (on && !layers.points) toast('There are no points to measure on in this file.', 'info', 4000);
+  if (on && layers.points && !layers.points.visible) toast('The Points layer is hidden; enable it to pick points.', 'info', 4000);
+}
+function cancelPending() { if (measure.pending) { removeMarker(measure.pending.marker); measure.pending = null; } }
+function hideHover() { if (measure.hover) { measure.hover.visible = false; dirty = true; } }
+
+function onMeasureClick(clientX, clientY) {
+  const hit = pickPoint(clientX, clientY);
+  if (!hit) { toast('No point near the click. Click closer to the cloud.', 'info', 2500); return; }
+  if (!measure.pending) {
+    measure.pending = { position: hit.position, marker: makeMarker(MEASURE_COLOR, 5) };
+    measure.pending.marker.position.copy(hit.position);
+  } else {
+    const a = measure.pending.position, b = hit.position;
+    const mA = measure.pending.marker;
+    measure.pending = null;
+    if (a.distanceToSquared(b) < 1e-12) { removeMarker(mA); toast('Both clicks snapped to the same point.', 'info', 2500); updateHint(); return; }
+    completeMeasure(a, b, mA);
+  }
+  updateHint();
+  dirty = true;
+}
+
+function completeMeasure(a, b, markerA) {
+  const mB = makeMarker(MEASURE_COLOR, 5);
+  mB.position.copy(b);
+  const line = new Line2(new LineGeometry().setPositions([a.x, a.y, a.z, b.x, b.y, b.z]), makeLineMat({ color: MEASURE_COLOR, linewidth: 2.5, depthTest: false }));
+  line.renderOrder = 9;
+  overlayGroup.add(line);
+  const dist = a.distanceTo(b), dx = Math.abs(b.x - a.x), dy = Math.abs(b.y - a.y), dz = Math.abs(b.z - a.z);
+  const label = el('div', { class: 'dlabel', text: `${dist.toFixed(3)} m` });
+  $('labels').append(label);
+  const n = measure.items.length + 1;
+  const li = el('li', null, el('b', { text: `#${n}  ${dist.toFixed(3)} m` }),
+    el('small', { text: `horizontal ${Math.hypot(dx, dy).toFixed(3)} m · vertical ${dz.toFixed(3)} m` }),
+    el('small', { text: `Δx ${dx.toFixed(3)} · Δy ${dy.toFixed(3)} · Δz ${dz.toFixed(3)}` }));
+  $('measure-list').append(li);
+  $('btn-clear').hidden = false;
+  measure.items.push({ a: a.clone(), b: b.clone(), dist, mid: a.clone().add(b).multiplyScalar(0.5), label, line, markers: [markerA, mB], li });
+}
+
+function clearMeasurements() {
+  cancelPending();
+  for (const it of measure.items) {
+    it.markers.forEach(removeMarker);
+    overlayGroup.remove(it.line); lineMats.delete(it.line.material); it.line.geometry.dispose(); it.line.material.dispose();
+    it.label.remove(); it.li.remove();
+  }
+  measure.items = [];
+  $('btn-clear').hidden = true;
+  updateHint();
+  dirty = true;
+}
+
+// pointer handling: separate clicks from orbit drags
+let down = null;
+const activePointers = new Set();
+canvas.addEventListener('wheel', () => { state.autoFrame = false; }, { passive: true });
+canvas.addEventListener('pointerdown', (e) => {
+  activePointers.add(e.pointerId);
+  if (activePointers.size > 1) { if (down) down.moved = true; return; }   // multi-touch is a gesture, not a click
+  down = { x: e.clientX, y: e.clientY, t: performance.now(), button: e.button, moved: false };
+});
+let lastHover = 0;
+canvas.addEventListener('pointermove', (e) => {
+  if (down) {
+    if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > (e.pointerType === 'touch' ? 10 : 5)) { down.moved = true; state.autoFrame = false; }
+    return;
+  }
+  if (!measure.active || e.pointerType !== 'mouse' || e.buttons) return;
+  const now = performance.now();
+  if (now - lastHover < 70) return;                                       // throttle: raycasting is O(N)
+  lastHover = now;
+  const hit = pickPoint(e.clientX, e.clientY);
+  if (hit) {
+    if (!measure.hover) measure.hover = makeMarker(0xffffff, 7, 0.55);
+    measure.hover.position.copy(hit.position); measure.hover.visible = true;
+  } else hideHover();
+  dirty = true;
+});
+canvas.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') hideHover(); });
+const endPointer = (e, cancelled) => {
+  activePointers.delete(e.pointerId);
+  const d = down;
+  if (activePointers.size === 0) down = null;
+  if (!d || cancelled || d.moved || d.button !== 0 || !measure.active) return;
+  if (performance.now() - d.t > 700) return;                              // long-press: not a click
+  onMeasureClick(e.clientX, e.clientY);
+};
+canvas.addEventListener('pointerup', (e) => endPointer(e, false));
+canvas.addEventListener('pointercancel', (e) => endPointer(e, true));
+
+// ------------------------------------------------------------------ render loop
+const _v = new THREE.Vector3();
+function updateOverlays() {
+  for (const m of measure.markers) m.scale.setScalar(m.userData.px * wpp(camera.position.distanceTo(m.position)));
+  for (const it of measure.items) {
+    _v.copy(it.mid).project(camera);
+    const vis = _v.z > -1 && _v.z < 1 && Math.abs(_v.x) < 1.15 && Math.abs(_v.y) < 1.15;
+    it.label.style.display = vis ? '' : 'none';
+    if (vis) it.label.style.transform = `translate(${((_v.x * 0.5 + 0.5) * stage.w).toFixed(1)}px, ${((-_v.y * 0.5 + 0.5) * stage.h).toFixed(1)}px) translate(-50%, -135%)`;
+  }
+}
+controls.addEventListener('change', () => { dirty = true; });
+renderer.setAnimationLoop(() => {
+  const moved = controls.update();                                         // true while damping still moves the camera
+  if (!dirty && !moved) return;                                            // render on demand: idle = no GPU work
+  dirty = false;
+  updateOverlays();
+  renderer.render(scene, camera);
+});
+
+// ------------------------------------------------------------------ loading
+function pointSize() { return parseFloat($('point-size').value) || 2.5; }
+
+function applyData(raw, sourceName) {
+  const d = normalize(raw);                                                // throws before touching the current scene
+  state.data = d; state.source = sourceName;
+  clearMeasurements();
+  if (measure.hover) { removeMarker(measure.hover); measure.hover = null; }
+  buildScene(d);
+  const rgbOpt = $('color-mode').querySelector('option[value="rgb"]');
+  rgbOpt.disabled = !d.rgbColors;
+  $('color-mode').value = d.rgbColors ? 'rgb' : 'height';
+  setColorMode($('color-mode').value);
+  renderMeasurements(d);
+  renderQA(d);
+  $('source').textContent = sourceName;
+  document.title = `TrenchTwin Viewer · ${sourceName.split('/').pop() || 'scene'}`;
+  state.autoFrame = true;
+  resize();                                  // re-fits via autoFrame (stage size may have changed while loading)
+  frameView('oblique');
+  hideOverlay();
+  const w = d.warnings;
+  w.slice(0, 3).forEach((m) => toast(m, 'warn'));
+  if (w.length > 3) toast(`…and ${w.length - 3} more warnings (see console).`, 'warn');
+  if (w.length) console.warn('viewer_data warnings:', w);
+  if (d.n === 0 && !w.some((m) => m.startsWith('Nothing drawable'))) toast('This file has no points; showing outline and pipes only.', 'info');
+}
+
+function setColorMode(mode) {
+  const d = state.data;
+  if (!d || !layers.points) { if (d) updateLegend(d); return; }
+  layers.points.geometry.setAttribute('color', mode === 'rgb' && d.rgbAttr ? d.rgbAttr : d.heightAttr);
+  updateLegend(d);
+  dirty = true;
+}
+
+function loadFailure(title, text) {
+  if (state.data) { hideOverlay(); toast(`${title}: ${text}`, 'error', 12000); return; }   // keep showing the current scene
+  showOverlay(title, text, { error: true, openBtn: true });
+}
+
+function labelFor(url) {
+  if (url.startsWith('data:')) return 'data: URL';
+  if (url.startsWith('blob:')) return 'blob: URL';
+  return url.length > 90 ? `${url.slice(0, 87)}…` : url;
+}
+
+async function loadUrl(url) {
+  const label = labelFor(url);
+  showOverlay('Loading scene…', label, { spinner: true });
+  let res;
+  try { res = await fetch(url, { cache: 'no-cache' }); }
+  catch (err) {
+    const hint = location.protocol === 'file:'
+      ? 'Browsers block fetch() on file:// pages. Serve this folder (python -m http.server) or drop viewer_data.json onto the page.'
+      : 'Check the URL and CORS headers, or drop the file onto this page.';
+    return loadFailure('Could not fetch the data', `${label} — ${hint}`);
+  }
+  if (!res.ok) return loadFailure(`Could not load the data (HTTP ${res.status})`, `${label} — drop a viewer_data.json file onto this page to open it directly.`);
+  let json;
+  try { json = await res.json(); }
+  catch (err) { return loadFailure('The file is not valid JSON', `${label} — ${err.message}`); }
+  try { applyData(json, label); }
+  catch (err) { loadFailure('Unusable viewer data', err.message); }
+}
+
+async function loadFile(file) {
+  if (file.size > MAX_FILE_BYTES) return loadFailure('File too large', `${file.name} is ${(file.size / 1048576).toFixed(0)} MB; the limit is ${MAX_FILE_BYTES / 1048576} MB.`);
+  showOverlay('Reading file…', file.name, { spinner: true });
+  let text;
+  try { text = await file.text(); }
+  catch (err) { return loadFailure('Could not read the file', `${file.name}: ${err.message}`); }
+  let json;
+  try { json = JSON.parse(text); }
+  catch (err) { return loadFailure('The file is not valid JSON', `${file.name} — ${err.message}`); }
+  try { applyData(json, file.name); }
+  catch (err) { loadFailure('Unusable viewer data', err.message); }
+}
+
+function resolveDataUrl() {
+  const q = new URLSearchParams(location.search).get('data');
+  if (!q) return 'viewer_data.json';
+  let u;
+  try { u = new URL(q, location.href); } catch { return null; }
+  return ['http:', 'https:', 'blob:', 'data:'].includes(u.protocol) || (location.protocol === 'file:' && u.protocol === 'file:') ? u.href : null;
+}
+
+// ------------------------------------------------------------------ UI wiring
+$('btn-measure').addEventListener('click', () => setMeasuring(!measure.active));
+const reframe = (kind) => { state.autoFrame = true; frameView(kind); };
+$('btn-reset').addEventListener('click', () => reframe('oblique'));
+$('btn-top').addEventListener('click', () => reframe('top'));
+$('btn-clear').addEventListener('click', clearMeasurements);
+const openPicker = () => $('file-input').click();
+$('btn-open').addEventListener('click', openPicker);
+$('ov-open').addEventListener('click', openPicker);
+$('file-input').addEventListener('change', (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) loadFile(f); });
+function setPanel(open) {
+  $('app').classList.toggle('panel-open', open);
+  $('btn-panel').setAttribute('aria-pressed', String(open));
+}
+$('btn-panel').addEventListener('click', () => setPanel(!$('app').classList.contains('panel-open')));
+if (window.matchMedia('(max-width: 760px)').matches) setPanel(false);     // phone: start with the full scene visible
+// note: three.js multiplies PointsMaterial.size by the renderer pixel ratio itself
+$('point-size').addEventListener('input', () => { if (layers.points) { layers.points.material.size = pointSize(); dirty = true; } });
+$('color-mode').addEventListener('change', (e) => setColorMode(e.target.value));
+document.querySelectorAll('[data-layer]').forEach((cb) => cb.addEventListener('change', () => {
+  const obj = layers[cb.dataset.layer];
+  if (obj) obj.visible = cb.checked;
+  if (cb.dataset.layer === 'points' && !cb.checked) { cancelPending(); hideHover(); updateHint(); }
+  dirty = true;
+}));
+
+window.addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const typing = e.target instanceof Element && e.target.closest('input[type="text"], textarea, select');
+  if (e.key === 'Escape') {
+    if (measure.pending) { cancelPending(); updateHint(); dirty = true; } else if (measure.active) setMeasuring(false);
+    return;
+  }
+  if (typing) return;
+  const k = e.key.toLowerCase();
+  if (k === 'm') setMeasuring(!measure.active);
+  else if (k === 'r') reframe('oblique');
+  else if (k === 't') reframe('top');
+  else if (k === 'p') $('btn-panel').click();
+});
+
+// drag & drop of a viewer_data.json
+let dragDepth = 0;
+const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+window.addEventListener('dragenter', (e) => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth++; $('drop').hidden = false; });
+window.addEventListener('dragover', (e) => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+window.addEventListener('dragleave', (e) => { if (!hasFiles(e)) return; dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) $('drop').hidden = true; });
+window.addEventListener('drop', (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault(); dragDepth = 0; $('drop').hidden = true;
+  const files = Array.from(e.dataTransfer.files || []);
+  if (!files.length) return;
+  if (files.length > 1) toast('Several files dropped; opening the first one.', 'info', 4000);
+  loadFile(files[0]);
+});
+
+// debugging / test hook (no effect on normal use)
+window.__trenchtwin = {
+  state, measure, camera, controls, pickPoint,
+  /** Client-pixel position of cloud point `i` (for scripted clicks). */
+  pointClientPos(i) {
+    const a = layers.points.geometry.attributes.position;
+    const v = new THREE.Vector3().fromBufferAttribute(a, i).project(camera);
+    const r = canvas.getBoundingClientRect();
+    return { x: r.left + (v.x * 0.5 + 0.5) * r.width, y: r.top + (-v.y * 0.5 + 0.5) * r.height, depth: v.z };
+  },
+  loadJson: (obj, name = 'inline.json') => applyData(obj, name),
+};
+
+window.__ttBooted = true;
+const url = resolveDataUrl();
+if (url) loadUrl(url);
+else loadFailure('Invalid ?data= URL', 'Only http(s), blob and data URLs (or paths relative to this page) are accepted.');
+</script>
+<script>
+  // Watchdog: if the module graph (three.js from the CDN) fails to load, say so instead of a blank page.
+  (function () {
+    function fail() {
+      if (window.__ttBooted) return;
+      var t = document.getElementById('ov-title'), p = document.getElementById('ov-text');
+      var sp = document.getElementById('ov-spin');
+      if (sp) sp.hidden = true;
+      if (t) t.textContent = 'The viewer did not start';
+      if (p) p.textContent = 'It loads three.js 0.160.0 from cdnjs.cloudflare.com and cdn.jsdelivr.net. Check your connection or content blocker, reload, and see the browser console for details.';
+      var c = document.getElementById('ov-card'); if (c) c.className += ' error';
+    }
+    document.getElementById('app-module').addEventListener('error', fail);
+    window.addEventListener('error', function () { setTimeout(fail, 0); });
+    setTimeout(fail, 15000);
+  })();
+</script>
+</body>
+</html>
