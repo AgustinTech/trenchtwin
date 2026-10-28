@@ -4,6 +4,8 @@ version = "0.2.0"
 description = "Trench point cloud processing: geometry, buried utilities, QA, exports, 3D viewer and REST API."
 readme = "README.md"
 requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Agustin" }]
 dependencies = [
   "numpy>=1.26",
   "scipy>=1.11",
