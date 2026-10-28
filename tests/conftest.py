@@ -164,3 +164,8 @@ def build_sample_analysis() -> Analysis:
 @pytest.fixture
 def sample_analysis() -> Analysis:
     return build_sample_analysis()
+
+
+@pytest.fixture
+def sample_analysis_builder():
+    return build_sample_analysis

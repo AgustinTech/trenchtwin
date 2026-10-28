@@ -1,28 +1,77 @@
 # TrenchTwin
 
-Prototipo de procesado de nubes de puntos de zanjas: geometría, servicios enterrados, QA, exportaciones, visor web y API REST.
+Point cloud processing for open utility trenches — geometry, buried utilities, QA, exports, 3D viewer and REST API.
+Portfolio project for [sizeless.de](https://sizeless.de): smartphone-LiDAR trench digital twins.
 
-## Qué hace
-- **Geometría** (`geometry.py`): largo, ancho, profundidad, volumen, pendiente del fondo y secciones transversales.
-- **Servicios** (`utilities.py`): detecta tuberías que cruzan la zanja (ajuste de círculo) y calcula su recubrimiento.
-- **QA** (`qa.py`): comprobaciones con umbrales configurables (`QAConfig`).
-- **Exportaciones** (`exports.py`): PLY, XYZ, GeoJSON de servicios, informe JSON, sección CSV.
-- **API + visor** (`api.py`, `viewer/index.html`): sube un XYZ o carga una zanja demo y míralo en 3D.
+## What it does
 
-## Uso
+- **Geometry** — length, width, depth, volume, floor slope and roughness, wall angles, cross-sections and longitudinal profile.
+- **Utilities** — detects buried pipes (cylinder fit) and reports diameter, cover, station and crossing angle.
+- **QA** — configurable checks against depth, width, floor slope, pipe cover and shoring requirements; each check produces a PASS / WARN / FAIL result.
+- **Exports** — self-contained HTML report, JSON, GeoJSON (WGS84 via pyproj), DXF R2000, CSV (sections, profile, utilities), classified LAS/LAZ/PLY.
+- **REST API** — FastAPI, background analysis, binary point buffer for the viewer, all exports as downloads.
+- **3D viewer** — three.js web viewer, points coloured by semantic label, live scan list, download panel.
+
+## Quick start
+
 ```bash
-python -m venv .venv && . .venv/bin/activate
-pip install -e ".[dev]"
-pytest
-trenchtwin demo --out out        # zanja sintética -> out/report.json, cloud.ply, utilities.geojson
-trenchtwin process scan.xyz      # tu propia nube (XYZ o PLY ascii)
-trenchtwin serve                 # http://127.0.0.1:8000  (visor + API, docs en /docs)
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"          # or: uv pip install -e ".[dev]"
+
+trenchtwin demo --out out/        # synthetic scene → all exports in out/
+trenchtwin process scan.laz --out out/ --crs EPSG:25830
+trenchtwin serve                  # http://127.0.0.1:8000 (viewer + API)
 ```
 
 ## API
-`POST /scans` (archivo XYZ) · `POST /scans/demo` · `GET /scans/{id}/report` · `/section?x=` · `/utilities.geojson` · `/cloud.xyz` · `/points`
 
-Sistema de coordenadas local: X a lo largo de la zanja, Y a través, Z arriba (suelo en ~0).
+Interactive docs at `/api/docs` after `trenchtwin serve`.
 
-## Siguiente
-Importar LAS/LAZ, CRS real en GeoJSON, persistencia de escaneos, detección de otros servicios (cables), informe PDF.
+| Method | Path | Description |
+|--------|------|-------------|
+| `GET`  | `/api/health` | `{"status":"ok","version":"..."}` |
+| `GET`  | `/api/config/defaults` | Default `AnalysisConfig` |
+| `POST` | `/api/scans` | Upload scan (multipart: `file`, `name`, `crs`, `config`) → 202 |
+| `POST` | `/api/scans/demo` | Create demo scan → 202 |
+| `GET`  | `/api/scans` | All scan summaries |
+| `GET`  | `/api/scans/{id}` | Scan detail + analysis when done |
+| `GET`  | `/api/scans/{id}/points` | Binary point buffer (TTP1 format) |
+| `GET`  | `/api/scans/{id}/section?station=X` | Cross-section at station |
+| `GET`  | `/api/scans/{id}/exports/{name}` | Download export |
+
+## Exports
+
+| Name | Format | Content |
+|------|--------|---------|
+| `report.html` | HTML | Self-contained printable inspection report |
+| `analysis.json` | JSON | Full analysis (world + local coords) |
+| `trench.geojson` | GeoJSON | Outline, centerline and utilities (WGS84 when CRS known) |
+| `drawing.dxf` | DXF R2000 | Outline, centerline, utility circles |
+| `sections.csv` | CSV | Cross-section geometry per station |
+| `profile.csv` | CSV | Longitudinal profile |
+| `utilities.csv` | CSV | Per-utility measurements |
+| `classified.ply/las/laz` | Binary | Input cloud with per-point semantic labels |
+
+## Accuracy benchmark
+
+```bash
+python -m trenchtwin.bench --markdown docs/BENCHMARK.md
+```
+
+See [docs/BENCHMARK.md](docs/BENCHMARK.md) for current numbers on synthetic scenes.
+
+## Requirements
+
+- Python ≥ 3.11
+- `pip install -e .` (core, no LAS or CRS transform)
+- `pip install -e ".[las]"` adds LAS/LAZ read/write (`laspy[lazrs]`)
+- `pip install -e ".[geo]"` adds WGS84 GeoJSON export (`pyproj`)
+- `pip install -e ".[dev]"` adds all optional + test/lint tools
+
+## File formats read
+
+`.xyz .txt .csv .pts` (Leica) `.ply` `.las .laz` `.obj` (phone LiDAR meshes, y-up)
+
+## License
+
+MIT — see [LICENSE](LICENSE).

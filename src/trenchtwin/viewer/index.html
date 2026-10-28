@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>TrenchTwin Viewer</title>
+<style>
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html,body{width:100%;height:100%;overflow:hidden;background:#1C1C1E;color:#fff;
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",sans-serif;
+  -webkit-font-smoothing:antialiased}
+#app{display:flex;width:100%;height:100%}
+/* ── sidebar ── */
+#sidebar{
+  width:280px;min-width:220px;max-width:320px;
+  background:#2C2C2E;display:flex;flex-direction:column;
+  border-right:1px solid rgba(255,255,255,.08);z-index:10;
+  flex-shrink:0;
+}
+#sidebar-header{
+  padding:16px 16px 10px;
+  border-bottom:1px solid rgba(255,255,255,.06);
+}
+#sidebar-header h1{font-size:15px;font-weight:700;color:#fff;letter-spacing:-.01em}
+#sidebar-header p{font-size:11px;color:#8E8E93;margin-top:2px}
+#scan-list{flex:1;overflow-y:auto;padding:8px 0}
+.scan-item{
+  padding:10px 16px;cursor:pointer;transition:background .15s;
+  border-bottom:1px solid rgba(255,255,255,.04);
+}
+.scan-item:hover{background:rgba(255,255,255,.06)}
+.scan-item.active{background:rgba(10,132,255,.18)}
+.scan-name{font-size:13px;font-weight:500;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.scan-sub{font-size:11px;color:#8E8E93;margin-top:2px}
+.scan-badge{
+  display:inline-block;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:600;
+  margin-left:6px;vertical-align:middle;
+}
+.badge-pass{background:#30D158;color:#fff}
+.badge-warn{background:#FF9F0A;color:#fff}
+.badge-fail{background:#FF453A;color:#fff}
+.badge-processing{background:#636366;color:#fff}
+/* ── info panel ── */
+#info-panel{
+  padding:12px 16px;border-top:1px solid rgba(255,255,255,.06);
+  font-size:12px;color:#AEAEB2;
+  display:none;
+}
+#info-panel.visible{display:block}
+#info-panel h2{font-size:13px;font-weight:600;color:#fff;margin-bottom:8px}
+.metric{display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid rgba(255,255,255,.05)}
+.metric:last-child{border-bottom:none}
+.metric-label{color:#8E8E93}
+.metric-value{color:#fff;font-weight:500;font-variant-numeric:tabular-nums}
+/* ── downloads ── */
+#downloads{padding:10px 16px;border-top:1px solid rgba(255,255,255,.06);display:none}
+#downloads.visible{display:block}
+#dl-title{font-size:11px;font-weight:600;color:#8E8E93;text-transform:uppercase;letter-spacing:.05em;margin-bottom:6px}
+.dl-grid{display:grid;grid-template-columns:1fr 1fr;gap:4px}
+.dl-btn{
+  padding:5px 8px;border-radius:6px;background:rgba(255,255,255,.07);
+  color:#0A84FF;font-size:11px;font-weight:500;text-decoration:none;
+  text-align:center;transition:background .15s;
+}
+.dl-btn:hover{background:rgba(10,132,255,.2)}
+/* ── canvas area ── */
+#canvas-wrap{flex:1;position:relative;overflow:hidden}
+canvas{display:block;width:100%!important;height:100%!important}
+/* ── overlay messages ── */
+#overlay{
+  position:absolute;inset:0;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;pointer-events:none;
+}
+#overlay-msg{
+  font-size:14px;color:#8E8E93;background:rgba(44,44,46,.85);
+  padding:12px 24px;border-radius:12px;backdrop-filter:blur(8px);
+}
+#progress{
+  position:absolute;bottom:20px;left:50%;transform:translateX(-50%);
+  font-size:11px;color:#8E8E93;background:rgba(44,44,46,.85);
+  padding:6px 14px;border-radius:8px;display:none;
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="sidebar">
+    <div id="sidebar-header">
+      <h1>TrenchTwin</h1>
+      <p>3D Inspection Viewer</p>
+    </div>
+    <div id="scan-list"><div style="padding:16px;color:#636366;font-size:12px;">Loading scans…</div></div>
+    <div id="info-panel">
+      <h2 id="info-title">—</h2>
+      <div id="metrics-list"></div>
+    </div>
+    <div id="downloads">
+      <div id="dl-title">Downloads</div>
+      <div class="dl-grid" id="dl-grid"></div>
+    </div>
+  </div>
+  <div id="canvas-wrap">
+    <div id="overlay"><div id="overlay-msg">Select a scan from the list</div></div>
+    <div id="progress">Loading point cloud…</div>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from './vendor/three/three.module.min.js';
+import { OrbitControls } from './vendor/three/addons/controls/OrbitControls.js';
+
+// ── Label colours ──────────────────────────────────────────────────────────
+const LABEL_COLORS = {
+  0: [0x8E/255, 0x8E/255, 0x93/255],  // unclassified
+  1: [0xA2/255, 0x84/255, 0x5E/255],  // ground
+  2: [0xC7/255, 0xA2/255, 0x7C/255],  // wall
+  3: [0x5E/255, 0x5C/255, 0xE6/255],  // floor
+  4: [0xFF/255, 0x9F/255, 0x0A/255],  // utility
+  5: [0xFF/255, 0x45/255, 0x3A/255],  // noise
+};
+
+// ── Three.js setup ─────────────────────────────────────────────────────────
+const wrap = document.getElementById('canvas-wrap');
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setClearColor(0x1C1C1E);
+wrap.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(55, 1, 0.01, 5000);
+camera.position.set(0, -15, 8);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.screenSpacePanning = false;
+
+function resize() {
+  const w = wrap.clientWidth, h = wrap.clientHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+resize();
+new ResizeObserver(resize).observe(wrap);
+
+(function animate() {
+  requestAnimationFrame(animate);
+  controls.update();
+  renderer.render(scene, camera);
+})();
+
+// ── State ──────────────────────────────────────────────────────────────────
+let currentPoints = null;
+let pollTimer = null;
+
+// ── Parse binary point buffer ──────────────────────────────────────────────
+function parsePointBuffer(buffer) {
+  const dv = new DataView(buffer);
+  const magic = dv.getUint32(0, true);
+  if (magic !== 0x54545031) throw new Error('Invalid point buffer magic.');
+  const n = dv.getUint32(4, true);
+  const flags = dv.getUint32(8, true);
+  const hasRGB = !!(flags & 1);
+  const hasInt = !!(flags & 2);
+  let off = 16;
+  const pos = new Float32Array(buffer, off, n * 3); off += n * 12;
+  const labels = new Uint8Array(buffer, off, n); off += n;
+  const rgb = hasRGB ? new Uint8Array(buffer, off, n * 3) : null; if (hasRGB) off += n * 3;
+  return { n, pos, labels, rgb };
+}
+
+// ── Load & display point cloud ─────────────────────────────────────────────
+async function loadPointCloud(scanId) {
+  document.getElementById('progress').style.display = 'block';
+  document.getElementById('overlay').style.display = 'none';
+  try {
+    const resp = await fetch(`/api/scans/${scanId}/points?max_points=1000000`);
+    if (!resp.ok) throw new Error(await resp.text());
+    const buf = await resp.arrayBuffer();
+    const { n, pos, labels, rgb } = parsePointBuffer(buf);
+
+    // Build geometry
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+
+    // Colors by label
+    const colors = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const lbl = labels[i];
+      const c = LABEL_COLORS[lbl] || LABEL_COLORS[0];
+      colors[i*3]   = c[0];
+      colors[i*3+1] = c[1];
+      colors[i*3+2] = c[2];
+    }
+    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+
+    // Centre the cloud
+    geometry.computeBoundingBox();
+    const centre = new THREE.Vector3();
+    geometry.boundingBox.getCenter(centre);
+    geometry.translate(-centre.x, -centre.y, -centre.z);
+
+    if (currentPoints) { scene.remove(currentPoints); currentPoints.geometry.dispose(); }
+    const material = new THREE.PointsMaterial({ size: 0.025, vertexColors: true, sizeAttenuation: true });
+    currentPoints = new THREE.Points(geometry, material);
+    scene.add(currentPoints);
+
+    // Fit camera
+    const sphere = new THREE.Sphere();
+    geometry.boundingSphere || geometry.computeBoundingSphere();
+    const r = geometry.boundingSphere.radius;
+    camera.position.set(0, -r * 1.5, r * 0.8);
+    controls.target.set(0, 0, 0);
+    controls.update();
+  } finally {
+    document.getElementById('progress').style.display = 'none';
+  }
+}
+
+// ── Poll until done ────────────────────────────────────────────────────────
+async function pollScan(scanId, item) {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(async () => {
+    const meta = await fetch(`/api/scans/${scanId}`).then(r => r.json());
+    updateScanItem(item, meta);
+    if (meta.status === 'done') {
+      clearInterval(pollTimer);
+      showScanInfo(meta);
+      await loadPointCloud(scanId);
+    } else if (meta.status === 'failed') {
+      clearInterval(pollTimer);
+      document.getElementById('overlay-msg').textContent = 'Analysis failed: ' + (meta.error || 'unknown error');
+      document.getElementById('overlay').style.display = 'flex';
+    }
+  }, 500);
+}
+
+// ── Scan list ──────────────────────────────────────────────────────────────
+function statusBadge(status) {
+  const cls = status === 'pass' ? 'badge-pass' : status === 'warn' ? 'badge-warn' :
+              status === 'fail' ? 'badge-fail' : 'badge-processing';
+  const label = status === 'processing' ? 'loading…' : status || '…';
+  return `<span class="scan-badge ${cls}">${label}</span>`;
+}
+
+function updateScanItem(el, meta) {
+  el.querySelector('.scan-sub').innerHTML =
+    `${meta.metrics ? meta.metrics.length_m.toFixed(1) + ' m · ' + meta.metrics.utilities + ' utilities' : ''}` +
+    statusBadge(meta.qa_status || meta.status);
+}
+
+function showScanInfo(meta) {
+  document.getElementById('info-panel').classList.add('visible');
+  document.getElementById('info-title').textContent = meta.name;
+  const m = meta.metrics || {};
+  const rows = [
+    ['Length', m.length_m != null ? m.length_m.toFixed(2) + ' m' : '—'],
+    ['Depth (mean)', m.depth_mean_m != null ? m.depth_mean_m.toFixed(2) + ' m' : '—'],
+    ['Width (bottom)', m.width_bottom_m != null ? m.width_bottom_m.toFixed(2) + ' m' : '—'],
+    ['Volume', m.volume_m3 != null ? m.volume_m3.toFixed(2) + ' m³' : '—'],
+    ['Utilities', m.utilities != null ? m.utilities : '—'],
+    ['Points', meta.n_points != null ? meta.n_points.toLocaleString() : '—'],
+    ['QA', meta.qa_status ? meta.qa_status.toUpperCase() : '—'],
+  ];
+  document.getElementById('metrics-list').innerHTML =
+    rows.map(([l, v]) => `<div class="metric"><span class="metric-label">${l}</span><span class="metric-value">${v}</span></div>`).join('');
+
+  // Downloads
+  const id = meta.id;
+  const exports = [
+    ['report.html', 'Report'],
+    ['analysis.json', 'JSON'],
+    ['trench.geojson', 'GeoJSON'],
+    ['drawing.dxf', 'DXF'],
+    ['sections.csv', 'Sections'],
+    ['profile.csv', 'Profile'],
+    ['utilities.csv', 'Utilities'],
+    ['classified.ply', 'Cloud PLY'],
+  ];
+  document.getElementById('dl-grid').innerHTML = exports
+    .map(([name, label]) => `<a class="dl-btn" href="/api/scans/${id}/exports/${name}" download>${label}</a>`)
+    .join('');
+  document.getElementById('downloads').classList.add('visible');
+}
+
+async function selectScan(meta, item) {
+  document.querySelectorAll('.scan-item').forEach(el => el.classList.remove('active'));
+  item.classList.add('active');
+  document.getElementById('overlay').style.display = 'none';
+  if (meta.status === 'done') {
+    showScanInfo(meta);
+    await loadPointCloud(meta.id);
+  } else if (meta.status === 'processing' || meta.status === 'queued') {
+    document.getElementById('overlay-msg').textContent = 'Analysing scan…';
+    document.getElementById('overlay').style.display = 'flex';
+    await pollScan(meta.id, item);
+  } else if (meta.status === 'failed') {
+    document.getElementById('overlay-msg').textContent = 'Analysis failed: ' + (meta.error || '');
+    document.getElementById('overlay').style.display = 'flex';
+  }
+}
+
+async function loadScans() {
+  const scans = await fetch('/api/scans').then(r => r.json()).catch(() => []);
+  const list = document.getElementById('scan-list');
+  if (!scans.length) {
+    list.innerHTML = '<div style="padding:16px;color:#636366;font-size:12px;">No scans yet.<br>POST to /api/scans or /api/scans/demo</div>';
+    return;
+  }
+  list.innerHTML = '';
+  for (const meta of scans) {
+    const item = document.createElement('div');
+    item.className = 'scan-item';
+    item.innerHTML = `<div class="scan-name">${meta.name || meta.id}</div><div class="scan-sub"></div>`;
+    updateScanItem(item, meta);
+    item.addEventListener('click', () => selectScan(meta, item));
+    list.appendChild(item);
+  }
+  // Auto-select first done scan
+  const first = scans.find(s => s.status === 'done');
+  if (first) {
+    const firstItem = list.querySelector('.scan-item');
+    if (firstItem) selectScan(first, firstItem);
+  }
+}
+
+loadScans();
+</script>
+</body>
+</html>

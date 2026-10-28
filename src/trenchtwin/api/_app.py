@@ -1,0 +1,487 @@
+"""FastAPI application — all route handlers."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import struct
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request, UploadFile
+from fastapi.responses import Response
+from fastapi.staticfiles import StaticFiles
+
+from trenchtwin import __version__
+from trenchtwin.api import _store as store
+from trenchtwin.config import AnalysisConfig
+
+_EXECUTOR = ThreadPoolExecutor(max_workers=4)
+
+# ---------------------------------------------------------------------------
+# Error helpers
+# ---------------------------------------------------------------------------
+
+
+def _err(code: str, msg: str, status: int = 400) -> HTTPException:
+    return HTTPException(status_code=status, detail={"error": {"code": code, "message": msg}})
+
+
+# ---------------------------------------------------------------------------
+# Background analysis
+# ---------------------------------------------------------------------------
+
+
+def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
+    from trenchtwin.core import analyze
+    from trenchtwin.export import analysis_to_dict
+
+    meta = store.load_meta(scan_id)
+    if not meta:
+        return
+    try:
+        cloud = store.load_cloud_npz(scan_id)
+        if cloud is None:
+            raise RuntimeError("Cloud file missing.")
+        result = analyze(cloud, config)
+        store.save_labels(scan_id, result.labels)
+        analysis_dict = analysis_to_dict(result, include_labels=False)
+        store.save_analysis_json(scan_id, analysis_dict)
+        g = result.geometry
+        meta.update(
+            {
+                "status": "done",
+                "error": None,
+                "n_points": result.cloud.n_points,
+                "crs": result.cloud.crs,
+                "qa_status": str(result.status.value),
+                "metrics": {
+                    "length_m": float(g.length),
+                    "depth_mean_m": float(g.depth_mean),
+                    "width_bottom_m": float(g.width_bottom),
+                    "volume_m3": float(g.volume),
+                    "utilities": len(result.utilities),
+                },
+            }
+        )
+    except Exception as exc:
+        meta.update({"status": "failed", "error": str(exc), "metrics": None, "qa_status": None})
+    store.save_meta(scan_id, meta)
+
+
+async def _analyze_async(scan_id: str, config: AnalysisConfig) -> None:
+    loop = asyncio.get_event_loop()
+    await loop.run_in_executor(_EXECUTOR, _run_analysis, scan_id, config)
+
+
+# ---------------------------------------------------------------------------
+# Point buffer
+# ---------------------------------------------------------------------------
+
+
+def _build_point_buffer(
+    cloud: Any,
+    labels: np.ndarray,
+    max_points: int,
+) -> bytes:
+    xyz = cloud.xyz
+    n_total = len(xyz)
+    if n_total > max_points:
+        rng = np.random.default_rng(0)
+        idx = rng.choice(n_total, max_points, replace=False)
+        idx.sort()
+        xyz = xyz[idx]
+        labels = labels[idx]
+        rgb = cloud.rgb[idx] if cloud.rgb is not None else None
+        intensity = cloud.intensity[idx] if cloud.intensity is not None else None
+    else:
+        rgb = cloud.rgb
+        intensity = cloud.intensity
+
+    n = len(xyz)
+    flags = 0
+    if rgb is not None:
+        flags |= 1
+    if intensity is not None:
+        flags |= 2
+
+    magic = 0x54545031
+    header = struct.pack("<IIII", magic, n, flags, 0)
+    pos = xyz.astype(np.float32).tobytes()
+    lbl = labels.astype(np.uint8).tobytes()
+    rgb_bytes = rgb.astype(np.uint8).tobytes() if rgb is not None else b""
+    if intensity is not None:
+        i_arr = intensity
+        if i_arr.max() > 1.0:
+            i_arr = (i_arr / i_arr.max() * 255).clip(0, 255)
+        else:
+            i_arr = (i_arr * 255).clip(0, 255)
+        int_bytes = i_arr.astype(np.uint8).tobytes()
+    else:
+        int_bytes = b""
+
+    return header + pos + lbl + rgb_bytes + int_bytes
+
+
+# ---------------------------------------------------------------------------
+# App factory
+# ---------------------------------------------------------------------------
+
+
+def create_app() -> FastAPI:
+    app = FastAPI(
+        title="TrenchTwin API",
+        version=__version__,
+        docs_url="/api/docs",
+        openapi_url="/api/openapi.json",
+    )
+
+    # ── health ──────────────────────────────────────────────────────────────
+
+    @app.get("/api/health")
+    async def health() -> dict:
+        return {"status": "ok", "version": __version__}
+
+    @app.get("/api/config/defaults")
+    async def config_defaults() -> dict:
+        return AnalysisConfig().to_dict()
+
+    @app.get("/api/scenarios")
+    async def scenarios() -> list:
+        return [
+            {
+                "id": "basic",
+                "title": "Basic trench",
+                "description": "10 m trench, two pipes (DN110 + DN160), 17° yaw, 2° ground tilt.",
+            },
+            {"id": "empty", "title": "Empty trench", "description": "8 m trench, no utilities."},
+        ]
+
+    # ── scans ────────────────────────────────────────────────────────────────
+
+    @app.post("/api/scans", status_code=202)
+    async def upload_scan(
+        background_tasks: BackgroundTasks,
+        request: Request,
+    ) -> dict:
+        from trenchtwin.io import read_cloud
+
+        form = await request.form()
+        file: UploadFile | None = form.get("file")  # type: ignore[assignment]
+        if file is None:
+            raise _err("bad_request", "Field 'file' is required.", 400)
+        suffix = Path(file.filename or "").suffix.lower()
+        if suffix not in {".xyz", ".txt", ".csv", ".pts", ".ply", ".las", ".laz"}:
+            raise _err("unsupported_format", f"Format '{suffix}' is not supported.", 415)
+
+        max_bytes = store.max_upload_bytes()
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = await file.read(65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise _err("upload_too_large", f"Upload exceeds {store._MAX_MB} MB.", 413)
+            chunks.append(chunk)
+        data = b"".join(chunks)
+
+        scan_id = store.new_id()
+        store.scan_dir(scan_id).mkdir(parents=True, exist_ok=True)
+        source_path = store.save_source(scan_id, data, suffix)
+
+        name = str(form.get("name") or file.filename or scan_id)
+        crs_str = str(form.get("crs") or "") or None
+        config_str = str(form.get("config") or "") or None
+
+        try:
+            cloud = read_cloud(source_path, crs=crs_str)
+        except Exception:
+            raise _err("unreadable_cloud", "Could not read the uploaded file.", 422) from None
+
+        store.save_cloud_npz(scan_id, cloud)
+
+        try:
+            config = AnalysisConfig.from_dict(json.loads(config_str) if config_str else None)
+        except (ValueError, TypeError) as exc:
+            raise _err("invalid_config", str(exc), 400) from exc
+
+        meta: dict[str, Any] = {
+            "id": scan_id,
+            "name": name,
+            "filename": file.filename,
+            "created_at": datetime.now(UTC).isoformat(),
+            "status": "queued",
+            "error": None,
+            "n_points": len(cloud),
+            "crs": cloud.crs,
+            "qa_status": None,
+            "metrics": None,
+        }
+        store.save_meta(scan_id, meta)
+        meta["status"] = "processing"
+        store.save_meta(scan_id, meta)
+
+        background_tasks.add_task(_analyze_async, scan_id, config)
+        return meta
+
+    @app.post("/api/scans/demo", status_code=202)
+    async def demo_scan(body: dict, background_tasks: BackgroundTasks) -> dict:
+        from trenchtwin.synthetic import default_scene, generate_trench
+
+        scenario = str(body.get("scenario", "basic"))
+        name = str(body.get("name") or f"Demo ({scenario})")
+        if scenario == "basic":
+            cloud, _ = default_scene()
+        elif scenario == "empty":
+            cloud, _ = generate_trench(length=8.0, pipes=[], seed=5)
+        else:
+            raise _err("bad_request", f"Unknown scenario '{scenario}'.", 400)
+
+        scan_id = store.new_id()
+        store.scan_dir(scan_id).mkdir(parents=True, exist_ok=True)
+        store.save_cloud_npz(scan_id, cloud)
+        meta: dict[str, Any] = {
+            "id": scan_id,
+            "name": name,
+            "filename": f"{scenario}.synthetic",
+            "created_at": datetime.now(UTC).isoformat(),
+            "status": "processing",
+            "error": None,
+            "n_points": len(cloud),
+            "crs": cloud.crs,
+            "qa_status": None,
+            "metrics": None,
+        }
+        store.save_meta(scan_id, meta)
+        background_tasks.add_task(_analyze_async, scan_id, AnalysisConfig())
+        return meta
+
+    @app.get("/api/scans")
+    async def list_scans() -> list:
+        return store.list_scans()
+
+    @app.get("/api/scans/{scan_id}")
+    async def get_scan(scan_id: str) -> dict:
+        if not store.valid_id(scan_id):
+            raise _err("scan_not_found", f"Scan '{scan_id}' does not exist.", 404)
+        meta = store.load_meta(scan_id)
+        if not meta:
+            raise _err("scan_not_found", f"Scan '{scan_id}' does not exist.", 404)
+        if meta.get("status") == "done":
+            analysis_data = store.load_analysis_json(scan_id)
+            if analysis_data:
+                meta["analysis"] = analysis_data
+        return meta
+
+    @app.delete("/api/scans/{scan_id}", status_code=204)
+    async def delete_scan(scan_id: str) -> None:
+        if not store.valid_id(scan_id):
+            raise _err("scan_not_found", f"Scan '{scan_id}' does not exist.", 404)
+        if not store.delete_scan(scan_id):
+            raise _err("scan_not_found", f"Scan '{scan_id}' does not exist.", 404)
+
+    @app.post("/api/scans/{scan_id}/analyze", status_code=202)
+    async def reanalyze(scan_id: str, body: dict, background_tasks: BackgroundTasks) -> dict:
+        if not store.valid_id(scan_id):
+            raise _err("scan_not_found", f"Scan '{scan_id}' does not exist.", 404)
+        meta = store.load_meta(scan_id)
+        if not meta:
+            raise _err("scan_not_found", f"Scan '{scan_id}' does not exist.", 404)
+        try:
+            config = AnalysisConfig.from_dict(body or None)
+        except (ValueError, TypeError) as exc:
+            raise _err("invalid_config", str(exc), 400) from exc
+        meta.update({"status": "processing", "error": None, "qa_status": None, "metrics": None})
+        store.save_meta(scan_id, meta)
+        background_tasks.add_task(_analyze_async, scan_id, config)
+        return meta
+
+    @app.get("/api/scans/{scan_id}/points")
+    async def get_points(
+        scan_id: str,
+        max_points: int = Query(default=1_000_000, le=5_000_000),
+    ) -> Response:
+        if not store.valid_id(scan_id):
+            raise _err("scan_not_found", f"Scan '{scan_id}' does not exist.", 404)
+        meta = store.load_meta(scan_id)
+        if not meta:
+            raise _err("scan_not_found", f"Scan '{scan_id}' does not exist.", 404)
+        if meta.get("status") != "done":
+            raise _err("scan_not_ready", "Analysis not finished yet.", 409)
+        cloud = store.load_cloud_npz(scan_id)
+        labels = store.load_labels(scan_id)
+        if cloud is None or labels is None:
+            raise _err("scan_not_ready", "Data not available.", 409)
+        buf = _build_point_buffer(cloud, labels, max_points)
+        headers = {
+            "X-Point-Count": str(min(len(cloud), max_points)),
+            "X-Total-Points": str(len(cloud)),
+        }
+        return Response(content=buf, media_type="application/octet-stream", headers=headers)
+
+    @app.get("/api/scans/{scan_id}/section")
+    async def get_section(
+        scan_id: str,
+        station: float = Query(...),
+        half_width: float = Query(default=0.05),
+    ) -> dict:
+        if not store.valid_id(scan_id):
+            raise _err("scan_not_found", f"Scan '{scan_id}' does not exist.", 404)
+        meta = store.load_meta(scan_id)
+        if not meta or meta.get("status") != "done":
+            raise _err("scan_not_ready", "Analysis not finished yet.", 409)
+        analysis_data = store.load_analysis_json(scan_id)
+        if not analysis_data:
+            raise _err("scan_not_ready", "Analysis data missing.", 409)
+        # Find closest section
+        sections = analysis_data.get("geometry", {}).get("sections", [])
+        if not sections:
+            raise _err("export_not_found", "No sections available.", 404)
+        closest = min(sections, key=lambda s: abs(s["station"] - station))
+        frame = analysis_data.get("frame", {})
+        origin = frame.get("origin_local", [0.0, 0.0, 0.0])
+        v = frame.get("v", [0.0, 1.0, 0.0])
+        utilities_in_section = []
+        for u in analysis_data.get("utilities", []):
+            if abs(u["station"] - station) < 2.0:
+                ap = u.get("axis_point_local", u["axis_point"])
+                rel = [ap[i] - origin[i] for i in range(min(len(ap), 3))]
+                offset = sum(rel[i] * v[i] for i in range(min(len(rel), len(v))))
+                utilities_in_section.append(
+                    {
+                        "id": u["id"],
+                        "offset": offset,
+                        "z": ap[2] if len(ap) > 2 else 0.0,
+                        "radius": u["radius"],
+                    }
+                )
+        closest["utilities"] = utilities_in_section
+        return closest
+
+    # ── exports ──────────────────────────────────────────────────────────────
+
+    @app.get("/api/scans/{scan_id}/exports/{export_name}")
+    async def get_export(scan_id: str, export_name: str) -> Response:
+        if not store.valid_id(scan_id):
+            raise _err("scan_not_found", f"Scan '{scan_id}' does not exist.", 404)
+        meta = store.load_meta(scan_id)
+        if not meta:
+            raise _err("scan_not_found", f"Scan '{scan_id}' does not exist.", 404)
+        if meta.get("status") != "done":
+            raise _err("scan_not_ready", "Analysis not finished yet.", 409)
+
+        from trenchtwin.export import (
+            analysis_from_dict,
+            profile_csv,
+            sections_csv,
+            to_dxf,
+            to_geojson,
+            utilities_csv,
+        )
+        from trenchtwin.report import render_html
+
+        safe_name = meta.get("name", scan_id).replace(" ", "_")[:40]
+
+        if export_name == "report.html":
+            analysis_data = store.load_analysis_json(scan_id)
+            if not analysis_data:
+                raise _err("export_not_found", "Analysis data missing.", 404)
+            analysis = analysis_from_dict(analysis_data)
+            html_str = render_html(analysis, title=f"TrenchTwin — {meta.get('name', scan_id)}")
+            return Response(
+                content=html_str,
+                media_type="text/html",
+                headers={"Content-Disposition": f'attachment; filename="{safe_name}_report.html"'},
+            )
+
+        if export_name == "analysis.json":
+            analysis_data = store.load_analysis_json(scan_id)
+            return Response(
+                content=json.dumps(analysis_data, indent=2),
+                media_type="application/json",
+                headers={
+                    "Content-Disposition": f'attachment; filename="{safe_name}_analysis.json"'
+                },
+            )
+
+        analysis_data = store.load_analysis_json(scan_id)
+        if not analysis_data:
+            raise _err("export_not_found", "Analysis data missing.", 404)
+        analysis = analysis_from_dict(analysis_data)
+
+        if export_name == "trench.geojson":
+            gj = to_geojson(analysis)
+            return Response(
+                content=json.dumps(gj, indent=2),
+                media_type="application/geo+json",
+                headers={"Content-Disposition": f'attachment; filename="{safe_name}.geojson"'},
+            )
+        if export_name == "drawing.dxf":
+            dxf_str = to_dxf(analysis)
+            return Response(
+                content=dxf_str,
+                media_type="application/dxf",
+                headers={"Content-Disposition": f'attachment; filename="{safe_name}.dxf"'},
+            )
+        if export_name == "sections.csv":
+            return Response(
+                content=sections_csv(analysis),
+                media_type="text/csv",
+                headers={"Content-Disposition": f'attachment; filename="{safe_name}_sections.csv"'},
+            )
+        if export_name == "profile.csv":
+            return Response(
+                content=profile_csv(analysis),
+                media_type="text/csv",
+                headers={"Content-Disposition": f'attachment; filename="{safe_name}_profile.csv"'},
+            )
+        if export_name == "utilities.csv":
+            return Response(
+                content=utilities_csv(analysis),
+                media_type="text/csv",
+                headers={
+                    "Content-Disposition": f'attachment; filename="{safe_name}_utilities.csv"'
+                },
+            )
+        if export_name in ("classified.las", "classified.laz", "classified.ply"):
+            from trenchtwin.io import write_cloud
+
+            cloud = store.load_cloud_npz(scan_id)
+            labels = store.load_labels(scan_id)
+            if cloud is None or labels is None:
+                raise _err("export_not_found", "Cloud data missing.", 404)
+            import os
+            import tempfile
+
+            suffix = Path(export_name).suffix
+            with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
+                tmp_path = Path(tmp.name)
+            try:
+                write_cloud(cloud, tmp_path, labels=labels)
+                file_bytes = tmp_path.read_bytes()
+            finally:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp_path)
+            ct = "application/octet-stream"
+            return Response(
+                content=file_bytes,
+                media_type=ct,
+                headers={
+                    "Content-Disposition": f'attachment; filename="{safe_name}_{export_name}"'
+                },
+            )
+
+        raise _err("export_not_found", f"Export '{export_name}' is not available.", 404)
+
+    # ── viewer (static files) ────────────────────────────────────────────────
+    viewer_dir = Path(__file__).parent.parent / "viewer"
+    if viewer_dir.exists():
+        app.mount("/", StaticFiles(directory=str(viewer_dir), html=True), name="viewer")
+
+    return app
