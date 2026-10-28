@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="dark" style="color-scheme:dark">
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
@@ -7,19 +7,21 @@
 <meta name="theme-color" content="#1C1C1E"/>
 <title>TrenchTwin Viewer</title>
 <style>
-/* ── Design tokens ──────────────────────────────────────────────────────── */
+/* ── Design tokens — Apple system palette (HIG semantics) ────────────────── */
 :root{
   /* dark (default) */
   --bg:#1C1C1E;
   --panel:rgba(38,38,42,.72);
   --panel-solid:#2C2C2E;
+  /* hairlines: luminance-dependent (white on dark, black on light) */
   --stroke:rgba(255,255,255,.10);
   --stroke-soft:rgba(255,255,255,.06);
+  /* semantic labels: primary / secondary / tertiary */
   --text:#F5F5F7;
-  --text-2:#AEAEB2;
-  --text-3:#7C7C82;
-  --accent:#0A84FF;
-  --accent-soft:rgba(10,132,255,.16);
+  --text-2:rgba(235,235,245,.60);
+  --text-3:rgba(235,235,245,.38);
+  --accent:#0A84FF;                 /* systemBlue, dark */
+  --accent-soft:rgba(10,132,255,.14);
   --accent-edge:rgba(10,132,255,.55);
   --fill:rgba(255,255,255,.07);
   --fill-hover:rgba(255,255,255,.13);
@@ -28,19 +30,29 @@
   --ok:#30D158;--ok-bg:rgba(48,209,88,.18);
   --warn:#FF9F0A;--warn-bg:rgba(255,159,10,.18);
   --bad:#FF453A;--bad-bg:rgba(255,69,58,.18);
-  --mut:#AEAEB2;--mut-bg:rgba(142,142,147,.2);
+  --mut:rgba(235,235,245,.60);--mut-bg:rgba(142,142,147,.22);
   --dl-text:#6EB8FF;--dl-bg:rgba(10,132,255,.12);--dl-border:rgba(10,132,255,.2);--dl-hover:rgba(10,132,255,.25);
+  /* inner top highlight on translucent material */
   --shadow-ring:inset 0 1px 0 rgba(255,255,255,.06);
-  /* one elevation scale */
+  /* elevation scale */
   --e1:0 1px 2px rgba(0,0,0,.18), 0 4px 12px rgba(0,0,0,.14);
   --e2:0 2px 6px rgba(0,0,0,.22), 0 12px 32px rgba(0,0,0,.28);
   --e3:0 4px 12px rgba(0,0,0,.28), 0 24px 64px rgba(0,0,0,.40);
-  /* motion */
-  --ease:cubic-bezier(.32,.72,.16,1);
-  --dur-fast:.16s;
-  --dur:.28s;
+  /* Apple spring motion — transform/opacity only, 300–450 ms */
+  --ease:cubic-bezier(0.32, 0.72, 0.16, 1);
+  --dur:.32s;
   --dur-slow:.44s;
-  --radius:14px;
+  /* HIG type ramp */
+  --fs-large-title:32px;   /* 700, -0.02em */
+  --fs-title2:22px;        /* 600 */
+  --fs-headline:17px;      /* 600 */
+  --fs-body:17px;          /* 400 */
+  --fs-subhead:15px;
+  --fs-footnote:13px;
+  --fs-caption:12px;
+  /* continuous-feel corner radii (near-squircle proportions) */
+  --radius:22px;
+  --radius-inner:14px;
 }
 html[data-theme="light"]{
   --bg:#FAFAFC;
@@ -49,19 +61,22 @@ html[data-theme="light"]{
   --stroke:rgba(0,0,0,.10);
   --stroke-soft:rgba(0,0,0,.05);
   --text:#1D1D1F;
-  --text-2:#515154;
-  --text-3:#86868B;
-  --accent-soft:rgba(10,132,255,.14);
-  --accent-edge:rgba(10,132,255,.6);
+  --text-2:rgba(60,60,67,.60);
+  --text-3:rgba(60,60,67,.38);
+  --accent:#007AFF;                 /* systemBlue, light */
+  --accent-soft:rgba(0,122,255,.12);
+  --accent-edge:rgba(0,122,255,.55);
   --fill:rgba(0,0,0,.045);
   --fill-hover:rgba(0,0,0,.09);
   --track:rgba(0,0,0,.14);
   --scroll:rgba(0,0,0,.2);
-  --ok:#1F7A35;--ok-bg:rgba(48,209,88,.16);
+  /* QA semantics keep the Apple hues; light theme darkens text for contrast
+     on translucent tints only — same hue family. */
+  --ok:#1F9A43;--ok-bg:rgba(48,209,88,.16);
   --warn:#9A5B00;--warn-bg:rgba(255,159,10,.18);
-  --bad:#C2271C;--bad-bg:rgba(255,69,58,.14);
-  --mut:#5C5C61;--mut-bg:rgba(120,120,128,.16);
-  --dl-text:#0058C7;--dl-bg:rgba(10,132,255,.10);--dl-border:rgba(10,132,255,.22);--dl-hover:rgba(10,132,255,.2);
+  --bad:#C93A31;--bad-bg:rgba(255,69,58,.14);
+  --mut:rgba(60,60,67,.60);--mut-bg:rgba(120,120,128,.16);
+  --dl-text:#0058C7;--dl-bg:rgba(0,122,255,.10);--dl-border:rgba(0,122,255,.22);--dl-hover:rgba(0,122,255,.2);
   --shadow-ring:inset 0 1px 0 rgba(255,255,255,.5);
   --e1:0 1px 2px rgba(0,0,0,.08), 0 4px 12px rgba(0,0,0,.06);
   --e2:0 2px 6px rgba(0,0,0,.08), 0 12px 32px rgba(0,0,0,.10);
@@ -69,8 +84,10 @@ html[data-theme="light"]{
 }
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 html,body{width:100%;height:100%;overflow:hidden;background:var(--bg);color:var(--text);
-  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,Helvetica,Arial,sans-serif;
-  font-size:13px;line-height:1.45;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+  font-family:-apple-system,BlinkMacSystemFont,system-ui,"SF Pro Text","Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  font-size:var(--fs-subhead);line-height:1.45;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+  /* tabular numerals everywhere data appears */
+  font-variant-numeric:tabular-nums}
 @media (pointer:fine){html{overscroll-behavior:none}}
 button,a{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
@@ -79,180 +96,205 @@ a{color:inherit}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
 }
-/* ── canvas ─────────────────────────────────────────────────────────────── */
+/* ── canvas + vignette ───────────────────────────────────────────────────── */
 #canvas-wrap{position:fixed;inset:0;cursor:grab}
 #canvas-wrap.grabbing{cursor:grabbing}
 canvas{display:block;width:100%!important;height:100%!important}
-/* ── glass surfaces ─────────────────────────────────────────────────────── */
+#vignette{position:fixed;inset:0;pointer-events:none;z-index:1;
+  background:radial-gradient(ellipse at 50% 42%, transparent 55%, rgba(0,0,0,.26) 100%)}
+html[data-theme="light"] #vignette{background:radial-gradient(ellipse at 50% 42%, transparent 60%, rgba(0,0,0,.07) 100%)}
+/* ── materials — layered translucency, not flat panels ───────────────────── */
 .glass{
   background:var(--panel);
-  backdrop-filter:blur(28px) saturate(1.7);-webkit-backdrop-filter:blur(28px) saturate(1.7);
+  backdrop-filter:blur(32px) saturate(1.8);-webkit-backdrop-filter:blur(32px) saturate(1.8);
   border:1px solid var(--stroke);
+  box-shadow:var(--shadow-ring);
 }
-/* ── title lockup ───────────────────────────────────────────────────────── */
+/* ── title lockup ────────────────────────────────────────────────────────── */
 #brand{
-  position:fixed;top:20px;left:20px;z-index:20;display:flex;align-items:center;gap:10px;
-  padding:10px 16px 10px 12px;border-radius:var(--radius);
+  position:fixed;top:20px;left:20px;z-index:20;display:flex;align-items:center;gap:12px;
+  padding:14px 20px 14px 14px;border-radius:var(--radius);
   box-shadow:var(--e2), var(--shadow-ring);
 }
 #brand svg{flex:none}
-#brand h1{font-size:14px;font-weight:700;letter-spacing:-.015em;color:var(--text)}
-#brand p{font-size:11px;color:var(--text-3);margin-top:1px}
-/* ── side panel ─────────────────────────────────────────────────────────── */
+#brand h1{font-size:var(--fs-title2);font-weight:700;letter-spacing:-.02em;color:var(--text);text-wrap:balance}
+#brand p{font-size:var(--fs-caption);color:var(--text-3);margin-top:2px}
+/* ── side panel ──────────────────────────────────────────────────────────── */
 #panel{
-  position:fixed;top:20px;right:20px;bottom:20px;width:316px;z-index:20;
-  display:flex;flex-direction:column;border-radius:18px;overflow:hidden;
+  position:fixed;top:20px;right:20px;bottom:20px;width:340px;z-index:20;
+  display:flex;flex-direction:column;border-radius:var(--radius);overflow:hidden;
   box-shadow:var(--e3), var(--shadow-ring);
 }
-.panel-section{padding:16px 20px;border-bottom:1px solid var(--stroke-soft);animation:rise var(--dur) var(--ease) both}
+.panel-section{padding:18px 22px;border-bottom:1px solid var(--stroke-soft);animation:rise var(--dur-slow) var(--ease) both}
 .panel-section:last-child{border-bottom:none}
-@keyframes rise{from{opacity:0;transform:translateY(6px) scale(.99)}to{opacity:1;transform:none}}
-.sec-title{font-size:10.5px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--text-3);margin-bottom:10px}
+@keyframes rise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.sec-title{font-size:var(--fs-caption);font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--text-3);margin-bottom:10px}
 #panel-body{flex:1;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;
   scrollbar-width:thin;scrollbar-color:var(--scroll) transparent}
 #panel-body::-webkit-scrollbar{width:6px}
 #panel-body::-webkit-scrollbar-thumb{background:var(--scroll);border-radius:3px}
-#panel-footer{padding:14px 20px;border-top:1px solid var(--stroke-soft)}
-/* ── scan list ──────────────────────────────────────────────────────────── */
+#panel-footer{padding:16px 22px;border-top:1px solid var(--stroke-soft)}
+/* ── scan list ───────────────────────────────────────────────────────────── */
 .scan-item{
-  position:relative;width:100%;text-align:left;display:block;padding:10px 12px;border-radius:10px;
-  transition:background var(--dur-fast) var(--ease),border-color var(--dur-fast) var(--ease),transform var(--dur-fast) var(--ease);
+  position:relative;width:100%;text-align:left;display:block;padding:10px 14px;border-radius:var(--radius-inner);
+  transition:background var(--dur) var(--ease),border-color var(--dur) var(--ease);
   border:1px solid transparent;margin-bottom:2px;
 }
 .scan-item:hover{background:var(--fill-hover)}
-.scan-item:active{transform:scale(.985)}
-.scan-item.active{background:var(--accent-soft);border-color:rgba(10,132,255,.35)}
+.scan-item:active{background:var(--fill)}
+.scan-item.active{background:var(--accent-soft);border-color:var(--accent-edge)}
 .scan-item.active::before{
   content:"";position:absolute;left:-1px;top:50%;translate:0 -50%;
-  width:3px;height:calc(100% - 12px);border-radius:2px;background:var(--accent-edge);
+  width:3px;height:calc(100% - 12px);border-radius:2px;background:var(--accent);
 }
-.scan-name{font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.scan-sub{font-size:11.5px;color:var(--text-3);margin-top:3px;display:flex;align-items:center;gap:6px;font-variant-numeric:tabular-nums}
+.scan-name{font-size:var(--fs-body);font-weight:600;letter-spacing:-.01em;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.scan-sub{font-size:var(--fs-caption);color:var(--text-3);margin-top:3px;display:flex;align-items:center;gap:6px;font-variant-numeric:tabular-nums}
 .scan-sub > span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.scan-badge{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:999px;font-size:10px;font-weight:700;letter-spacing:.02em;flex:none}
+.scan-badge{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:999px;font-size:var(--fs-caption);font-weight:600;letter-spacing:.01em;flex:none}
 .badge-pass{background:var(--ok-bg);color:var(--ok)}
 .badge-warn{background:var(--warn-bg);color:var(--warn)}
 .badge-fail{background:var(--bad-bg);color:var(--bad)}
 .badge-processing{background:var(--mut-bg);color:var(--mut)}
 .badge-dot{width:5px;height:5px;border-radius:50%;background:currentColor}
 /* shimmer skeleton */
-.skel{border-radius:10px;padding:10px 12px;margin-bottom:2px}
+.skel{border-radius:var(--radius-inner);padding:10px 14px;margin-bottom:2px}
 .skel-line{height:12px;border-radius:6px;background:linear-gradient(90deg,var(--fill) 25%,var(--fill-hover) 45%,var(--fill) 65%);background-size:220% 100%;animation:shimmer 1.4s linear infinite}
 .skel-line + .skel-line{margin-top:7px;width:60%;height:9px}
 @keyframes shimmer{from{background-position:180% 0}to{background-position:-60% 0}}
-/* ── empty / disconnected states ────────────────────────────────────────── */
-.empty-state{padding:20px 4px 12px;display:flex;flex-direction:column;align-items:center;text-align:center;gap:4px}
-.empty-state svg{margin-bottom:10px;opacity:.9}
-.empty-state h3{font-size:13px;font-weight:700;color:var(--text);text-wrap:balance}
-.empty-state p{font-size:11.5px;color:var(--text-3);text-wrap:balance;max-width:220px}
-.empty-state .btn{margin-top:12px}
-/* ── details ────────────────────────────────────────────────────────────── */
-.metric{display:flex;justify-content:space-between;align-items:baseline;padding:5px 0;border-bottom:1px solid var(--stroke-soft);gap:12px}
+@media (prefers-reduced-motion:reduce){.skel-line{animation:none;background:var(--fill)}}
+/* ── empty / disconnected states ─────────────────────────────────────────── */
+.empty-state{padding:24px 4px 14px;display:flex;flex-direction:column;align-items:center;text-align:center;gap:5px}
+.empty-state svg{margin-bottom:12px;opacity:.9}
+.empty-state h3{font-size:var(--fs-title2);font-weight:600;letter-spacing:-.02em;color:var(--text);text-wrap:balance}
+.empty-state p{font-size:var(--fs-subhead);color:var(--text-2);text-wrap:pretty;max-width:250px}
+.empty-state .btn{margin-top:14px}
+/* ── details ─────────────────────────────────────────────────────────────── */
+#info-title{font-size:var(--fs-headline);font-weight:600;letter-spacing:-.01em;color:var(--text);margin:-4px 0 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.metric{display:flex;justify-content:space-between;align-items:baseline;padding:6px 0;border-bottom:1px solid var(--stroke-soft);gap:12px}
 .metric:last-child{border-bottom:none}
-.metric-label{color:var(--text-2);font-size:12px}
-.metric-value{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums;font-size:12.5px;white-space:nowrap}
-/* ── legend chips ───────────────────────────────────────────────────────── */
+.metric-label{color:var(--text-2);font-size:var(--fs-caption)}
+.metric-value{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums;font-size:var(--fs-caption);white-space:nowrap}
+/* ── legend chips ────────────────────────────────────────────────────────── */
 .legend{display:flex;flex-wrap:wrap;gap:6px}
 .chip{
-  display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;
+  display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border-radius:999px;
   border:1px solid var(--stroke);background:var(--fill);
-  font-size:11.5px;font-weight:600;color:var(--text);
-  transition:opacity var(--dur-fast) var(--ease),background var(--dur-fast) var(--ease),transform var(--dur-fast) var(--ease);
+  font-size:var(--fs-caption);font-weight:600;color:var(--text);
+  transition:opacity var(--dur) var(--ease),background var(--dur) var(--ease);
 }
 .chip .swatch{width:9px;height:9px;border-radius:50%;flex:none;box-shadow:0 0 6px currentColor}
-.chip .count{color:var(--text-3);font-weight:500;font-variant-numeric:tabular-nums;font-size:10.5px}
+.chip .count{color:var(--text-3);font-weight:500;font-variant-numeric:tabular-nums;font-size:var(--fs-caption)}
 .chip[aria-pressed="false"]{opacity:.35;background:transparent}
-.chip:hover{background:var(--fill-hover);transform:translateY(-1px)}
-.chip:active{transform:scale(.96)}
-.chip kbd{font-family:inherit;font-size:9px;color:var(--text-3);border:1px solid var(--stroke-soft);border-radius:4px;padding:0 3px;margin-left:2px}
-/* ── controls ───────────────────────────────────────────────────────────── */
-.controls{display:flex;flex-direction:column;gap:12px}
+.chip:hover{background:var(--fill-hover)}
+.chip:active{background:var(--fill)}
+.chip kbd{font-family:inherit;font-size:10px;color:var(--text-3);border:1px solid var(--stroke-soft);border-radius:4px;padding:0 3px;margin-left:2px}
+/* ── controls ────────────────────────────────────────────────────────────── */
+.controls{display:flex;flex-direction:column;gap:14px}
 .control-row{display:flex;align-items:center;gap:12px}
-.control-row label{font-size:12px;color:var(--text-2);flex:none;width:72px}
+.control-row label{font-size:var(--fs-caption);color:var(--text-2);flex:none;width:72px}
+/* Apple-style continuous slider */
 input[type="range"]{
   --fill-pct:20%;
   flex:1;appearance:none;-webkit-appearance:none;height:4px;border-radius:2px;outline-offset:4px;
   background:linear-gradient(to right,var(--accent) 0 var(--fill-pct),var(--track) var(--fill-pct) 100%);
 }
 input[type="range"]::-webkit-slider-thumb{
-  appearance:none;-webkit-appearance:none;width:16px;height:16px;border-radius:50%;
+  appearance:none;-webkit-appearance:none;width:20px;height:20px;border-radius:50%;
   background:#fff;border:none;cursor:grab;
-  box-shadow:0 1px 4px rgba(0,0,0,.4), 0 0 0 1px rgba(0,0,0,.06);
-  transition:transform var(--dur-fast) var(--ease);
+  box-shadow:0 1px 4px rgba(0,0,0,.4), 0 0 0 .5px rgba(0,0,0,.08);
+  transition:transform var(--dur) var(--ease);
 }
-input[type="range"]::-webkit-slider-thumb:hover{transform:scale(1.12)}
-input[type="range"]::-webkit-slider-thumb:active{cursor:grabbing;transform:scale(1.04)}
-input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:#fff;border:none;cursor:grab;box-shadow:0 1px 4px rgba(0,0,0,.4)}
+input[type="range"]::-webkit-slider-thumb:hover{transform:scale(1.08)}
+input[type="range"]::-webkit-slider-thumb:active{cursor:grabbing;transform:scale(1.0)}
+input[type="range"]::-moz-range-thumb{width:20px;height:20px;border-radius:50%;background:#fff;border:none;cursor:grab;box-shadow:0 1px 4px rgba(0,0,0,.4)}
+/* segmented control (Apple style) */
+.segmented{display:flex;padding:2px;border-radius:999px;background:var(--fill);border:1px solid var(--stroke-soft)}
+.segmented button{
+  flex:1;display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  padding:6px 10px;border-radius:999px;font-size:var(--fs-caption);font-weight:600;color:var(--text-2);
+  transition:background var(--dur) var(--ease),color var(--dur) var(--ease),box-shadow var(--dur) var(--ease);
+}
+.segmented button[aria-pressed="true"]{
+  background:var(--panel-solid);color:var(--text);
+  box-shadow:0 1px 3px rgba(0,0,0,.25), 0 0 0 .5px var(--stroke-soft);
+}
+.segmented button:not([aria-pressed="true"]):hover{color:var(--text)}
+/* bordered tinted capsule buttons */
 .ctrl-btns{display:flex;gap:8px}
 .btn{
-  flex:1;display:inline-flex;align-items:center;justify-content:center;gap:6px;
-  padding:8px 10px;border-radius:10px;font-size:12px;font-weight:600;
+  flex:1;display:inline-flex;align-items:center;justify-content:center;gap:7px;
+  padding:9px 12px;border-radius:999px;font-size:var(--fs-caption);font-weight:600;
   background:var(--fill);border:1px solid var(--stroke);color:var(--text);
-  transition:background var(--dur-fast) var(--ease),transform var(--dur-fast) var(--ease),opacity var(--dur-fast) var(--ease);
+  transition:background var(--dur) var(--ease),border-color var(--dur) var(--ease),transform var(--dur) var(--ease),opacity var(--dur) var(--ease);
 }
-.btn:hover{background:var(--fill-hover);transform:translateY(-1px)}
-.btn:active{transform:scale(.97)}
-.btn:disabled{opacity:.4;cursor:default;transform:none}
+.btn:hover{background:var(--fill-hover)}
+.btn:active{background:var(--fill)}
+.btn:disabled{opacity:.4;cursor:default}
+/* primary = tinted capsule: rgba(accent,.14) fill, accent text, accent hairline */
 .btn-primary{
-  background:var(--accent);border-color:transparent;color:#fff;
-  box-shadow:var(--e1);
+  background:var(--accent-soft);border-color:var(--accent-edge);color:var(--accent);
 }
-.btn-primary:hover{background:#2492FF}
-.btn kbd{font-size:9.5px;color:var(--text-3);border:1px solid var(--stroke-soft);border-radius:4px;padding:0 4px}
-.btn-primary kbd{color:rgba(255,255,255,.75);border-color:rgba(255,255,255,.25)}
-/* ── downloads ──────────────────────────────────────────────────────────── */
+.btn-primary:hover{background:rgba(10,132,255,.2)}
+html[data-theme="light"] .btn-primary:hover{background:rgba(0,122,255,.18)}
+.btn kbd{font-size:10px;color:var(--text-3);border:1px solid var(--stroke-soft);border-radius:4px;padding:0 4px}
+.btn-primary kbd{color:var(--accent);border-color:var(--accent-edge);opacity:.7}
+.btn svg{flex:none}
+/* ── downloads ───────────────────────────────────────────────────────────── */
 .dl-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
 .dl-btn{
-  display:flex;align-items:center;justify-content:center;padding:7px 8px;border-radius:9px;
-  background:var(--dl-bg);color:var(--dl-text);font-size:11.5px;font-weight:600;
+  display:flex;align-items:center;justify-content:center;gap:5px;padding:8px 8px;border-radius:999px;
+  background:var(--dl-bg);color:var(--dl-text);font-size:var(--fs-caption);font-weight:600;
   text-decoration:none;border:1px solid var(--dl-border);
-  transition:background var(--dur-fast) var(--ease),transform var(--dur-fast) var(--ease);
+  transition:background var(--dur) var(--ease);
 }
-.dl-btn:hover{background:var(--dl-hover);transform:translateY(-1px)}
-.dl-btn:active{transform:scale(.97)}
-/* ── overlay / progress / hint ──────────────────────────────────────────── */
+.dl-btn:hover{background:var(--dl-hover)}
+.dl-btn:active{background:var(--dl-bg)}
+.dl-btn svg{flex:none;opacity:.8}
+/* ── overlay / progress / hint ───────────────────────────────────────────── */
 #overlay{
   position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
   pointer-events:none;z-index:10;gap:12px;
 }
 #overlay-msg{
-  font-size:14px;color:var(--text-2);background:var(--panel);border:1px solid var(--stroke);
-  padding:12px 26px;border-radius:12px;backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
-  box-shadow:var(--e2);max-width:min(480px,80vw);text-wrap:balance;
-  animation:rise var(--dur) var(--ease) both;
+  font-size:var(--fs-body);color:var(--text-2);background:var(--panel);border:1px solid var(--stroke);
+  padding:14px 28px;border-radius:var(--radius);backdrop-filter:blur(32px) saturate(1.8);-webkit-backdrop-filter:blur(32px) saturate(1.8);
+  box-shadow:var(--e2), var(--shadow-ring);max-width:min(480px,80vw);text-wrap:balance;
+  animation:rise var(--dur-slow) var(--ease) both;
 }
 #overlay-msg.error{border-color:rgba(255,69,58,.4);color:var(--bad)}
 .spinner{width:22px;height:22px;border-radius:50%;border:2.5px solid var(--stroke);border-top-color:var(--accent);animation:spin .8s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spinner{animation-duration:2s}}
 #progress{
   position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:15;
   display:none;align-items:center;gap:10px;
-  font-size:11.5px;color:var(--text-2);background:var(--panel);border:1px solid var(--stroke);
-  padding:8px 16px;border-radius:999px;backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
-  box-shadow:var(--e1);font-variant-numeric:tabular-nums;
+  font-size:var(--fs-caption);color:var(--text-2);background:var(--panel);border:1px solid var(--stroke);
+  padding:8px 16px;border-radius:999px;backdrop-filter:blur(32px) saturate(1.8);-webkit-backdrop-filter:blur(32px) saturate(1.8);
+  box-shadow:var(--e1), var(--shadow-ring);font-variant-numeric:tabular-nums;
 }
 #progress .bar{width:120px;height:3px;border-radius:2px;background:var(--track);overflow:hidden}
 #progress .bar i{display:block;height:100%;width:0;background:var(--accent);border-radius:2px;transition:width .15s}
 #hint{
-  position:fixed;bottom:24px;left:20px;z-index:15;font-size:11px;color:var(--text-3);
-  background:var(--panel);border:1px solid var(--stroke);padding:6px 12px;border-radius:999px;
-  backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);box-shadow:var(--e1);
+  position:fixed;bottom:24px;left:20px;z-index:15;font-size:var(--fs-caption);color:var(--text-3);
+  background:var(--panel);border:1px solid var(--stroke);padding:7px 14px;border-radius:999px;
+  backdrop-filter:blur(32px) saturate(1.8);-webkit-backdrop-filter:blur(32px) saturate(1.8);
+  box-shadow:var(--e1), var(--shadow-ring);
 }
 #hint kbd{font-family:inherit;font-weight:600;color:var(--text-2)}
-/* ── toasts ─────────────────────────────────────────────────────────────── */
+/* ── toasts ──────────────────────────────────────────────────────────────── */
 #toasts{position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:60;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none}
 .toast{
   display:flex;align-items:center;gap:8px;max-width:460px;
-  padding:9px 16px;border-radius:12px;font-size:12.5px;font-weight:500;
-  background:var(--panel-solid);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
-  border:1px solid var(--stroke);box-shadow:var(--e2);color:var(--text);
-  animation:toast-in var(--dur) var(--ease) both;pointer-events:auto;
+  padding:10px 18px;border-radius:999px;font-size:var(--fs-caption);font-weight:500;
+  background:var(--panel-solid);backdrop-filter:blur(32px) saturate(1.8);-webkit-backdrop-filter:blur(32px) saturate(1.8);
+  border:1px solid var(--stroke);box-shadow:var(--e2), var(--shadow-ring);color:var(--text);
+  animation:toast-in var(--dur-slow) var(--ease) both;pointer-events:auto;
 }
 .toast.error{border-color:rgba(255,69,58,.45);color:var(--bad)}
-.toast.leaving{animation:toast-out var(--dur-fast) var(--ease) forwards}
-@keyframes toast-in{from{opacity:0;transform:translateY(-8px) scale(.97)}to{opacity:1;transform:none}}
-@keyframes toast-out{to{opacity:0;transform:translateY(-8px) scale(.97)}}
-@media (max-width:760px){
+.toast.leaving{animation:toast-out var(--dur) var(--ease) forwards}
+@keyframes toast-in{from{opacity:0;transform:translateY(-10px)}to{opacity:1;transform:none}}
+@keyframes toast-out{to{opacity:0;transform:translateY(-10px)}}
+@media (max-width:800px){
   #panel{width:calc(100vw - 32px);max-height:46vh;top:auto;bottom:20px}
   #hint{display:none}
 }
@@ -260,9 +302,10 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;b
 </head>
 <body>
 <div id="canvas-wrap" aria-hidden="true"></div>
+<div id="vignette" aria-hidden="true"></div>
 
 <header id="brand" class="glass">
-  <svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
+  <svg width="30" height="30" viewBox="0 0 26 26" fill="none" aria-hidden="true">
     <rect x="1" y="1" width="24" height="24" rx="6.5" stroke="rgba(128,128,128,.4)" stroke-width="1.4"/>
     <path d="M5 17 Q8 9 13 10.5 T21 12" stroke="#0A84FF" stroke-width="1.8" stroke-linecap="round" fill="none"/>
     <circle cx="13" cy="10.5" r="1.6" fill="#FF9F0A"/>
@@ -289,7 +332,7 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;b
     </section>
     <section class="panel-section" id="info-panel" style="display:none">
       <div class="sec-title">Analysis</div>
-      <h2 id="info-title" style="font-size:13px;font-weight:700;color:var(--text);margin:-4px 0 8px">—</h2>
+      <h2 id="info-title">—</h2>
       <div id="metrics-list"></div>
     </section>
     <section class="panel-section" id="downloads" style="display:none">
@@ -304,8 +347,27 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;b
         <input type="range" id="pt-size" min="0.005" max="0.12" step="0.002" value="0.025" aria-label="Point size"/>
       </div>
       <div class="ctrl-btns">
-        <button class="btn" id="btn-reset" aria-label="Reset camera (R)">Reset <kbd>R</kbd></button>
-        <button class="btn" id="btn-bg" aria-label="Toggle background theme" aria-pressed="false">Light bg</button>
+        <button class="btn" id="btn-reset" aria-label="Reset camera (R)">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9M2.5 2.5v2.6h2.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          Reset <kbd>R</kbd>
+        </button>
+        <div class="segmented" role="group" aria-label="Appearance">
+          <button type="button" id="seg-dark" aria-pressed="true">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M13.5 9.5A6 6 0 0 1 6.5 2.5a6 6 0 1 0 7 7Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+            </svg>
+            Dark
+          </button>
+          <button type="button" id="seg-light" aria-pressed="false">
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="3.2" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M8 1.2v1.6M8 13.2v1.6M1.2 8h1.6M13.2 8h1.6M3.2 3.2l1.1 1.1M11.7 11.7l1.1 1.1M12.8 3.2l-1.1 1.1M4.3 11.7l-1.1 1.1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>
+            Light
+          </button>
+        </div>
       </div>
     </div>
   </footer>
@@ -353,7 +415,7 @@ function toast(msg, kind = 'info', ms = 4200) {
   el.className = 'toast' + (kind === 'error' ? ' error' : '');
   el.textContent = msg;
   $('toasts').appendChild(el);
-  setTimeout(() => { el.classList.add('leaving'); setTimeout(() => el.remove(), 220); }, ms);
+  setTimeout(() => { el.classList.add('leaving'); setTimeout(() => el.remove(), 340); }, ms);
 }
 
 // ── Three.js setup ─────────────────────────────────────────────────────────
@@ -381,6 +443,7 @@ window.addEventListener('pointerup', () => wrap.classList.remove('grabbing'));
 function applyBackground() {
   const c = darkMode ? DARK_BG : LIGHT_BG;
   document.documentElement.dataset.theme = darkMode ? 'dark' : 'light';
+  document.documentElement.style.colorScheme = darkMode ? 'dark' : 'light';
   document.querySelector('meta[name="theme-color"]').content = darkMode ? '#1C1C1E' : '#FAFAFC';
   scene.background.set(c);
   scene.fog.color.set(c);
@@ -503,7 +566,7 @@ function setProgress(show, frac, text) {
 }
 
 async function loadPointCloud(scanId) {
-  const resp = await fetch(`/api/scans/${scanId}/points?max_points=1000000`);
+  const resp = await fetch(`/api/scans/${encodeURIComponent(scanId)}/points?max_points=1000000`);
   if (!resp.ok) throw new Error(await resp.text().catch(() => `HTTP ${resp.status}`));
   const total = Number(resp.headers.get('Content-Length') || 0);
 
@@ -586,9 +649,10 @@ async function loadPointCloud(scanId) {
   setProgress(false);
 }
 
+// Default framing: ~30° elevation, 3/4 view of the trench.
 function resetCamera() {
   const r = lastFitRadius;
-  camera.position.set(0, -r * 1.5, r * 0.8);
+  camera.position.set(r * 0.35, -r * 1.55, r * 0.9);
   camera.up.set(0, 0, 1);
   controls.target.set(0, 0, 0);
   controls.update();
@@ -608,14 +672,19 @@ ptSize.addEventListener('input', e => {
   if (currentMaterial) currentMaterial.size = parseFloat(e.target.value);
 });
 $('btn-reset').addEventListener('click', resetCamera);
-$('btn-bg').addEventListener('click', () => {
-  darkMode = !darkMode;
-  const b = $('btn-bg');
-  b.textContent = darkMode ? 'Light bg' : 'Dark bg';
-  b.setAttribute('aria-pressed', String(!darkMode));
+
+// Appearance segmented control
+const segDark = $('seg-dark'), segLight = $('seg-light');
+function setTheme(dark) {
+  darkMode = dark;
+  segDark.setAttribute('aria-pressed', String(dark));
+  segLight.setAttribute('aria-pressed', String(!dark));
   applyBackground();
   if (currentGeometry) applyVisibility();
-});
+}
+segDark.addEventListener('click', () => setTheme(true));
+segLight.addEventListener('click', () => setTheme(false));
+
 document.addEventListener('keydown', e => {
   if (e.target.matches('input, textarea, select')) return;
   if (e.key === 'r' || e.key === 'R') { resetCamera(); return; }
@@ -644,7 +713,7 @@ async function pollScan(scanId, item) {
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(async () => {
     try {
-      const meta = await fetch(`/api/scans/${scanId}`).then(r => r.json());
+      const meta = await fetch(`/api/scans/${encodeURIComponent(scanId)}`).then(r => r.json());
       updateScanItem(item, meta);
       if (meta.status === 'done') {
         clearInterval(pollTimer);
@@ -660,10 +729,14 @@ async function pollScan(scanId, item) {
 }
 
 // ── Scan list ──────────────────────────────────────────────────────────────
+const KNOWN_STATUSES = new Set(['pass', 'warn', 'fail', 'processing', 'done', 'failed']);
+
 function statusBadge(status) {
   const cls = status === 'pass' ? 'badge-pass' : status === 'warn' ? 'badge-warn' :
               status === 'fail' ? 'badge-fail' : 'badge-processing';
-  const label = status === 'processing' ? 'Loading…' : status || '…';
+  // Whitelist: only server-defined enum values are ever interpolated into HTML.
+  const label = status === 'processing' ? 'Loading…'
+    : KNOWN_STATUSES.has(status) ? status : '…';
   return `<span class="scan-badge ${cls}"><span class="badge-dot"></span>${label}</span>`;
 }
 
@@ -672,6 +745,8 @@ function updateScanItem(el, meta) {
     `<span>${meta.metrics ? meta.metrics.length_m.toFixed(1) + ' m · ' + meta.metrics.utilities + ' utilities' : ''}</span>` +
     statusBadge(meta.qa_status || meta.status);
 }
+
+const DL_ICON = `<svg width="11" height="11" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.5v8m0 0 3-3m-3 3-3-3M3 13.5h10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 function showScanInfo(meta) {
   $('info-panel').style.display = 'block';
@@ -701,7 +776,7 @@ function showScanInfo(meta) {
     ['classified.ply', 'Cloud PLY'],
   ];
   $('dl-grid').innerHTML = exports
-    .map(([name, label]) => `<a class="dl-btn" href="/api/scans/${id}/exports/${name}" download>${label}</a>`)
+    .map(([name, label]) => `<a class="dl-btn" href="/api/scans/${encodeURIComponent(id)}/exports/${name}" download>${DL_ICON}${label}</a>`)
     .join('');
   $('downloads').style.display = 'block';
 }
@@ -736,7 +811,7 @@ async function selectScan(meta, item) {
 
 // Fetch full details (including any extra analysis fields) for a selected scan.
 async function fetchScanDetails(scanId) {
-  try { return await fetch(`/api/scans/${scanId}`).then(r => r.ok ? r.json() : null); }
+  try { return await fetch(`/api/scans/${encodeURIComponent(scanId)}`).then(r => r.ok ? r.json() : null); }
   catch { return null; }
 }
 
@@ -753,6 +828,9 @@ const EMPTY_SVG = `
   <circle cx="63" cy="42.8" r="1.3" fill="currentColor" opacity=".5"/>
 </svg>`;
 
+const DEMO_ICON = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 1.8 14 5v6L8 14.2 2 11V5l6-3.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M2 5l6 3.2L14 5M8 8.2v6" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>`;
+const RETRY_ICON = `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 8a5.5 5.5 0 1 0 1.6-3.9M2.5 2.5v2.6h2.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
 function renderEmptyState() {
   const list = $('scan-list');
   list.innerHTML = `
@@ -760,7 +838,7 @@ function renderEmptyState() {
       ${EMPTY_SVG}
       <h3>No scans yet</h3>
       <p>Create a synthetic demo trench to explore the viewer, or POST to <code>/api/scans</code>.</p>
-      <button type="button" class="btn btn-primary" id="btn-demo">Create Demo Scan</button>
+      <button type="button" class="btn btn-primary" id="btn-demo">${DEMO_ICON}<span>Create Demo Scan</span></button>
     </div>`;
   $('btn-demo').addEventListener('click', createDemoScan);
 }
@@ -772,7 +850,7 @@ function renderDisconnectedState() {
       ${EMPTY_SVG}
       <h3>Can’t reach the server</h3>
       <p>Check that the TrenchTwin API is running, then try again.</p>
-      <button type="button" class="btn btn-primary" id="btn-retry">Retry Connection</button>
+      <button type="button" class="btn btn-primary" id="btn-retry">${RETRY_ICON}<span>Retry Connection</span></button>
     </div>`;
   $('btn-retry').addEventListener('click', loadScans);
 }
@@ -781,7 +859,7 @@ async function createDemoScan() {
   const btn = $('btn-demo');
   if (!btn || btn.disabled) return;
   btn.disabled = true;
-  btn.textContent = 'Creating…';
+  btn.querySelector('span').textContent = 'Creating…';
   let created = null;
   try {
     const resp = await fetch('/api/scans/demo', {
@@ -793,7 +871,7 @@ async function createDemoScan() {
     created = await resp.json().catch(() => null);
   } catch (err) {
     toast('Could not create demo scan: ' + err.message + ' — check the server and retry.', 'error');
-    if (btn.isConnected) { btn.disabled = false; btn.textContent = 'Create Demo Scan'; }
+    if (btn.isConnected) { btn.disabled = false; btn.querySelector('span').textContent = 'Create Demo Scan'; }
     return;
   }
   await loadScans();
