@@ -1,12 +1,15 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<meta name="color-scheme" content="dark"/>
+<meta name="color-scheme" content="dark light"/>
+<meta name="theme-color" content="#1C1C1E"/>
 <title>TrenchTwin Viewer</title>
 <style>
+/* ── Design tokens ──────────────────────────────────────────────────────── */
 :root{
+  /* dark (default) */
   --bg:#1C1C1E;
   --panel:rgba(38,38,42,.72);
   --panel-solid:#2C2C2E;
@@ -16,111 +19,198 @@
   --text-2:#AEAEB2;
   --text-3:#7C7C82;
   --accent:#0A84FF;
+  --accent-soft:rgba(10,132,255,.16);
+  --accent-edge:rgba(10,132,255,.55);
+  --fill:rgba(255,255,255,.07);
+  --fill-hover:rgba(255,255,255,.13);
+  --track:rgba(255,255,255,.16);
+  --scroll:rgba(255,255,255,.18);
+  --ok:#30D158;--ok-bg:rgba(48,209,88,.18);
+  --warn:#FF9F0A;--warn-bg:rgba(255,159,10,.18);
+  --bad:#FF453A;--bad-bg:rgba(255,69,58,.18);
+  --mut:#AEAEB2;--mut-bg:rgba(142,142,147,.2);
+  --dl-text:#6EB8FF;--dl-bg:rgba(10,132,255,.12);--dl-border:rgba(10,132,255,.2);--dl-hover:rgba(10,132,255,.25);
+  --shadow-ring:inset 0 1px 0 rgba(255,255,255,.06);
+  /* one elevation scale */
+  --e1:0 1px 2px rgba(0,0,0,.18), 0 4px 12px rgba(0,0,0,.14);
+  --e2:0 2px 6px rgba(0,0,0,.22), 0 12px 32px rgba(0,0,0,.28);
+  --e3:0 4px 12px rgba(0,0,0,.28), 0 24px 64px rgba(0,0,0,.40);
+  /* motion */
+  --ease:cubic-bezier(.32,.72,.16,1);
+  --dur-fast:.16s;
+  --dur:.28s;
+  --dur-slow:.44s;
   --radius:14px;
-  --dur:.2s;
+}
+html[data-theme="light"]{
+  --bg:#FAFAFC;
+  --panel:rgba(255,255,255,.74);
+  --panel-solid:#FFFFFF;
+  --stroke:rgba(0,0,0,.10);
+  --stroke-soft:rgba(0,0,0,.05);
+  --text:#1D1D1F;
+  --text-2:#515154;
+  --text-3:#86868B;
+  --accent-soft:rgba(10,132,255,.14);
+  --accent-edge:rgba(10,132,255,.6);
+  --fill:rgba(0,0,0,.045);
+  --fill-hover:rgba(0,0,0,.09);
+  --track:rgba(0,0,0,.14);
+  --scroll:rgba(0,0,0,.2);
+  --ok:#1F7A35;--ok-bg:rgba(48,209,88,.16);
+  --warn:#9A5B00;--warn-bg:rgba(255,159,10,.18);
+  --bad:#C2271C;--bad-bg:rgba(255,69,58,.14);
+  --mut:#5C5C61;--mut-bg:rgba(120,120,128,.16);
+  --dl-text:#0058C7;--dl-bg:rgba(10,132,255,.10);--dl-border:rgba(10,132,255,.22);--dl-hover:rgba(10,132,255,.2);
+  --shadow-ring:inset 0 1px 0 rgba(255,255,255,.5);
+  --e1:0 1px 2px rgba(0,0,0,.08), 0 4px 12px rgba(0,0,0,.06);
+  --e2:0 2px 6px rgba(0,0,0,.08), 0 12px 32px rgba(0,0,0,.10);
+  --e3:0 4px 12px rgba(0,0,0,.08), 0 24px 64px rgba(0,0,0,.14);
 }
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 html,body{width:100%;height:100%;overflow:hidden;background:var(--bg);color:var(--text);
   font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,Helvetica,Arial,sans-serif;
   font-size:13px;line-height:1.45;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+@media (pointer:fine){html{overscroll-behavior:none}}
+button,a{-webkit-tap-highlight-color:transparent;touch-action:manipulation}
 button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
+a{color:inherit}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
 }
-/* ── canvas ─────────────────────────────────────────────── */
-#canvas-wrap{position:fixed;inset:0}
+/* ── canvas ─────────────────────────────────────────────────────────────── */
+#canvas-wrap{position:fixed;inset:0;cursor:grab}
+#canvas-wrap.grabbing{cursor:grabbing}
 canvas{display:block;width:100%!important;height:100%!important}
-/* ── title lockup ───────────────────────────────────────── */
-#brand{
-  position:fixed;top:18px;left:20px;z-index:20;display:flex;align-items:center;gap:10px;
-  padding:10px 16px 10px 12px;border-radius:var(--radius);
-  background:var(--panel);backdrop-filter:blur(22px) saturate(1.6);-webkit-backdrop-filter:blur(22px) saturate(1.6);
+/* ── glass surfaces ─────────────────────────────────────────────────────── */
+.glass{
+  background:var(--panel);
+  backdrop-filter:blur(28px) saturate(1.7);-webkit-backdrop-filter:blur(28px) saturate(1.7);
   border:1px solid var(--stroke);
-  box-shadow:0 8px 32px rgba(0,0,0,.35);
+}
+/* ── title lockup ───────────────────────────────────────────────────────── */
+#brand{
+  position:fixed;top:20px;left:20px;z-index:20;display:flex;align-items:center;gap:10px;
+  padding:10px 16px 10px 12px;border-radius:var(--radius);
+  box-shadow:var(--e2), var(--shadow-ring);
 }
 #brand svg{flex:none}
 #brand h1{font-size:14px;font-weight:700;letter-spacing:-.015em;color:var(--text)}
 #brand p{font-size:11px;color:var(--text-3);margin-top:1px}
-/* ── side panel ─────────────────────────────────────────── */
+/* ── side panel ─────────────────────────────────────────────────────────── */
 #panel{
-  position:fixed;top:18px;right:18px;bottom:18px;width:312px;z-index:20;
+  position:fixed;top:20px;right:20px;bottom:20px;width:316px;z-index:20;
   display:flex;flex-direction:column;border-radius:18px;overflow:hidden;
-  background:var(--panel);backdrop-filter:blur(28px) saturate(1.7);-webkit-backdrop-filter:blur(28px) saturate(1.7);
-  border:1px solid var(--stroke);
-  box-shadow:0 12px 48px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.06);
+  box-shadow:var(--e3), var(--shadow-ring);
 }
-.panel-section{padding:14px 18px;border-bottom:1px solid var(--stroke-soft)}
+.panel-section{padding:16px 20px;border-bottom:1px solid var(--stroke-soft);animation:rise var(--dur) var(--ease) both}
 .panel-section:last-child{border-bottom:none}
-.sec-title{font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--text-3);margin-bottom:9px}
-#panel-body{flex:1;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.18) transparent}
+@keyframes rise{from{opacity:0;transform:translateY(6px) scale(.99)}to{opacity:1;transform:none}}
+.sec-title{font-size:10.5px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--text-3);margin-bottom:10px}
+#panel-body{flex:1;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;
+  scrollbar-width:thin;scrollbar-color:var(--scroll) transparent}
 #panel-body::-webkit-scrollbar{width:6px}
-#panel-body::-webkit-scrollbar-thumb{background:rgba(255,255,255,.18);border-radius:3px}
-#panel-footer{padding:12px 18px;border-top:1px solid var(--stroke-soft)}
-/* ── scan list ──────────────────────────────────────────── */
+#panel-body::-webkit-scrollbar-thumb{background:var(--scroll);border-radius:3px}
+#panel-footer{padding:14px 20px;border-top:1px solid var(--stroke-soft)}
+/* ── scan list ──────────────────────────────────────────────────────────── */
 .scan-item{
-  width:100%;text-align:left;display:block;padding:10px 12px;border-radius:10px;
-  transition:background var(--dur);border:1px solid transparent;margin-bottom:2px;
+  position:relative;width:100%;text-align:left;display:block;padding:10px 12px;border-radius:10px;
+  transition:background var(--dur-fast) var(--ease),border-color var(--dur-fast) var(--ease),transform var(--dur-fast) var(--ease);
+  border:1px solid transparent;margin-bottom:2px;
 }
-.scan-item:hover{background:rgba(255,255,255,.05)}
-.scan-item.active{background:rgba(10,132,255,.16);border-color:rgba(10,132,255,.35)}
+.scan-item:hover{background:var(--fill-hover)}
+.scan-item:active{transform:scale(.985)}
+.scan-item.active{background:var(--accent-soft);border-color:rgba(10,132,255,.35)}
+.scan-item.active::before{
+  content:"";position:absolute;left:-1px;top:50%;translate:0 -50%;
+  width:3px;height:calc(100% - 12px);border-radius:2px;background:var(--accent-edge);
+}
 .scan-name{font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .scan-sub{font-size:11.5px;color:var(--text-3);margin-top:3px;display:flex;align-items:center;gap:6px;font-variant-numeric:tabular-nums}
-.scan-badge{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:999px;font-size:10px;font-weight:700;letter-spacing:.02em}
-.badge-pass{background:rgba(48,209,88,.18);color:#30D158}
-.badge-warn{background:rgba(255,159,10,.18);color:#FF9F0A}
-.badge-fail{background:rgba(255,69,58,.18);color:#FF453A}
-.badge-processing{background:rgba(142,142,147,.2);color:#AEAEB2}
+.scan-sub > span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scan-badge{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:999px;font-size:10px;font-weight:700;letter-spacing:.02em;flex:none}
+.badge-pass{background:var(--ok-bg);color:var(--ok)}
+.badge-warn{background:var(--warn-bg);color:var(--warn)}
+.badge-fail{background:var(--bad-bg);color:var(--bad)}
+.badge-processing{background:var(--mut-bg);color:var(--mut)}
 .badge-dot{width:5px;height:5px;border-radius:50%;background:currentColor}
 /* shimmer skeleton */
 .skel{border-radius:10px;padding:10px 12px;margin-bottom:2px}
-.skel-line{height:12px;border-radius:6px;background:linear-gradient(90deg,rgba(255,255,255,.06) 25%,rgba(255,255,255,.13) 45%,rgba(255,255,255,.06) 65%);background-size:220% 100%;animation:shimmer 1.4s linear infinite}
+.skel-line{height:12px;border-radius:6px;background:linear-gradient(90deg,var(--fill) 25%,var(--fill-hover) 45%,var(--fill) 65%);background-size:220% 100%;animation:shimmer 1.4s linear infinite}
 .skel-line + .skel-line{margin-top:7px;width:60%;height:9px}
 @keyframes shimmer{from{background-position:180% 0}to{background-position:-60% 0}}
-.empty-note{padding:8px 2px;color:var(--text-3);font-size:12px}
-/* ── details ────────────────────────────────────────────── */
+/* ── empty / disconnected states ────────────────────────────────────────── */
+.empty-state{padding:20px 4px 12px;display:flex;flex-direction:column;align-items:center;text-align:center;gap:4px}
+.empty-state svg{margin-bottom:10px;opacity:.9}
+.empty-state h3{font-size:13px;font-weight:700;color:var(--text);text-wrap:balance}
+.empty-state p{font-size:11.5px;color:var(--text-3);text-wrap:balance;max-width:220px}
+.empty-state .btn{margin-top:12px}
+/* ── details ────────────────────────────────────────────────────────────── */
 .metric{display:flex;justify-content:space-between;align-items:baseline;padding:5px 0;border-bottom:1px solid var(--stroke-soft);gap:12px}
 .metric:last-child{border-bottom:none}
 .metric-label{color:var(--text-2);font-size:12px}
 .metric-value{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums;font-size:12.5px;white-space:nowrap}
-/* ── legend chips ───────────────────────────────────────── */
+/* ── legend chips ───────────────────────────────────────────────────────── */
 .legend{display:flex;flex-wrap:wrap;gap:6px}
 .chip{
   display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;
-  border:1px solid var(--stroke);background:rgba(255,255,255,.04);
-  font-size:11.5px;font-weight:600;color:var(--text);transition:opacity var(--dur),background var(--dur);
+  border:1px solid var(--stroke);background:var(--fill);
+  font-size:11.5px;font-weight:600;color:var(--text);
+  transition:opacity var(--dur-fast) var(--ease),background var(--dur-fast) var(--ease),transform var(--dur-fast) var(--ease);
 }
 .chip .swatch{width:9px;height:9px;border-radius:50%;flex:none;box-shadow:0 0 6px currentColor}
 .chip .count{color:var(--text-3);font-weight:500;font-variant-numeric:tabular-nums;font-size:10.5px}
 .chip[aria-pressed="false"]{opacity:.35;background:transparent}
-.chip:hover{background:rgba(255,255,255,.09)}
+.chip:hover{background:var(--fill-hover);transform:translateY(-1px)}
+.chip:active{transform:scale(.96)}
 .chip kbd{font-family:inherit;font-size:9px;color:var(--text-3);border:1px solid var(--stroke-soft);border-radius:4px;padding:0 3px;margin-left:2px}
-/* ── controls ───────────────────────────────────────────── */
-.controls{display:flex;flex-direction:column;gap:10px}
-.control-row{display:flex;align-items:center;gap:10px}
+/* ── controls ───────────────────────────────────────────────────────────── */
+.controls{display:flex;flex-direction:column;gap:12px}
+.control-row{display:flex;align-items:center;gap:12px}
 .control-row label{font-size:12px;color:var(--text-2);flex:none;width:72px}
-input[type="range"]{flex:1;appearance:none;-webkit-appearance:none;height:4px;border-radius:2px;background:rgba(255,255,255,.16);outline-offset:4px}
-input[type="range"]::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.4);cursor:pointer;border:none}
-input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:#fff;border:none;cursor:pointer}
+input[type="range"]{
+  --fill-pct:20%;
+  flex:1;appearance:none;-webkit-appearance:none;height:4px;border-radius:2px;outline-offset:4px;
+  background:linear-gradient(to right,var(--accent) 0 var(--fill-pct),var(--track) var(--fill-pct) 100%);
+}
+input[type="range"]::-webkit-slider-thumb{
+  appearance:none;-webkit-appearance:none;width:16px;height:16px;border-radius:50%;
+  background:#fff;border:none;cursor:grab;
+  box-shadow:0 1px 4px rgba(0,0,0,.4), 0 0 0 1px rgba(0,0,0,.06);
+  transition:transform var(--dur-fast) var(--ease);
+}
+input[type="range"]::-webkit-slider-thumb:hover{transform:scale(1.12)}
+input[type="range"]::-webkit-slider-thumb:active{cursor:grabbing;transform:scale(1.04)}
+input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:#fff;border:none;cursor:grab;box-shadow:0 1px 4px rgba(0,0,0,.4)}
 .ctrl-btns{display:flex;gap:8px}
 .btn{
   flex:1;display:inline-flex;align-items:center;justify-content:center;gap:6px;
-  padding:7px 10px;border-radius:9px;font-size:12px;font-weight:600;
-  background:rgba(255,255,255,.07);border:1px solid var(--stroke);
-  transition:background var(--dur);color:var(--text);
+  padding:8px 10px;border-radius:10px;font-size:12px;font-weight:600;
+  background:var(--fill);border:1px solid var(--stroke);color:var(--text);
+  transition:background var(--dur-fast) var(--ease),transform var(--dur-fast) var(--ease),opacity var(--dur-fast) var(--ease);
 }
-.btn:hover{background:rgba(255,255,255,.13)}
-.btn:disabled{opacity:.4;cursor:default}
+.btn:hover{background:var(--fill-hover);transform:translateY(-1px)}
+.btn:active{transform:scale(.97)}
+.btn:disabled{opacity:.4;cursor:default;transform:none}
+.btn-primary{
+  background:var(--accent);border-color:transparent;color:#fff;
+  box-shadow:var(--e1);
+}
+.btn-primary:hover{background:#2492FF}
 .btn kbd{font-size:9.5px;color:var(--text-3);border:1px solid var(--stroke-soft);border-radius:4px;padding:0 4px}
-/* ── downloads ──────────────────────────────────────────── */
+.btn-primary kbd{color:rgba(255,255,255,.75);border-color:rgba(255,255,255,.25)}
+/* ── downloads ──────────────────────────────────────────────────────────── */
 .dl-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
 .dl-btn{
-  display:flex;align-items:center;justify-content:center;padding:6px 8px;border-radius:8px;
-  background:rgba(10,132,255,.12);color:#6EB8FF;font-size:11.5px;font-weight:600;
-  text-decoration:none;transition:background var(--dur);border:1px solid rgba(10,132,255,.2);
+  display:flex;align-items:center;justify-content:center;padding:7px 8px;border-radius:9px;
+  background:var(--dl-bg);color:var(--dl-text);font-size:11.5px;font-weight:600;
+  text-decoration:none;border:1px solid var(--dl-border);
+  transition:background var(--dur-fast) var(--ease),transform var(--dur-fast) var(--ease);
 }
-.dl-btn:hover{background:rgba(10,132,255,.25)}
-/* ── overlay / progress / hint ──────────────────────────── */
+.dl-btn:hover{background:var(--dl-hover);transform:translateY(-1px)}
+.dl-btn:active{transform:scale(.97)}
+/* ── overlay / progress / hint ──────────────────────────────────────────── */
 #overlay{
   position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
   pointer-events:none;z-index:10;gap:12px;
@@ -128,39 +218,42 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;b
 #overlay-msg{
   font-size:14px;color:var(--text-2);background:var(--panel);border:1px solid var(--stroke);
   padding:12px 26px;border-radius:12px;backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+  box-shadow:var(--e2);max-width:min(480px,80vw);text-wrap:balance;
+  animation:rise var(--dur) var(--ease) both;
 }
-.spinner{width:22px;height:22px;border-radius:50%;border:2.5px solid rgba(255,255,255,.15);border-top-color:var(--accent);animation:spin .8s linear infinite}
+#overlay-msg.error{border-color:rgba(255,69,58,.4);color:var(--bad)}
+.spinner{width:22px;height:22px;border-radius:50%;border:2.5px solid var(--stroke);border-top-color:var(--accent);animation:spin .8s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 #progress{
-  position:fixed;bottom:22px;left:50%;transform:translateX(-50%);z-index:15;
+  position:fixed;bottom:24px;left:50%;transform:translateX(-50%);z-index:15;
   display:none;align-items:center;gap:10px;
   font-size:11.5px;color:var(--text-2);background:var(--panel);border:1px solid var(--stroke);
   padding:8px 16px;border-radius:999px;backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
-  font-variant-numeric:tabular-nums;
+  box-shadow:var(--e1);font-variant-numeric:tabular-nums;
 }
-#progress .bar{width:120px;height:3px;border-radius:2px;background:rgba(255,255,255,.14);overflow:hidden}
+#progress .bar{width:120px;height:3px;border-radius:2px;background:var(--track);overflow:hidden}
 #progress .bar i{display:block;height:100%;width:0;background:var(--accent);border-radius:2px;transition:width .15s}
 #hint{
-  position:fixed;bottom:22px;left:20px;z-index:15;font-size:11px;color:var(--text-3);
+  position:fixed;bottom:24px;left:20px;z-index:15;font-size:11px;color:var(--text-3);
   background:var(--panel);border:1px solid var(--stroke);padding:6px 12px;border-radius:999px;
-  backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+  backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);box-shadow:var(--e1);
 }
 #hint kbd{font-family:inherit;font-weight:600;color:var(--text-2)}
-/* ── toasts ─────────────────────────────────────────────── */
-#toasts{position:fixed;top:18px;left:50%;transform:translateX(-50%);z-index:60;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none}
+/* ── toasts ─────────────────────────────────────────────────────────────── */
+#toasts{position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:60;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none}
 .toast{
   display:flex;align-items:center;gap:8px;max-width:460px;
   padding:9px 16px;border-radius:12px;font-size:12.5px;font-weight:500;
-  background:var(--panel);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
-  border:1px solid var(--stroke);box-shadow:0 8px 28px rgba(0,0,0,.4);
-  animation:toast-in .25s ease-out;pointer-events:auto;
+  background:var(--panel-solid);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
+  border:1px solid var(--stroke);box-shadow:var(--e2);color:var(--text);
+  animation:toast-in var(--dur) var(--ease) both;pointer-events:auto;
 }
-.toast.error{border-color:rgba(255,69,58,.45);color:#FF938C}
-.toast.leaving{animation:toast-out .25s ease-in forwards}
-@keyframes toast-in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
-@keyframes toast-out{to{opacity:0;transform:translateY(-8px)}}
+.toast.error{border-color:rgba(255,69,58,.45);color:var(--bad)}
+.toast.leaving{animation:toast-out var(--dur-fast) var(--ease) forwards}
+@keyframes toast-in{from{opacity:0;transform:translateY(-8px) scale(.97)}to{opacity:1;transform:none}}
+@keyframes toast-out{to{opacity:0;transform:translateY(-8px) scale(.97)}}
 @media (max-width:760px){
-  #panel{width:calc(100vw - 36px);max-height:46vh;top:auto;bottom:18px}
+  #panel{width:calc(100vw - 32px);max-height:46vh;top:auto;bottom:20px}
   #hint{display:none}
 }
 </style>
@@ -168,9 +261,9 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;b
 <body>
 <div id="canvas-wrap" aria-hidden="true"></div>
 
-<header id="brand">
+<header id="brand" class="glass">
   <svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
-    <rect x="1" y="1" width="24" height="24" rx="6.5" stroke="rgba(255,255,255,.25)" stroke-width="1.4"/>
+    <rect x="1" y="1" width="24" height="24" rx="6.5" stroke="rgba(128,128,128,.4)" stroke-width="1.4"/>
     <path d="M5 17 Q8 9 13 10.5 T21 12" stroke="#0A84FF" stroke-width="1.8" stroke-linecap="round" fill="none"/>
     <circle cx="13" cy="10.5" r="1.6" fill="#FF9F0A"/>
   </svg>
@@ -180,7 +273,7 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;b
   </div>
 </header>
 
-<aside id="panel" aria-label="Scan panel">
+<aside id="panel" class="glass" aria-label="Scan panel">
   <div id="panel-body">
     <section class="panel-section">
       <div class="sec-title">Scans</div>
@@ -196,7 +289,7 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;b
     </section>
     <section class="panel-section" id="info-panel" style="display:none">
       <div class="sec-title">Analysis</div>
-      <h2 id="info-title" style="font-size:13px;font-weight:700;color:var(--text);margin:-3px 0 8px">—</h2>
+      <h2 id="info-title" style="font-size:13px;font-weight:700;color:var(--text);margin:-4px 0 8px">—</h2>
       <div id="metrics-list"></div>
     </section>
     <section class="panel-section" id="downloads" style="display:none">
@@ -212,7 +305,7 @@ input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;b
       </div>
       <div class="ctrl-btns">
         <button class="btn" id="btn-reset" aria-label="Reset camera (R)">Reset <kbd>R</kbd></button>
-        <button class="btn" id="btn-bg" aria-label="Toggle background" aria-pressed="false">Light bg</button>
+        <button class="btn" id="btn-bg" aria-label="Toggle background theme" aria-pressed="false">Light bg</button>
       </div>
     </div>
   </footer>
@@ -250,13 +343,17 @@ const LABEL_HEX = { 0:'#8E8E93', 1:'#A2845E', 2:'#C7A27C', 3:'#5E5CE6', 4:'#FF9F
 const $ = id => document.getElementById(id);
 const REDUCED = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+// Thin-space thousands separator (U+202F), tabular numerals keep columns steady.
+const NF = new Intl.NumberFormat('en-US');
+const fmt = n => NF.format(n).replace(/,/g, '\u202F');
+
 // ── Toasts (non-blocking) ──────────────────────────────────────────────────
 function toast(msg, kind = 'info', ms = 4200) {
   const el = document.createElement('div');
   el.className = 'toast' + (kind === 'error' ? ' error' : '');
   el.textContent = msg;
   $('toasts').appendChild(el);
-  setTimeout(() => { el.classList.add('leaving'); setTimeout(() => el.remove(), 300); }, ms);
+  setTimeout(() => { el.classList.add('leaving'); setTimeout(() => el.remove(), 220); }, ms);
 }
 
 // ── Three.js setup ─────────────────────────────────────────────────────────
@@ -277,8 +374,14 @@ controls.enableDamping = true;
 controls.dampingFactor = REDUCED ? 1 : 0.08;
 controls.screenSpacePanning = false;
 
+// Grab / grabbing cursor on the canvas.
+wrap.addEventListener('pointerdown', () => wrap.classList.add('grabbing'));
+window.addEventListener('pointerup', () => wrap.classList.remove('grabbing'));
+
 function applyBackground() {
   const c = darkMode ? DARK_BG : LIGHT_BG;
+  document.documentElement.dataset.theme = darkMode ? 'dark' : 'light';
+  document.querySelector('meta[name="theme-color"]').content = darkMode ? '#1C1C1E' : '#FAFAFC';
   scene.background.set(c);
   scene.fog.color.set(c);
   renderer.setClearColor(c);
@@ -346,13 +449,14 @@ function rebuildLegend() {
     if (!labelCounts[lbl]) return;
     any = true;
     const btn = document.createElement('button');
+    btn.type = 'button';
     btn.className = 'chip';
     btn.setAttribute('aria-pressed', String(labelVisible[lbl] !== false));
     btn.setAttribute('aria-label', `Toggle ${LABEL_NAMES[lbl] || 'label ' + lbl} visibility (key ${i + 1})`);
     btn.innerHTML =
       `<span class="swatch" style="background:${LABEL_HEX[lbl]};color:${LABEL_HEX[lbl]}"></span>` +
       `${LABEL_NAMES[lbl] || 'Class ' + lbl}` +
-      `<span class="count">${labelCounts[lbl].toLocaleString()}</span>` +
+      `<span class="count">${fmt(labelCounts[lbl])}</span>` +
       (i < 9 ? `<kbd>${i + 1}</kbd>` : '');
     btn.addEventListener('click', () => toggleLabel(lbl));
     btn.dataset.label = lbl;
@@ -491,7 +595,16 @@ function resetCamera() {
 }
 
 // ── Controls wiring ────────────────────────────────────────────────────────
-$('pt-size').addEventListener('input', e => {
+// Slider updates the existing material in place — geometry is never recreated.
+const ptSize = $('pt-size');
+function updateSliderFill() {
+  const min = parseFloat(ptSize.min), max = parseFloat(ptSize.max);
+  const pct = (parseFloat(ptSize.value) - min) / (max - min) * 100;
+  ptSize.style.setProperty('--fill-pct', pct.toFixed(1) + '%');
+}
+updateSliderFill();
+ptSize.addEventListener('input', e => {
+  updateSliderFill();
   if (currentMaterial) currentMaterial.size = parseFloat(e.target.value);
 });
 $('btn-reset').addEventListener('click', resetCamera);
@@ -515,6 +628,18 @@ document.addEventListener('keydown', e => {
 });
 
 // ── Poll until done ────────────────────────────────────────────────────────
+function clearSpinner() {
+  const sp = $('overlay-spinner');
+  if (sp) sp.remove();
+}
+function showFailedOverlay(msg) {
+  clearSpinner();
+  const m = $('overlay-msg');
+  m.textContent = 'Analysis failed: ' + msg;
+  m.classList.add('error');
+  $('overlay').style.display = 'flex';
+  toast('Analysis failed: ' + msg, 'error');
+}
 async function pollScan(scanId, item) {
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(async () => {
@@ -523,13 +648,12 @@ async function pollScan(scanId, item) {
       updateScanItem(item, meta);
       if (meta.status === 'done') {
         clearInterval(pollTimer);
+        $('overlay-msg').classList.remove('error');
         showScanInfo(meta);
         await loadPointCloud(scanId);
       } else if (meta.status === 'failed') {
         clearInterval(pollTimer);
-        $('overlay-msg').textContent = 'Analysis failed: ' + (meta.error || 'unknown error');
-        $('overlay').style.display = 'flex';
-        toast('Analysis failed: ' + (meta.error || 'unknown error'), 'error');
+        showFailedOverlay(meta.error || 'unknown error');
       }
     } catch { /* transient network error — keep polling */ }
   }, 500);
@@ -539,7 +663,7 @@ async function pollScan(scanId, item) {
 function statusBadge(status) {
   const cls = status === 'pass' ? 'badge-pass' : status === 'warn' ? 'badge-warn' :
               status === 'fail' ? 'badge-fail' : 'badge-processing';
-  const label = status === 'processing' ? 'loading…' : status || '…';
+  const label = status === 'processing' ? 'Loading…' : status || '…';
   return `<span class="scan-badge ${cls}"><span class="badge-dot"></span>${label}</span>`;
 }
 
@@ -559,8 +683,8 @@ function showScanInfo(meta) {
     ['Depth (mean)', m.depth_mean_m != null ? m.depth_mean_m.toFixed(2) + ' m' : '—'],
     ['Width (bottom)', m.width_bottom_m != null ? m.width_bottom_m.toFixed(2) + ' m' : '—'],
     ['Volume', m.volume_m3 != null ? m.volume_m3.toFixed(2) + ' m³' : '—'],
-    ['Utilities', m.utilities != null ? m.utilities : '—'],
-    ['Points', meta.n_points != null ? meta.n_points.toLocaleString() : '—'],
+    ['Utilities', m.utilities != null ? String(m.utilities) : '—'],
+    ['Points', meta.n_points != null ? fmt(meta.n_points) : '—'],
   ];
   $('metrics-list').innerHTML =
     rows.map(([l, v]) => `<div class="metric"><span class="metric-label">${l}</span><span class="metric-value">${v}</span></div>`).join('');
@@ -586,6 +710,7 @@ async function selectScan(meta, item) {
   document.querySelectorAll('.scan-item').forEach(el => el.classList.remove('active'));
   item.classList.add('active');
   $('overlay').style.display = 'none';
+  $('overlay-msg').classList.remove('error');
   if (meta.status === 'done') {
     showScanInfo(meta);
     try {
@@ -605,9 +730,7 @@ async function selectScan(meta, item) {
     }
     await pollScan(meta.id, item);
   } else if (meta.status === 'failed') {
-    $('overlay-msg').textContent = 'Analysis failed: ' + (meta.error || '');
-    $('overlay').style.display = 'flex';
-    toast('Analysis failed: ' + (meta.error || ''), 'error');
+    showFailedOverlay(meta.error || '');
   }
 }
 
@@ -617,6 +740,71 @@ async function fetchScanDetails(scanId) {
   catch { return null; }
 }
 
+// ── Empty / disconnected states ────────────────────────────────────────────
+// Tasteful inline illustration: a trench cross-section with a buried utility.
+const EMPTY_SVG = `
+<svg width="96" height="60" viewBox="0 0 96 60" fill="none" aria-hidden="true">
+  <path d="M18 12 V44 M18 44 Q48 56 78 44 M78 44 V12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity=".45"/>
+  <path d="M18 12 Q48 2 78 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" opacity=".2" stroke-dasharray="1 5"/>
+  <path d="M30 40 Q48 46 66 40" stroke="#0A84FF" stroke-width="2.4" stroke-linecap="round"/>
+  <circle cx="30" cy="40" r="2" fill="#FF9F0A"/>
+  <circle cx="44" cy="43.4" r="1.3" fill="currentColor" opacity=".5"/>
+  <circle cx="55" cy="44.2" r="1.3" fill="currentColor" opacity=".35"/>
+  <circle cx="63" cy="42.8" r="1.3" fill="currentColor" opacity=".5"/>
+</svg>`;
+
+function renderEmptyState() {
+  const list = $('scan-list');
+  list.innerHTML = `
+    <div class="empty-state">
+      ${EMPTY_SVG}
+      <h3>No scans yet</h3>
+      <p>Create a synthetic demo trench to explore the viewer, or POST to <code>/api/scans</code>.</p>
+      <button type="button" class="btn btn-primary" id="btn-demo">Create Demo Scan</button>
+    </div>`;
+  $('btn-demo').addEventListener('click', createDemoScan);
+}
+
+function renderDisconnectedState() {
+  const list = $('scan-list');
+  list.innerHTML = `
+    <div class="empty-state">
+      ${EMPTY_SVG}
+      <h3>Can’t reach the server</h3>
+      <p>Check that the TrenchTwin API is running, then try again.</p>
+      <button type="button" class="btn btn-primary" id="btn-retry">Retry Connection</button>
+    </div>`;
+  $('btn-retry').addEventListener('click', loadScans);
+}
+
+async function createDemoScan() {
+  const btn = $('btn-demo');
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  btn.textContent = 'Creating…';
+  let created = null;
+  try {
+    const resp = await fetch('/api/scans/demo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scenario: 'basic' }),
+    });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    created = await resp.json().catch(() => null);
+  } catch (err) {
+    toast('Could not create demo scan: ' + err.message + ' — check the server and retry.', 'error');
+    if (btn.isConnected) { btn.disabled = false; btn.textContent = 'Create Demo Scan'; }
+    return;
+  }
+  await loadScans();
+  // Select the freshly created scan once it appears in the list.
+  const newId = created && created.id;
+  const item = newId
+    ? [...document.querySelectorAll('.scan-item')].find(el => el.dataset.scanId === newId)
+    : null;
+  if (item) item.click();
+}
+
 async function loadScans() {
   let scans;
   try {
@@ -624,13 +812,13 @@ async function loadScans() {
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     scans = await resp.json();
   } catch (err) {
-    $('scan-list').innerHTML = '<div class="empty-note">Could not reach the API.</div>';
+    renderDisconnectedState();
     toast('Could not load scans: ' + err.message, 'error');
     return;
   }
   const list = $('scan-list');
   if (!scans.length) {
-    list.innerHTML = '<div class="empty-note">No scans yet.<br>POST to /api/scans or /api/scans/demo.</div>';
+    renderEmptyState();
     return;
   }
   list.innerHTML = '';
@@ -640,6 +828,7 @@ async function loadScans() {
     item.className = 'scan-item';
     item.setAttribute('role', 'listitem');
     item.setAttribute('aria-label', `Select scan ${meta.name || meta.id}`);
+    item.dataset.scanId = meta.id;
     item.innerHTML = `<div class="scan-name"></div><div class="scan-sub"></div>`;
     item.querySelector('.scan-name').textContent = meta.name || meta.id;
     updateScanItem(item, meta);
