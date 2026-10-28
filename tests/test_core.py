@@ -38,6 +38,28 @@ def test_rotated_trench_is_measured_without_truth_input(yaw):
     np.testing.assert_array_equal(cloud.xyz, before)
 
 
+def test_wall_line_widths_are_unbiased_and_tight():
+    """Regression: width from fitted wall lines, not extreme-point ptp.
+
+    The wall-line estimator must recover the true width within ~6 mm and keep
+    width_top sane (the old ptp estimator picked up ground points outside the
+    trench and reported top widths several times the trench width).
+    """
+    cloud, truth = generate_trench(
+        length=5.0,
+        width=1.0,
+        depth=1.2,
+        yaw_deg=37.0,
+        tilt_deg=2.0,
+        density=900.0,
+        seed=77,
+    )
+    geom = analyze(cloud).geometry
+    assert geom.width_bottom == pytest.approx(truth["width"], abs=0.007)
+    assert geom.width_top == pytest.approx(truth["width"], abs=0.01)
+    assert geom.volume == pytest.approx(truth["volume_m3"], rel=0.01)
+
+
 def test_empty_trench_does_not_certify_utility_completeness():
     cloud, _ = generate_trench(length=5, pipes=[], density=500, seed=4)
     result = analyze(cloud)

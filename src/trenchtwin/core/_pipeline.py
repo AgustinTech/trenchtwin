@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import itertools
 import logging
 import math
 import time
@@ -43,16 +42,18 @@ class AnalysisError(ValueError):
 
 
 def _voxel_downsample(xyz: np.ndarray, voxel: float, rng: np.random.Generator) -> np.ndarray:
-    """One representative point per voxel (highest z wins)."""
+    """One representative point per voxel (highest z wins).
+
+    Vectorised: points are sorted by voxel index and then by z, so the last
+    point of every voxel group is the highest one — no per-group Python loop.
+    """
     lo = xyz.min(axis=0)
     ijk = np.floor((xyz - lo) / voxel).astype(np.int64)
-    order = np.lexsort((ijk[:, 2], ijk[:, 1], ijk[:, 0]))
+    order = np.lexsort((xyz[:, 2], ijk[:, 2], ijk[:, 1], ijk[:, 0]))
     ijk_s = ijk[order]
     diff = np.any(ijk_s[1:] != ijk_s[:-1], axis=1)
-    starts = np.concatenate([[0], np.flatnonzero(diff) + 1, [len(order)]])
-    z_s = xyz[order, 2]
-    chosen = [int(order[a + int(np.argmax(z_s[a:b]))]) for a, b in itertools.pairwise(starts)]
-    return np.array(chosen, dtype=np.intp)
+    ends = np.concatenate([np.flatnonzero(diff) + 1, [len(order)]])
+    return order[ends - 1].astype(np.intp)
 
 
 def _sor_filter(xyz: np.ndarray, k: int, std_mult: float) -> np.ndarray:
@@ -60,7 +61,7 @@ def _sor_filter(xyz: np.ndarray, k: int, std_mult: float) -> np.ndarray:
     from scipy.spatial import KDTree
 
     tree = KDTree(xyz)
-    dists, _ = tree.query(xyz, k=k + 1)
+    dists, _ = tree.query(xyz, k=k + 1, workers=-1)
     mean_d = dists[:, 1:].mean(axis=1)
     return mean_d < mean_d.mean() + std_mult * mean_d.std()
 
@@ -88,15 +89,19 @@ def _ransac_ground(xyz: np.ndarray, rng: np.random.Generator, n_iter: int) -> Pl
     valid = (norms > 1e-12) & (np.abs(normals[:, 2]) >= cos_max * norms)
     if not valid.any():
         raise AnalysisError("No near-horizontal plane found.")
-    best_k, best_count = 0, -1
-    for i in np.flatnonzero(valid):
-        n_v = normals[i] / norms[i]
-        if n_v[2] < 0:
-            n_v = -n_v
-        d_v = -float(n_v @ p1[i])
-        count = int((np.abs(sub @ n_v + d_v) < _RANSAC_THR).sum())
-        if count > best_count:
-            best_k, best_count = int(i), count
+    # Vectorised hypothesis scoring (batched to bound memory): score every valid
+    # candidate plane against the evaluation subset at once.
+    v_idx = np.flatnonzero(valid)
+    n_v = normals[v_idx] / norms[v_idx, None]
+    n_v[n_v[:, 2] < 0] *= -1.0
+    d_v = -np.einsum("ij,ij->i", n_v, p1[v_idx])
+    best_k, best_count = int(v_idx[0]), -1
+    for s in range(0, len(v_idx), 64):
+        e = slice(s, s + 64)
+        counts = (np.abs(sub @ n_v[e].T + d_v[e]) < _RANSAC_THR).sum(axis=0)
+        j = int(np.argmax(counts))
+        if int(counts[j]) > best_count:
+            best_k, best_count = int(v_idx[s + j]), int(counts[j])
     if best_count < 3:
         raise AnalysisError("Could not find a ground plane.")
     n_v = normals[best_k] / norms[best_k]
@@ -352,8 +357,16 @@ def _measure_geometry(
         top_widths.append(tw)
         bot_widths.append(bw_s)
 
-    width_top = float(np.median(top_widths)) if top_widths else width
-    width_bottom = float(np.median(bot_widths)) if bot_widths else width
+    # Width from robust wall-line fits: the two side walls are fitted over their
+    # full height and evaluated at floor and ground level. Falls back to the
+    # median of the per-section extreme-point widths when the walls are too
+    # sparse to fit.
+    fitted = _wall_widths(suv[labels == Label.WALL], width, length, floor_z - frame.origin[2], 0.0)
+    if fitted is not None and all(np.isfinite(fitted)):
+        width_bottom, width_top = (float(max(w, 0.0)) for w in fitted)
+    else:
+        width_top = float(np.median(top_widths)) if top_widths else width
+        width_bottom = float(np.median(bot_widths)) if bot_widths else width
 
     # Wall angles
     wall_suv = suv[labels == Label.WALL]
@@ -400,6 +413,34 @@ def _measure_geometry(
         profile=profile,
         sections=sections,
     )
+
+
+def _wall_widths(
+    wall_suv: np.ndarray, width: float, length: float, z_floor: float, z_top: float
+) -> tuple[float, float] | None:
+    """Robust wall-to-wall width at two heights from fitted wall lines.
+
+    Fits ``v = a + b*z`` to each side wall with trimmed least squares (the same
+    estimator the legacy detector uses for its width) and evaluates the two
+    lines at ``z_floor`` and ``z_top``. Averaging each wall over its full height
+    removes the extreme-point sampling bias of a raw ``ptp`` width, which grows
+    with the wall noise and the number of points. Returns ``None`` when either
+    wall is too sparse or flat in z to fit, so the caller can fall back.
+    """
+    # Exclude corner regions where the end walls contaminate the side walls
+    # (same corner rule as the legacy wall refinement).
+    core = np.abs(wall_suv[:, 0]) < length / 2 - min(0.25, 0.2 * length)
+    lines: list[tuple[float, float]] = []
+    for v_c in (width / 2, -width / 2):
+        sel = core & (np.abs(wall_suv[:, 1] - v_c) < 0.30)
+        if int(sel.sum()) < 30 or float(np.ptp(wall_suv[sel, 2])) < 0.05:
+            return None
+        a, b, _ = _robust_line(wall_suv[sel, 2], wall_suv[sel, 1])
+        lines.append((a, b))
+    (a_l, b_l), (a_r, b_r) = lines
+    w_bottom = (a_l + b_l * z_floor) - (a_r + b_r * z_floor)
+    w_top = (a_l + b_l * z_top) - (a_r + b_r * z_top)
+    return w_bottom, w_top
 
 
 def _wall_angle(wall_suv: np.ndarray, v_centre: float) -> float:
@@ -830,12 +871,10 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     labels_full = np.full(len(cloud), Label.UNCLASSIFIED, dtype=np.uint8)
     labels_full[idx_keep] = labels_sub
     if config.outlier_k > 0:
-        # Points not in idx_keep are outliers
-        all_idx = set(range(len(cloud)))
-        kept = set(idx_keep.tolist())
-        outlier_idx = np.array(sorted(all_idx - kept), dtype=np.intp)
-        if len(outlier_idx):
-            labels_full[outlier_idx] = Label.NOISE
+        # Points dropped by downsampling or outlier removal are labelled noise.
+        is_outlier = np.ones(len(cloud), dtype=bool)
+        is_outlier[idx_keep] = False
+        labels_full[is_outlier] = Label.NOISE
 
     cloud_summary = _cloud_summary(cloud, n_used)
     t1 = _tick("cloud_summary", t1)
