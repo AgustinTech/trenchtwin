@@ -9,3 +9,4 @@ out/
 htmlcov/
 data/
 /tmp/
+.claude/worktrees/
