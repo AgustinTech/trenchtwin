@@ -70,6 +70,11 @@ def _cmd_demo(args: argparse.Namespace) -> None:
     if importlib.util.find_spec("laspy") is not None:
         write_cloud(cloud, out / "classified.las", labels=result.labels)
         print("  classified.las")
+        import laspy
+
+        if laspy.LazBackend.detect_available():
+            write_cloud(cloud, out / "classified.laz", labels=result.labels)
+            print("  classified.laz")
 
     print(f"\nStatus: {result.status.value.upper()}")
     print(f"  Length:     {result.geometry.length:.2f} m")
@@ -136,8 +141,15 @@ def _cmd_process(args: argparse.Namespace) -> None:
     (out / "profile.csv").write_text(profile_csv(result))
     (out / "utilities.csv").write_text(utilities_csv(result))
     write_cloud(cloud, out / "classified.ply", labels=result.labels)
+    print("  classified.ply")
     if importlib.util.find_spec("laspy") is not None:
         write_cloud(cloud, out / "classified.las", labels=result.labels)
+        print("  classified.las")
+        import laspy
+
+        if laspy.LazBackend.detect_available():
+            write_cloud(cloud, out / "classified.laz", labels=result.labels)
+            print("  classified.laz")
 
     print(f"Status: {result.status.value.upper()} | {out}/")
     print(

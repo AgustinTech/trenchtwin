@@ -53,7 +53,10 @@ def load_meta(scan_id: str) -> dict[str, Any] | None:
     p = scan_dir(scan_id) / "meta.json"
     if not p.exists():
         return None
-    return json.loads(p.read_text())
+    try:
+        return json.loads(p.read_text())
+    except (json.JSONDecodeError, OSError):
+        return None
 
 
 def save_source(scan_id: str, data: bytes, suffix: str) -> Path:
@@ -83,7 +86,10 @@ def load_cloud_npz(scan_id: str) -> Any | None:
     p = scan_dir(scan_id) / "cloud.npz"
     if not p.exists():
         return None
-    d = np.load(str(p), allow_pickle=False)
+    try:
+        d = np.load(str(p), allow_pickle=False)
+    except Exception:
+        return None
     crs = str(d["crs"][0]) if "crs" in d else None
     return PointCloud(
         xyz=d["xyz"],
@@ -117,7 +123,10 @@ def load_analysis_json(scan_id: str) -> dict[str, Any] | None:
     p = scan_dir(scan_id) / "analysis.json"
     if not p.exists():
         return None
-    return json.loads(p.read_text())
+    try:
+        return json.loads(p.read_text())
+    except (json.JSONDecodeError, OSError):
+        return None
 
 
 def list_scans() -> list[dict[str, Any]]:

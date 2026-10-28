@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import struct
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -12,9 +13,10 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request, UploadFile
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from trenchtwin import __version__
 from trenchtwin.api import _store as store
@@ -171,8 +173,8 @@ def create_app() -> FastAPI:
         from trenchtwin.io import read_cloud
 
         form = await request.form()
-        file: UploadFile | None = form.get("file")  # type: ignore[assignment]
-        if file is None:
+        file = form.get("file")
+        if not isinstance(file, StarletteUploadFile):
             raise _err("bad_request", "Field 'file' is required.", 400)
         suffix = Path(file.filename or "").suffix.lower()
         if suffix not in {".xyz", ".txt", ".csv", ".pts", ".ply", ".las", ".laz"}:
@@ -334,7 +336,9 @@ def create_app() -> FastAPI:
         if not store.valid_id(scan_id):
             raise _err("scan_not_found", f"Scan '{scan_id}' does not exist.", 404)
         meta = store.load_meta(scan_id)
-        if not meta or meta.get("status") != "done":
+        if not meta:
+            raise _err("scan_not_found", f"Scan '{scan_id}' does not exist.", 404)
+        if meta.get("status") != "done":
             raise _err("scan_not_ready", "Analysis not finished yet.", 409)
         analysis_data = store.load_analysis_json(scan_id)
         if not analysis_data:
@@ -386,7 +390,9 @@ def create_app() -> FastAPI:
         )
         from trenchtwin.report import render_html
 
-        safe_name = meta.get("name", scan_id).replace(" ", "_")[:40]
+        raw_name = meta.get("name", scan_id)
+        # Sanitize: quotes/backslashes/separators would break the header.
+        safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", raw_name)[:40]
 
         if export_name == "report.html":
             analysis_data = store.load_analysis_json(scan_id)

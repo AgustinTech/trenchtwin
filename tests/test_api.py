@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import struct
 import time
 
@@ -144,3 +145,334 @@ def test_analysis_json_roundtrip(sample_analysis_builder) -> None:
     assert restored.cloud.n_points == analysis.cloud.n_points
     assert len(restored.utilities) == len(analysis.utilities)
     assert json.dumps(d)  # JSON-serializable
+
+
+# ---------------------------------------------------------------------------
+# Upload: size limit, unreadable files, weird filenames
+# ---------------------------------------------------------------------------
+
+
+def _xyz_bytes(n: int, seed: int = 7) -> bytes:
+    rng = np.random.default_rng(seed)
+    xyz = rng.uniform(0, 5, (n, 3))
+    return "\n".join(f"{x:.3f} {y:.3f} {z:.3f}" for x, y, z in xyz).encode()
+
+
+def test_upload_size_limit_enforced(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Payload just over the (lowered) limit must be rejected while streaming."""
+    monkeypatch.setattr(store, "_MAX_MB", 1)
+    payload = _xyz_bytes(400_000)  # ~9 MB, well over 1 MB
+    assert len(payload) > store.max_upload_bytes()
+    r = client.post(
+        "/api/scans",
+        files={"file": ("big.xyz", payload, "text/plain")},
+    )
+    assert r.status_code == 413
+    assert r.json()["detail"]["error"]["code"] == "upload_too_large"
+    # Nothing must have been persisted for the rejected upload.
+    assert client.get("/api/scans").json() == []
+
+
+def test_upload_unreadable_cloud_422(client: TestClient) -> None:
+    r = client.post(
+        "/api/scans",
+        files={"file": ("garbage.xyz", b"this is not a point cloud\n\x00\x01", "text/plain")},
+    )
+    assert r.status_code == 422
+    assert r.json()["detail"]["error"]["code"] == "unreadable_cloud"
+
+
+def test_upload_unsupported_format_415(client: TestClient) -> None:
+    r = client.post("/api/scans", files={"file": ("thing.exe", b"MZ...", "application/x-dos")})
+    assert r.status_code == 415
+    assert r.json()["detail"]["error"]["code"] == "unsupported_format"
+
+
+def test_upload_empty_filename_415(client: TestClient) -> None:
+    # An empty filename yields no usable extension -> unsupported format.
+    r = client.post("/api/scans", files={"file": ("noext", _xyz_bytes(10), "text/plain")})
+    assert r.status_code == 415
+    assert r.json()["detail"]["error"]["code"] == "unsupported_format"
+
+
+def test_upload_missing_file_field_400(client: TestClient) -> None:
+    r = client.post("/api/scans", data={"name": "no file here"})
+    assert r.status_code == 400
+    assert r.json()["detail"]["error"]["code"] == "bad_request"
+
+
+def test_upload_path_traversal_filename_sanitized(
+    client: TestClient, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A traversal filename must never write outside the scan data dir."""
+    data_dir = tmp_path
+    evil = "../../etc/evil.xyz"
+    r = client.post("/api/scans", files={"file": (evil, _xyz_bytes(100), "text/plain")})
+    assert r.status_code == 202
+    scan_id = r.json()["id"]
+    # The stored source file lives inside the scan dir only.
+    assert (data_dir / "scans" / scan_id / "source.xyz").exists()
+    assert not (data_dir.parent / "etc" / "evil.xyz").exists()
+    # The filename must not escape the scan dir when reused as a name.
+    assert r.json()["filename"] == evil  # kept as metadata only
+
+
+def test_upload_duplicate_names_create_distinct_scans(client: TestClient) -> None:
+    ids = []
+    for i in range(2):
+        r = client.post(
+            "/api/scans",
+            files={"file": (f"dup{i}.xyz", _xyz_bytes(50, seed=i), "text/plain")},
+            data={"name": "Dup"},
+        )
+        assert r.status_code == 202
+        ids.append(r.json()["id"])
+    assert ids[0] != ids[1]
+    names = [m["name"] for m in client.get("/api/scans").json()]
+    assert names.count("Dup") == 2
+
+
+def test_upload_invalid_config_rejected_400(client: TestClient) -> None:
+    r = client.post(
+        "/api/scans",
+        files={"file": ("a.xyz", _xyz_bytes(10), "text/plain")},
+        data={"config": json.dumps({"section_interval": 0})},
+    )
+    assert r.status_code == 400
+    assert r.json()["detail"]["error"]["code"] == "invalid_config"
+
+
+# ---------------------------------------------------------------------------
+# Reanalyze endpoint
+# ---------------------------------------------------------------------------
+
+
+def test_reanalyze_success(client: TestClient, done_scan: str) -> None:
+    r = client.post(f"/api/scans/{done_scan}/analyze", json={"voxel_size": 0.03})
+    assert r.status_code == 202
+    assert r.json()["status"] == "processing"
+    for _ in range(50):
+        meta = client.get(f"/api/scans/{done_scan}").json()
+        if meta["status"] in ("done", "failed"):
+            break
+        time.sleep(0.1)
+    assert meta["status"] == "done", meta.get("error")
+    assert meta["metrics"]["depth_mean_m"] == pytest.approx(1.5, abs=0.2)
+
+
+def test_reanalyze_empty_body_uses_defaults(client: TestClient, done_scan: str) -> None:
+    r = client.post(f"/api/scans/{done_scan}/analyze", json={})
+    assert r.status_code == 202
+
+
+def test_reanalyze_invalid_config_wrong_type_400(client: TestClient, done_scan: str) -> None:
+    r = client.post(f"/api/scans/{done_scan}/analyze", json={"voxel_size": "big"})
+    assert r.status_code == 400
+    body = r.json()["detail"]["error"]
+    assert body["code"] == "invalid_config"
+    assert body["message"]
+
+
+def test_reanalyze_invalid_config_out_of_range_400(client: TestClient, done_scan: str) -> None:
+    for bad in ({"voxel_size": -1.0}, {"section_interval": 0}, {"utility_min_radius": -0.1}):
+        r = client.post(f"/api/scans/{done_scan}/analyze", json=bad)
+        assert r.status_code == 400, bad
+        assert r.json()["detail"]["error"]["code"] == "invalid_config"
+
+
+def test_reanalyze_unknown_scan_404(client: TestClient) -> None:
+    r = client.post("/api/scans/0000000000/analyze", json={})
+    assert r.status_code == 404
+    assert r.json()["detail"]["error"]["code"] == "scan_not_found"
+
+
+# ---------------------------------------------------------------------------
+# DELETE endpoint
+# ---------------------------------------------------------------------------
+
+
+def test_delete_unknown_scan_404(client: TestClient) -> None:
+    r = client.request("DELETE", "/api/scans/0000000000")
+    assert r.status_code == 404
+
+
+def test_delete_invalid_id_404(client: TestClient) -> None:
+    r = client.request("DELETE", "/api/scans/not-a-valid-id!!")
+    assert r.status_code == 404
+
+
+def test_delete_scan_mid_analysis(client: TestClient) -> None:
+    """A scan stuck in 'processing' can be deleted; its files are removed."""
+    scan_id = store.new_id()
+    store.scan_dir(scan_id).mkdir(parents=True)
+    store.save_meta(scan_id, {"id": scan_id, "name": "WIP", "status": "processing"})
+    r = client.request("DELETE", f"/api/scans/{scan_id}")
+    assert r.status_code == 204
+    assert not store.scan_dir(scan_id).exists()
+    assert client.get(f"/api/scans/{scan_id}").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# GET /section edge cases
+# ---------------------------------------------------------------------------
+
+
+def test_section_unknown_scan_404(client: TestClient) -> None:
+    r = client.get("/api/scans/0000000000/section", params={"station": 0.0})
+    assert r.status_code == 404
+
+
+def test_section_scan_not_ready_409(client: TestClient) -> None:
+    scan_id = store.new_id()
+    store.scan_dir(scan_id).mkdir(parents=True)
+    store.save_meta(scan_id, {"id": scan_id, "status": "processing"})
+    r = client.get(f"/api/scans/{scan_id}/section", params={"station": 0.0})
+    assert r.status_code == 409
+    assert r.json()["detail"]["error"]["code"] == "scan_not_ready"
+
+
+def test_section_station_out_of_range_returns_closest(client: TestClient, done_scan: str) -> None:
+    """Stations outside the trench clamp to the nearest available section."""
+    data = client.get(f"/api/scans/{done_scan}").json()["analysis"]
+    stations = [s["station"] for s in data["geometry"]["sections"]]
+    for probe, expected in ((1000.0, max(stations)), (-1000.0, min(stations))):
+        r = client.get(f"/api/scans/{done_scan}/section", params={"station": probe})
+        assert r.status_code == 200
+        assert r.json()["station"] == pytest.approx(expected, abs=0.5)
+
+
+def test_section_analysis_data_missing_409(client: TestClient, done_scan: str) -> None:
+    (store.scan_dir(done_scan) / "analysis.json").unlink()
+    r = client.get(f"/api/scans/{done_scan}/section", params={"station": 5.0})
+    assert r.status_code == 409
+    assert r.json()["detail"]["error"]["code"] == "scan_not_ready"
+
+
+def test_section_no_sections_404(client: TestClient, done_scan: str) -> None:
+    p = store.scan_dir(done_scan) / "analysis.json"
+    data = json.loads(p.read_text())
+    data["geometry"]["sections"] = []
+    p.write_text(json.dumps(data))
+    r = client.get(f"/api/scans/{done_scan}/section", params={"station": 5.0})
+    assert r.status_code == 404
+    assert r.json()["detail"]["error"]["code"] == "export_not_found"
+
+
+# ---------------------------------------------------------------------------
+# Other lookup/points edge cases
+# ---------------------------------------------------------------------------
+
+
+def test_get_scan_invalid_id_404(client: TestClient) -> None:
+    assert client.get("/api/scans/zzz").status_code == 404
+
+
+def test_points_not_ready_409(client: TestClient) -> None:
+    scan_id = store.new_id()
+    store.scan_dir(scan_id).mkdir(parents=True)
+    store.save_meta(scan_id, {"id": scan_id, "status": "queued"})
+    r = client.get(f"/api/scans/{scan_id}/points")
+    assert r.status_code == 409
+
+
+def test_points_unknown_scan_404(client: TestClient) -> None:
+    assert client.get("/api/scans/0000000000/points").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# Content-Disposition sanitization
+# ---------------------------------------------------------------------------
+
+
+def test_export_filename_sanitized(client: TestClient, done_scan: str) -> None:
+    meta = store.load_meta(done_scan)
+    assert meta is not None
+    meta["name"] = 'we"ird\\name; hack.xyz'
+    store.save_meta(done_scan, meta)
+    r = client.get(f"/api/scans/{done_scan}/exports/report.html")
+    assert r.status_code == 200
+    cd = r.headers["content-disposition"]
+    assert "\r" not in cd
+    assert "\n" not in cd
+    m = re.search(r'filename="([^"]*)"', cd)
+    assert m is not None, cd
+    inner = m.group(1)
+    # No stray quotes, separators or control chars inside the filename token.
+    assert '"' not in inner
+    assert all(c.isalnum() or c in "._-" for c in inner)
+
+
+# ---------------------------------------------------------------------------
+# Store atomicity / robustness
+# ---------------------------------------------------------------------------
+
+
+def test_store_roundtrip(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(store, "_DATA_DIR", tmp_path)
+    scan_id = store.new_id()
+    assert store.valid_id(scan_id)
+    assert not store.valid_id("../../etc/passwd")
+    assert not store.valid_id("XYZ")
+
+    meta = {"id": scan_id, "name": "RT", "status": "queued"}
+    store.save_meta(scan_id, meta)
+    assert store.load_meta(scan_id) == meta
+
+    rng = np.random.default_rng(3)
+    from trenchtwin.model import PointCloud
+
+    cloud = PointCloud(
+        xyz=rng.uniform(0, 1, (10, 3)),
+        offset=np.zeros(3),
+        crs="EPSG:25830",
+        intensity=rng.uniform(0, 1, 10),
+    )
+    store.save_cloud_npz(scan_id, cloud)
+    loaded = store.load_cloud_npz(scan_id)
+    assert loaded is not None
+    np.testing.assert_allclose(loaded.xyz, cloud.xyz)
+
+    labels = rng.integers(0, 4, 10).astype(np.uint8)
+    store.save_labels(scan_id, labels)
+    np.testing.assert_array_equal(store.load_labels(scan_id), labels)
+
+    analysis = {"frame": {"u": [1, 0, 0]}}
+    store.save_analysis_json(scan_id, analysis)
+    assert store.load_analysis_json(scan_id) == analysis
+
+    # list_scans roundtrip and cleanup
+    assert [m["id"] for m in store.list_scans()] == [scan_id]
+    assert store.delete_scan(scan_id)
+    assert not store.delete_scan(scan_id)
+    assert store.load_meta(scan_id) is None
+    assert store.load_cloud_npz(scan_id) is None
+    assert store.load_labels(scan_id) is None
+    assert store.load_analysis_json(scan_id) is None
+
+
+def test_store_corrupt_files_return_none(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(store, "_DATA_DIR", tmp_path)
+    scan_id = store.new_id()
+    d = store.scan_dir(scan_id)
+    d.mkdir(parents=True)
+    (d / "meta.json").write_text("{not json")
+    (d / "analysis.json").write_text("[truncated")
+    (d / "cloud.npz").write_bytes(b"PK\x03\x04garbage-not-a-zip")
+    assert store.load_meta(scan_id) is None
+    assert store.load_analysis_json(scan_id) is None
+    assert store.load_cloud_npz(scan_id) is None
+    # A corrupt meta must not break listing either.
+    assert store.list_scans() == []
+
+
+def test_store_list_scans_skips_dirs_without_meta(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store, "_DATA_DIR", tmp_path)
+    (tmp_path / "scans" / "deadbeef00").mkdir(parents=True)  # no meta.json
+    (tmp_path / "scans" / "loose_file.txt").write_text("not a dir")
+    assert store.list_scans() == []
+
+
+def test_store_max_upload_bytes_default() -> None:
+    assert store.max_upload_bytes() == store._MAX_MB * 1024 * 1024
