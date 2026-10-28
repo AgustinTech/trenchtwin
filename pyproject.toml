@@ -25,6 +25,7 @@ dev = [
   "hypothesis>=6.100",
   "ruff>=0.6",
   "mypy>=1.10",
+  "ezdxf>=1.1",
 ]
 
 [project.scripts]
