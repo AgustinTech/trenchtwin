@@ -1,0 +1,73 @@
+"""Contract-level regressions for the integrated analysis pipeline."""
+
+import numpy as np
+import pytest
+
+from trenchtwin.config import AnalysisConfig
+from trenchtwin.core import analyze
+from trenchtwin.model import Label, PointCloud, Status
+from trenchtwin.synthetic import generate_trench
+
+
+@pytest.mark.parametrize("yaw", [0.0, 91.0, 163.0])
+def test_rotated_trench_is_measured_without_truth_input(yaw):
+    cloud, truth = generate_trench(
+        length=6.0,
+        width=1.2,
+        depth=1.4,
+        yaw_deg=yaw,
+        tilt_deg=3.0,
+        density=800.0,
+        noise_std=0.005,
+        seed=31,
+    )
+    before = cloud.xyz.copy()
+    result = analyze(cloud)
+    assert result.geometry.length == pytest.approx(6.0, abs=0.05)
+    assert result.geometry.width_bottom == pytest.approx(1.2, abs=0.04)
+    assert result.geometry.depth_mean == pytest.approx(1.4, abs=0.04)
+    assert result.geometry.volume == pytest.approx(6.0 * 1.2 * 1.4, rel=0.05)
+    assert len(result.utilities) == 1
+    pipe = result.utilities[0]
+    assert pipe.diameter_mm == pytest.approx(110.0, abs=6.0)
+    assert np.linalg.norm(pipe.axis_point - truth["pipes"][0]["axis_point"]) < 0.04
+    assert result.labels.shape == (len(cloud),)
+    assert result.labels.dtype == np.uint8
+    assert set(np.unique(result.labels)) <= set(Label)
+    assert np.count_nonzero(result.labels == Label.UTILITY) > 100
+    np.testing.assert_array_equal(cloud.xyz, before)
+
+
+def test_empty_trench_does_not_certify_utility_completeness():
+    cloud, _ = generate_trench(length=5, pipes=[], density=500, seed=4)
+    result = analyze(cloud)
+    assert not result.utilities
+    check = next(q for q in result.qa if q.id == "utilities.detected")
+    assert check.status == Status.WARN
+
+
+def test_world_offset_does_not_change_local_analysis():
+    cloud, _ = generate_trench(length=5, density=500, seed=11)
+    first = analyze(cloud)
+    offset = np.array([500000.0, 5400000.0, 100.0])
+    shifted = PointCloud(cloud.xyz.copy(), offset=offset, crs="EPSG:25832")
+    second = analyze(shifted)
+    np.testing.assert_allclose(first.geometry.centerline, second.geometry.centerline, atol=1e-9)
+    np.testing.assert_allclose(second.cloud.bounds_min, first.cloud.bounds_min + offset)
+    np.testing.assert_array_equal(first.labels, second.labels)
+
+
+def test_invalid_cloud_is_rejected_with_domain_error():
+    from trenchtwin.core import AnalysisError
+
+    with pytest.raises(AnalysisError):
+        analyze(PointCloud(np.empty((0, 3))))
+    x, y = np.meshgrid(np.linspace(0, 5, 40), np.linspace(0, 5, 40))
+    with pytest.raises(AnalysisError):
+        analyze(PointCloud(np.c_[x.ravel(), y.ravel(), np.zeros(x.size)]))
+
+
+@pytest.mark.parametrize("change", [{"voxel_size": -1}, {"seed": "oops"}, {"section_interval": 0}])
+def test_invalid_configuration_is_rejected(change):
+    with pytest.raises(ValueError, match=r"voxel_size|seed|section_interval"):
+        AnalysisConfig.from_dict(change)

@@ -70,6 +70,23 @@ class AnalysisConfig:
     seed: int = 0
     qa: QAConfig = field(default_factory=QAConfig)
 
+    def __post_init__(self) -> None:
+        """Validate field values; raise ``ValueError`` for illegal combinations."""
+        if self.voxel_size < 0:
+            raise ValueError("voxel_size must be >= 0 (use 0 to disable downsampling)")
+        if self.section_interval <= 0:
+            raise ValueError("section_interval must be > 0")
+        if self.profile_step <= 0:
+            raise ValueError("profile_step must be > 0")
+        if self.ransac_iterations <= 0:
+            raise ValueError("ransac_iterations must be > 0")
+        if not isinstance(self.seed, int):
+            raise ValueError("seed must be an integer")
+        if self.utility_min_radius <= 0:
+            raise ValueError("utility_min_radius must be > 0")
+        if self.utility_max_radius <= self.utility_min_radius:
+            raise ValueError("utility_max_radius must be > utility_min_radius")
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 

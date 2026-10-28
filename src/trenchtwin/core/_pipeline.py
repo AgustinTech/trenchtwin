@@ -1,0 +1,857 @@
+"""Full analysis pipeline: preprocess → frame → segment → geometry → utilities → QA."""
+
+from __future__ import annotations
+
+import itertools
+import logging
+import math
+import time
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+from trenchtwin.config import AnalysisConfig, QAConfig
+from trenchtwin.model import (
+    Analysis,
+    CloudSummary,
+    CrossSection,
+    Label,
+    LongProfile,
+    Plane,
+    PointCloud,
+    QACheck,
+    Status,
+    TrenchFrame,
+    TrenchGeometry,
+    Utility,
+)
+
+if TYPE_CHECKING:
+    pass
+
+_LOG = logging.getLogger(__name__)
+__all__ = ["AnalysisError", "run_pipeline"]
+
+
+class AnalysisError(ValueError):
+    """Cloud cannot be turned into an analysis (bad input or no trench found)."""
+
+
+# ---------------------------------------------------------------------------
+# 1. Pre-processing
+# ---------------------------------------------------------------------------
+
+
+def _voxel_downsample(xyz: np.ndarray, voxel: float, rng: np.random.Generator) -> np.ndarray:
+    """One representative point per voxel (highest z wins)."""
+    lo = xyz.min(axis=0)
+    ijk = np.floor((xyz - lo) / voxel).astype(np.int64)
+    order = np.lexsort((ijk[:, 2], ijk[:, 1], ijk[:, 0]))
+    ijk_s = ijk[order]
+    diff = np.any(ijk_s[1:] != ijk_s[:-1], axis=1)
+    starts = np.concatenate([[0], np.flatnonzero(diff) + 1, [len(order)]])
+    z_s = xyz[order, 2]
+    chosen = [int(order[a + int(np.argmax(z_s[a:b]))]) for a, b in itertools.pairwise(starts)]
+    return np.array(chosen, dtype=np.intp)
+
+
+def _sor_filter(xyz: np.ndarray, k: int, std_mult: float) -> np.ndarray:
+    """Statistical outlier removal; returns boolean keep mask."""
+    from scipy.spatial import KDTree
+
+    tree = KDTree(xyz)
+    dists, _ = tree.query(xyz, k=k + 1)
+    mean_d = dists[:, 1:].mean(axis=1)
+    return mean_d < mean_d.mean() + std_mult * mean_d.std()
+
+
+# ---------------------------------------------------------------------------
+# 2. Ground plane
+# ---------------------------------------------------------------------------
+
+_RANSAC_MAX_TILT_DEG = 40.0
+_RANSAC_THR = 0.04
+
+
+def _ransac_ground(xyz: np.ndarray, rng: np.random.Generator, n_iter: int) -> Plane:
+    cut = float(np.percentile(xyz[:, 2], 40))
+    cand = xyz[xyz[:, 2] >= cut]
+    if len(cand) < 3:
+        raise AnalysisError("Too few high points to fit a ground plane.")
+    n_eval = min(len(cand), 8000)
+    sub = cand[rng.choice(len(cand), n_eval, replace=False)]
+    idx = rng.integers(0, n_eval, size=(n_iter, 3))
+    p1, p2, p3 = sub[idx[:, 0]], sub[idx[:, 1]], sub[idx[:, 2]]
+    normals = np.cross(p2 - p1, p3 - p1)
+    norms = np.linalg.norm(normals, axis=1)
+    cos_max = math.cos(math.radians(_RANSAC_MAX_TILT_DEG))
+    valid = (norms > 1e-12) & (np.abs(normals[:, 2]) >= cos_max * norms)
+    if not valid.any():
+        raise AnalysisError("No near-horizontal plane found.")
+    best_k, best_count = 0, -1
+    for i in np.flatnonzero(valid):
+        n_v = normals[i] / norms[i]
+        if n_v[2] < 0:
+            n_v = -n_v
+        d_v = -float(n_v @ p1[i])
+        count = int((np.abs(sub @ n_v + d_v) < _RANSAC_THR).sum())
+        if count > best_count:
+            best_k, best_count = int(i), count
+    if best_count < 3:
+        raise AnalysisError("Could not find a ground plane.")
+    n_v = normals[best_k] / norms[best_k]
+    if n_v[2] < 0:
+        n_v = -n_v
+    d_v = -float(n_v @ p1[best_k])
+    for _ in range(5):
+        dist = cand @ n_v + d_v
+        inl_mask = np.abs(dist) < max(
+            3.5 * float(np.std(dist[np.abs(dist) < _RANSAC_THR + 0.01])), _RANSAC_THR
+        )
+        if inl_mask.sum() < 10:
+            break
+        A = np.column_stack([cand[inl_mask, :2], np.ones(inl_mask.sum())])
+        coef, *_ = np.linalg.lstsq(A, cand[inl_mask, 2], rcond=None)
+        a, b, c = float(coef[0]), float(coef[1]), float(coef[2])
+        mag = math.sqrt(a * a + b * b + 1.0)
+        n_v = np.array([-a / mag, -b / mag, 1.0 / mag])
+        d_v = -c / mag
+    return Plane(normal=n_v, d=d_v)
+
+
+# ---------------------------------------------------------------------------
+# 3. Trench detection -> TrenchFrame
+# ---------------------------------------------------------------------------
+
+_MIN_TRENCH_AREA_M2 = 0.25
+_MAX_GRID_CELLS = 4_000_000
+
+
+def _find_floor(z: np.ndarray, sigma: float) -> float:
+    z = z[np.isfinite(z)]
+    if z.size < 10:
+        return float("nan")
+    lo, hi = float(np.percentile(z, 0.1)), float(np.percentile(z, 99.9))
+    if hi - lo < 1e-6:
+        return float(np.median(z))
+    bw = max(0.01, (hi - lo) / 2000.0)
+    n_bins = math.ceil((hi - lo) / bw) + 1
+    hist, edges = np.histogram(z, bins=n_bins, range=(lo, hi + bw))
+    first = int(np.argmax(hist >= max(6.0, 0.30 * hist.max())))
+    m = float(edges[first] + 0.5 * bw)
+    win = max(0.03, 4.0 * sigma)
+    for _ in range(40):
+        sel = z[np.abs(z - m) < win]
+        if sel.size < 5:
+            break
+        new = float(np.median(sel))
+        if abs(new - m) < 2e-4:
+            m = new
+            break
+        m = new
+    return m
+
+
+def _robust_line(x: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
+    keep = np.ones(len(x), dtype=bool)
+    a, b, sigma = float(np.median(y)), 0.0, 1e-4
+    for _ in range(4):
+        A = np.column_stack([np.ones(keep.sum()), x[keep]])
+        coef, *_ = np.linalg.lstsq(A, y[keep], rcond=None)
+        a, b = float(coef[0]), float(coef[1])
+        res = y - (a + b * x)
+        sigma = float(1.4826 * np.median(np.abs(res[keep])))
+        new_keep = np.abs(res) < max(3.0 * sigma, 0.004)
+        if new_keep.sum() < 10:
+            break
+        keep = new_keep
+    return a, b, max(sigma, 1e-4)
+
+
+def _ground_z_at(ground: Plane, xy: np.ndarray) -> float:
+    """Evaluate ground plane z at a single (x, y) point."""
+    n = ground.normal
+    d = ground.d
+    # n[0]*x + n[1]*y + n[2]*z + d = 0  =>  z = -(n[0]*x + n[1]*y + d) / n[2]
+    return float(-(n[0] * xy[0] + n[1] * xy[1] + d) / n[2])
+
+
+def _detect_frame(
+    xyz: np.ndarray,
+    ground: Plane,
+    rng: np.random.Generator,
+    sigma_g: float,
+) -> tuple[TrenchFrame, float, float, float, float, float]:
+    """Use the legacy detect_trench for accuracy;
+    return (frame, length, width, floor_z, ground_z_centre, wall_sigma)."""
+    from trenchtwin.core._legacy.models import PointCloud as LC
+    from trenchtwin.core._legacy.trench import detect_trench
+
+    try:
+        trench = detect_trench(LC(points=xyz), seed=int(rng.integers(0, 2**31)))
+    except ValueError as exc:
+        raise AnalysisError(str(exc)) from exc
+
+    floor_z = float(trench.floor_z)
+    ground_z_centre = float(trench.ground_z)
+    length = float(trench.length)
+    width = float(trench.width)
+    cl = np.asarray(trench.centre_line, dtype=np.float64)
+    chord = cl[-1] - cl[0]
+    if np.linalg.norm(chord[:2]) < 1e-6:
+        raise AnalysisError("Trench centre-line has zero horizontal length.")
+    ax = chord[:2] / np.linalg.norm(chord[:2])
+    lat = np.array([-ax[1], ax[0]])
+    origin_xy = 0.5 * (cl[0, :2] + cl[-1, :2])
+    origin_3d = np.array([origin_xy[0], origin_xy[1], ground_z_centre])
+    u_3d = np.array([ax[0], ax[1], 0.0])
+    v_3d = np.array([lat[0], lat[1], 0.0])
+    w_3d = np.array([0.0, 0.0, 1.0])
+    frame = TrenchFrame(origin=origin_3d, u=u_3d, v=v_3d, w=w_3d)
+    # Estimate wall sigma from mid-height wall points
+    u_all = (xyz[:, :2] - origin_xy) @ ax
+    v_all = (xyz[:, :2] - origin_xy) @ lat
+    depth_below = -(ground.signed_distance(xyz))
+    in_f = (np.abs(u_all) <= length / 2 + 0.1) & (np.abs(v_all) <= width / 2 + 0.1)
+    local_d = depth_below[in_f]
+    z_frac = np.where(local_d > 0.05, (xyz[in_f, 2] - floor_z) / local_d, -1.0)
+    wall_xy = xyz[in_f][(z_frac >= 0.3) & (z_frac <= 0.7), :2]
+    wall_sigma = sigma_g
+    if len(wall_xy) >= 20:
+        _, _, ws = _robust_line((wall_xy - origin_xy) @ ax, (wall_xy - origin_xy) @ lat)
+        wall_sigma = max(ws, 1e-4)
+    return frame, length, width, floor_z, ground_z_centre, wall_sigma
+
+
+def _segment(
+    xyz: np.ndarray,
+    frame: TrenchFrame,
+    length: float,
+    width: float,
+    floor_z: float,
+    ground: Plane,
+    sigma_g: float,
+    wall_sigma: float,
+) -> np.ndarray:
+    labels = np.full(len(xyz), Label.UNCLASSIFIED, dtype=np.uint8)
+    thr_g = float(np.clip(3.5 * sigma_g, 0.02, 0.12))
+    thr_dep = float(np.clip(5.0 * sigma_g, 0.04, 0.18))
+    tol = max(0.05, 5.0 * sigma_g)
+    margin = max(0.02, 3.0 * wall_sigma)
+    wall_band = max(0.12, 3.0 * wall_sigma)
+
+    depth_below = -(ground.signed_distance(xyz))
+    suv = frame.to_frame(xyz)
+    inside = (np.abs(suv[:, 0]) <= length / 2 + margin) & (np.abs(suv[:, 1]) <= width / 2 + margin)
+
+    on_ground = (np.abs(ground.signed_distance(xyz)) < thr_g) & ~inside
+    labels[on_ground] = Label.GROUND
+
+    deep = depth_below > thr_dep
+    in_trench = inside & deep
+
+    floor_pts = in_trench & (xyz[:, 2] >= floor_z - tol) & (xyz[:, 2] <= floor_z + tol * 2)
+    labels[floor_pts] = Label.FLOOR
+
+    wall_height = deep & (xyz[:, 2] > floor_z + tol) & (xyz[:, 2] < frame.origin[2] + thr_g)
+    near_lv = (suv[:, 1] > width / 2 - wall_band) & (suv[:, 1] < width / 2 + wall_band)
+    near_rv = (suv[:, 1] < -width / 2 + wall_band) & (suv[:, 1] > -width / 2 - wall_band)
+    near_ea = (suv[:, 0] > length / 2 - wall_band) & (suv[:, 0] < length / 2 + wall_band)
+    near_eb = (suv[:, 0] < -length / 2 + wall_band) & (suv[:, 0] > -length / 2 - wall_band)
+    walls = wall_height & (near_lv | near_rv | near_ea | near_eb)
+    labels[walls] = Label.WALL
+
+    return labels
+
+
+# ---------------------------------------------------------------------------
+# 5. Geometry
+# ---------------------------------------------------------------------------
+
+
+def _measure_geometry(
+    xyz: np.ndarray,
+    labels: np.ndarray,
+    frame: TrenchFrame,
+    length: float,
+    width: float,
+    floor_z: float,
+    ground: Plane,
+    config: AnalysisConfig,
+) -> TrenchGeometry:
+    suv = frame.to_frame(xyz)
+    step = config.profile_step
+    n_st = max(2, round(length / step) + 1)
+    stations = np.linspace(0.0, length, n_st)
+    # frame origin at trench centre; suv[:,0] in [-length/2, +length/2]
+    # Map to profile station: s = suv[:,0] + length/2
+    floor_mask = labels == Label.FLOOR
+    floor_xyz = xyz[floor_mask]
+    floor_s = suv[floor_mask, 0] + length / 2
+
+    floor_z_arr = np.full(n_st, np.nan)
+    ground_z_arr = np.full(n_st, np.nan)
+    hw_sec = config.section_half_width
+
+    for i, s in enumerate(stations):
+        m = np.abs(floor_s - s) < step / 2 + hw_sec
+        if m.sum() >= 3:
+            floor_z_arr[i] = float(np.median(floor_xyz[m, 2]))
+        axis_pt = frame.from_frame(np.array([[s - length / 2, 0.0, 0.0]]))[0]
+        ground_z_arr[i] = _ground_z_at(ground, axis_pt[:2])
+
+    valid = np.isfinite(floor_z_arr)
+    floor_coverage = float(valid.mean()) if valid.any() else 0.0
+    if valid.any() and not valid.all():
+        idx = np.arange(n_st)
+        floor_z_arr = np.where(valid, floor_z_arr, np.interp(idx, idx[valid], floor_z_arr[valid]))
+
+    depth_arr = np.clip(ground_z_arr - floor_z_arr, 0.0, None)
+
+    if valid.sum() >= 3:
+        coef = np.polyfit(stations[valid], floor_z_arr[valid], 1)
+        floor_slope_pct = float(coef[0]) * 100.0
+        res = floor_z_arr[valid] - np.polyval(coef, stations[valid])
+        floor_roughness = float(np.sqrt(np.mean(res**2)))
+    else:
+        coef = np.array([0.0, floor_z])
+        floor_slope_pct = 0.0
+        floor_roughness = 0.0
+
+    # Cross-sections
+    sec_interval = config.section_interval
+    n_sec = max(1, round(length / sec_interval))
+    sec_stations = np.linspace(0.0, length, n_sec + 1)[:-1] + sec_interval / 2
+
+    sections: list[CrossSection] = []
+    top_widths: list[float] = []
+    bot_widths: list[float] = []
+
+    for s in sec_stations:
+        s_raw = s - length / 2
+        m = (
+            (np.abs(suv[:, 0] - s_raw) < hw_sec)
+            & (labels != Label.NOISE)
+            & (labels != Label.UNCLASSIFIED)
+        )
+        if m.sum() < 4:
+            continue
+        across = suv[m, 1]
+        z_pts = xyz[m, 2]
+        axis_pt = frame.from_frame(np.array([[s_raw, 0.0, 0.0]]))[0]
+        gz = _ground_z_at(ground, axis_pt[:2])
+        fl_m = labels[m] == Label.FLOOR
+        fz = float(np.median(z_pts[fl_m])) if fl_m.sum() >= 2 else floor_z
+        depth_s = max(gz - fz, 0.01)
+        near_top = z_pts >= gz - 0.3 * depth_s
+        tw = float(np.ptp(across[near_top])) if near_top.sum() >= 2 else width
+        near_bot = z_pts <= fz + 0.3 * depth_s
+        bw_s = float(np.ptp(across[near_bot])) if near_bot.sum() >= 2 else tw
+        section_pts = np.column_stack([across, z_pts])
+        sections.append(CrossSection(s, section_pts, gz, fz, tw, bw_s, depth_s))
+        top_widths.append(tw)
+        bot_widths.append(bw_s)
+
+    width_top = float(np.median(top_widths)) if top_widths else width
+    width_bottom = float(np.median(bot_widths)) if bot_widths else width
+
+    # Wall angles
+    wall_suv = suv[labels == Label.WALL]
+    wall_angle_left = _wall_angle(wall_suv, width / 2)
+    wall_angle_right = _wall_angle(wall_suv, -width / 2)
+
+    depth_mean = float(np.nanmean(depth_arr)) if np.isfinite(depth_arr).any() else 0.0
+    depth_min = float(np.nanmin(depth_arr)) if np.isfinite(depth_arr).any() else 0.0
+    depth_max = float(np.nanmax(depth_arr)) if np.isfinite(depth_arr).any() else 0.0
+    volume = depth_mean * length * width_bottom
+
+    # Centerline at floor level
+    cl_u = np.linspace(-length / 2, length / 2, n_st)
+    cl_pts = frame.from_frame(np.column_stack([cl_u, np.zeros(n_st), np.zeros(n_st)]))
+    cl_pts[:, 2] = floor_z_arr
+
+    outline = _make_outline(frame, length, width_top, ground)
+
+    profile = LongProfile(
+        stations=stations,
+        ground_z=ground_z_arr,
+        floor_z=floor_z_arr,
+        depth=depth_arr,
+        width_top=np.full(n_st, width_top),
+        width_bottom=np.full(n_st, width_bottom),
+    )
+
+    return TrenchGeometry(
+        length=round(length, 4),
+        width_top=round(width_top, 4),
+        width_bottom=round(width_bottom, 4),
+        depth_mean=round(depth_mean, 4),
+        depth_min=round(depth_min, 4),
+        depth_max=round(depth_max, 4),
+        volume=round(volume, 4),
+        floor_slope_pct=round(floor_slope_pct, 4),
+        floor_roughness=round(floor_roughness, 4),
+        wall_angle_left_deg=round(wall_angle_left, 2),
+        wall_angle_right_deg=round(wall_angle_right, 2),
+        floor_coverage=round(floor_coverage, 4),
+        ground_plane=ground,
+        centerline=cl_pts,
+        outline=outline,
+        profile=profile,
+        sections=sections,
+    )
+
+
+def _wall_angle(wall_suv: np.ndarray, v_centre: float) -> float:
+    sel = np.abs(wall_suv[:, 1] - v_centre) < 0.30
+    if sel.sum() < 10:
+        return 90.0
+    v_pts = wall_suv[sel, 1]
+    z_pts = wall_suv[sel, 2]  # height relative to frame origin
+    if float(np.ptp(z_pts)) < 0.01:
+        return 90.0
+    coef = np.polyfit(z_pts, v_pts, 1)
+    dv_dz = float(coef[0])
+    if abs(dv_dz) < 1e-9:
+        return 90.0
+    return float(math.degrees(math.atan(1.0 / abs(dv_dz))))
+
+
+def _make_outline(frame: TrenchFrame, length: float, width: float, ground: Plane) -> np.ndarray:
+    hl, hw = length / 2, width / 2
+    corners = np.array(
+        [[-hl, -hw, 0.0], [hl, -hw, 0.0], [hl, hw, 0.0], [-hl, hw, 0.0], [-hl, -hw, 0.0]]
+    )
+    pts = frame.from_frame(corners)
+    gz = np.array([_ground_z_at(ground, pts[i, :2]) for i in range(len(pts))])
+    pts[:, 2] = gz
+    return pts
+
+
+# ---------------------------------------------------------------------------
+# 6. Utility detection
+# ---------------------------------------------------------------------------
+
+
+def _detect_utilities(
+    xyz: np.ndarray,
+    labels: np.ndarray,
+    frame: TrenchFrame,
+    length: float,
+    width: float,
+    floor_z: float,
+    ground_z_centre: float,
+    config: AnalysisConfig,
+    rng: np.random.Generator,
+) -> tuple[list[Utility], np.ndarray]:
+    from trenchtwin.core._legacy.models import PointCloud as LC
+    from trenchtwin.core._legacy.models import Trench as LT
+    from trenchtwin.core._legacy.pipes import detect_pipes
+
+    labels = labels.copy()
+    suv = frame.to_frame(xyz)
+    # Inset from walls so wall points don't contaminate the floor-layer estimation
+    # in the legacy pipe detector. Include floor points (z > floor_z - 0.05) so
+    # _floor_layer finds a tight, unbiased floor offset.
+    wall_inset = max(0.04, 0.05)
+    in_trench = (
+        (np.abs(suv[:, 0]) <= length / 2 - wall_inset)
+        & (np.abs(suv[:, 1]) <= width / 2 - wall_inset)
+        & (xyz[:, 2] > floor_z - 0.05)
+        & (xyz[:, 2] < ground_z_centre - 0.02)
+    )
+    if in_trench.sum() < config.utility_min_points:
+        return [], labels
+
+    legacy_cloud = LC(points=xyz)
+    n_cl = max(2, round(length / 0.1) + 1)
+    u_cl = np.linspace(-length / 2, length / 2, n_cl)
+    cl_xyz = frame.from_frame(np.column_stack([u_cl, np.zeros(n_cl), np.zeros(n_cl)]))
+    cl_xyz[:, 2] = floor_z
+
+    legacy_trench = LT(
+        ground_z=ground_z_centre,
+        floor_z=floor_z,
+        width=width,
+        length=length,
+        centre_line=cl_xyz,
+        mask=in_trench,
+        depth=ground_z_centre - floor_z,
+    )
+    pipes = detect_pipes(
+        legacy_cloud,
+        legacy_trench,
+        min_inliers=config.utility_min_points,
+        radius_range=(config.utility_min_radius, config.utility_max_radius),
+        seed=config.seed,
+    )
+
+    utilities: list[Utility] = []
+    for i, pipe in enumerate(pipes):
+        mid = np.asarray(pipe.axis_point, dtype=np.float64)
+        d = np.asarray(pipe.direction, dtype=np.float64)
+        r = float(pipe.radius)
+        cover = float(ground_z_centre - (float(mid[2]) + r))
+        suv_mid = frame.to_frame(mid.reshape(1, 3))[0]
+        station = float(suv_mid[0] + length / 2)
+        u_dot = abs(float(d @ frame.u))
+        crossing_angle = float(math.degrees(math.acos(min(u_dot, 1.0))))
+        start = np.asarray(pipe.start, dtype=np.float64)
+        end = np.asarray(pipe.end, dtype=np.float64)
+        visible_length = float(np.linalg.norm(end - start))
+        rmse = float(pipe.rms_error)
+        n_inl = int(pipe.n_inliers)
+        conf = float(
+            np.clip(
+                0.4 * min(n_inl / 500.0, 1.0)
+                + 0.3 * max(0.0, 1.0 - rmse / 0.01)
+                + 0.3 * min(visible_length / length, 1.0),
+                0.0,
+                1.0,
+            )
+        )
+        utilities.append(
+            Utility(
+                id=f"U{i + 1}",
+                kind="pipe",
+                axis_point=mid,
+                direction=d,
+                radius=r,
+                cover=cover,
+                station=station,
+                crossing_angle_deg=crossing_angle,
+                visible_length=visible_length,
+                inliers=n_inl,
+                rmse=rmse,
+                confidence=conf,
+            )
+        )
+        vec = xyz - mid
+        along = vec @ d
+        radial = np.linalg.norm(vec - np.outer(along, d), axis=1)
+        labels[radial <= r * 1.5] = Label.UTILITY
+
+    return utilities, labels
+
+
+# ---------------------------------------------------------------------------
+# 7. QA
+# ---------------------------------------------------------------------------
+
+
+def _run_qa(
+    geom: TrenchGeometry, utilities: list[Utility], cs: CloudSummary, cfg: QAConfig
+) -> list[QACheck]:
+    checks: list[QACheck] = []
+
+    def _st(fail_cond: bool, warn_cond: bool = False) -> Status:
+        if fail_cond:
+            return Status.FAIL
+        if warn_cond:
+            return Status.WARN
+        return Status.PASS
+
+    def add(
+        cid: str, title: str, value: float | None, limit_str: str, unit: str, st: Status, msg: str
+    ) -> None:
+        checks.append(QACheck(cid, title, st, value, limit_str, unit, msg))
+
+    n = cs.n_points
+    add(
+        "points.count",
+        "Point count",
+        float(n),
+        f"≥ {cfg.min_points}",
+        "pts",
+        _st(n < cfg.min_points),
+        "OK" if n >= cfg.min_points else f"Only {n} pts.",
+    )
+
+    d = cs.density_pts_m2
+    add(
+        "points.density",
+        "Scan density",
+        d,
+        f"≥ {cfg.min_density_pts_m2:.0f} pts/m²",
+        "pts/m²",
+        _st(False, d < cfg.min_density_pts_m2),
+        "OK" if d >= cfg.min_density_pts_m2 else f"Low density {d:.0f} pts/m².",
+    )
+
+    fc = geom.floor_coverage
+    add(
+        "floor.coverage",
+        "Floor coverage",
+        fc,
+        f"≥ {cfg.min_floor_coverage:.0%}",
+        "fraction",
+        _st(False, fc < cfg.min_floor_coverage),
+        "OK" if fc >= cfg.min_floor_coverage else f"Floor {fc:.0%} covered.",
+    )
+
+    dm = geom.depth_mean
+    add(
+        "depth.range",
+        "Depth within limits",
+        dm,
+        f"{cfg.min_depth:.2f}–{cfg.max_depth:.2f} m",
+        "m",
+        _st(dm < cfg.min_depth or dm > cfg.max_depth),
+        "OK" if cfg.min_depth <= dm <= cfg.max_depth else f"Depth {dm:.2f} m out of range.",
+    )
+
+    if cfg.design_depth is not None:
+        diff = abs(dm - cfg.design_depth)
+        add(
+            "depth.design",
+            "Design depth",
+            dm,
+            f"{cfg.design_depth:.2f} ± {cfg.depth_tolerance:.3f} m",
+            "m",
+            _st(diff > cfg.depth_tolerance),
+            "OK"
+            if diff <= cfg.depth_tolerance
+            else f"Depth {dm:.2f} m vs design {cfg.design_depth:.2f} m.",
+        )
+
+    wb = geom.width_bottom
+    add(
+        "width.bottom",
+        "Bottom width",
+        wb,
+        f"≥ {cfg.min_width:.2f} m",
+        "m",
+        _st(wb < cfg.min_width),
+        "OK" if wb >= cfg.min_width else f"Bottom width {wb:.2f} m < min.",
+    )
+
+    fs = abs(geom.floor_slope_pct)
+    add(
+        "floor.slope",
+        "Floor slope",
+        fs,
+        f"≤ {cfg.max_floor_slope_pct:.1f} %",
+        "%",
+        _st(False, fs > cfg.max_floor_slope_pct),
+        "OK" if fs <= cfg.max_floor_slope_pct else f"Slope {fs:.1f} % > limit.",
+    )
+
+    fr = geom.floor_roughness
+    add(
+        "floor.roughness",
+        "Floor roughness",
+        fr,
+        f"≤ {cfg.max_floor_roughness:.3f} m",
+        "m",
+        _st(False, fr > cfg.max_floor_roughness),
+        "OK" if fr <= cfg.max_floor_roughness else f"Roughness {fr:.3f} m > limit.",
+    )
+
+    dep_max = geom.depth_max
+    steep = min(geom.wall_angle_left_deg, geom.wall_angle_right_deg) > cfg.safe_wall_angle_deg
+    if dep_max > cfg.shoring_depth and steep:
+        add(
+            "safety.shoring",
+            "Shoring required",
+            dep_max,
+            f"≤ {cfg.shoring_depth:.2f} m with vertical walls",
+            "m",
+            Status.WARN,
+            f"Depth {dep_max:.2f} m with near-vertical walls: shoring required.",
+        )
+    else:
+        add(
+            "safety.shoring",
+            "Shoring required",
+            dep_max,
+            f"≤ {cfg.shoring_depth:.2f} m with vertical walls",
+            "m",
+            Status.PASS,
+            "OK",
+        )
+
+    if not utilities:
+        add(
+            "utilities.detected",
+            "Utilities detected",
+            0.0,
+            "informational",
+            "count",
+            Status.WARN,
+            "No utilities detected — confirm the trench is empty or increase scan density.",
+        )
+    else:
+        add(
+            "utilities.detected",
+            "Utilities detected",
+            float(len(utilities)),
+            "informational",
+            "count",
+            Status.PASS,
+            f"{len(utilities)} utility/utilities detected.",
+        )
+
+    for u in utilities:
+        add(
+            f"utility.{u.id}.cover",
+            f"{u.id} cover",
+            u.cover,
+            f"≥ {cfg.min_utility_cover:.2f} m",
+            "m",
+            _st(u.cover < cfg.min_utility_cover),
+            "OK" if u.cover >= cfg.min_utility_cover else f"{u.id} cover {u.cover:.2f} m < min.",
+        )
+
+    for i, u1 in enumerate(utilities):
+        for u2 in utilities[i + 1 :]:
+            gap = float(np.linalg.norm(u1.axis_point - u2.axis_point)) - u1.radius - u2.radius
+            add(
+                f"utility.{u1.id}-{u2.id}.clearance",
+                f"{u1.id}–{u2.id} clearance",
+                gap,
+                f"≥ {cfg.min_utility_clearance:.2f} m",
+                "m",
+                _st(False, gap < cfg.min_utility_clearance),
+                "OK" if gap >= cfg.min_utility_clearance else f"Clearance {gap:.2f} m < min.",
+            )
+
+    return checks
+
+
+# ---------------------------------------------------------------------------
+# 8. Cloud summary
+# ---------------------------------------------------------------------------
+
+
+def _cloud_summary(cloud: PointCloud, n_used: int) -> CloudSummary:
+    world = cloud.world
+    bounds_min = world.min(axis=0)
+    bounds_max = world.max(axis=0)
+    plan_area = max(float((bounds_max[0] - bounds_min[0]) * (bounds_max[1] - bounds_min[1])), 1e-6)
+    density = float(len(cloud)) / plan_area
+    rng2 = np.random.default_rng(0)
+    sample_idx = rng2.choice(len(cloud), min(2000, len(cloud)), replace=False)
+    from scipy.spatial import KDTree
+
+    tree = KDTree(cloud.xyz[sample_idx])
+    dists, _ = tree.query(cloud.xyz[sample_idx], k=2)
+    spacing = float(np.median(dists[:, 1]))
+    return CloudSummary(
+        n_points=len(cloud),
+        n_used=n_used,
+        bounds_min=bounds_min,
+        bounds_max=bounds_max,
+        offset=cloud.offset.copy(),
+        crs=cloud.crs,
+        density_pts_m2=density,
+        spacing_m=spacing,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+
+def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
+    from trenchtwin import __version__
+
+    t0 = time.perf_counter()
+    timings: dict[str, float] = {}
+    warnings_list: list[str] = []
+
+    def _tick(name: str, t_start: float) -> float:
+        timings[name] = (time.perf_counter() - t_start) * 1000
+        return time.perf_counter()
+
+    rng = np.random.default_rng(config.seed)
+    xyz_local = cloud.xyz
+
+    if len(cloud) < config.qa.min_points:
+        raise AnalysisError(f"Cloud has only {len(cloud)} points; need ≥ {config.qa.min_points}.")
+
+    t1 = time.perf_counter()
+
+    # Pre-process
+    idx_keep: np.ndarray
+    if config.voxel_size > 0:
+        idx_keep = _voxel_downsample(xyz_local, config.voxel_size, rng)
+    else:
+        idx_keep = np.arange(len(cloud), dtype=np.intp)
+    if config.outlier_k > 0 and len(idx_keep) > config.outlier_k + 1:
+        keep_bool = _sor_filter(xyz_local[idx_keep], config.outlier_k, config.outlier_std)
+        idx_keep = idx_keep[keep_bool]
+    xyz = xyz_local[idx_keep]
+    n_used = len(xyz)
+    t1 = _tick("preprocess", t1)
+
+    if n_used < 100:
+        raise AnalysisError("Too few points after pre-processing.")
+
+    # Ground
+    try:
+        ground = _ransac_ground(xyz, rng, config.ransac_iterations)
+    except AnalysisError:
+        raise
+    t1 = _tick("ground", t1)
+
+    sigma_g = float(
+        np.clip(
+            1.4826 * np.median(np.abs(ground.signed_distance(xyz))),
+            0.002,
+            0.05,
+        )
+    )
+
+    # Frame
+    try:
+        frame, length, width, floor_z, ground_z_centre, wall_sigma = _detect_frame(
+            xyz, ground, rng, sigma_g
+        )
+    except AnalysisError:
+        raise
+    t1 = _tick("frame", t1)
+
+    # Segment
+    labels_sub = _segment(xyz, frame, length, width, floor_z, ground, sigma_g, wall_sigma)
+    t1 = _tick("segment", t1)
+
+    # Geometry
+    geom = _measure_geometry(xyz, labels_sub, frame, length, width, floor_z, ground, config)
+    t1 = _tick("geometry", t1)
+
+    # Utilities
+    utilities, labels_sub = _detect_utilities(
+        xyz, labels_sub, frame, length, width, floor_z, ground_z_centre, config, rng
+    )
+    t1 = _tick("utilities", t1)
+
+    # Map labels back to full cloud
+    labels_full = np.full(len(cloud), Label.UNCLASSIFIED, dtype=np.uint8)
+    labels_full[idx_keep] = labels_sub
+    if config.outlier_k > 0:
+        # Points not in idx_keep are outliers
+        all_idx = set(range(len(cloud)))
+        kept = set(idx_keep.tolist())
+        outlier_idx = np.array(sorted(all_idx - kept), dtype=np.intp)
+        if len(outlier_idx):
+            labels_full[outlier_idx] = Label.NOISE
+
+    cloud_summary = _cloud_summary(cloud, n_used)
+    t1 = _tick("cloud_summary", t1)
+
+    qa = _run_qa(geom, utilities, cloud_summary, config.qa)
+    _tick("qa", t1)
+
+    timings["total"] = (time.perf_counter() - t0) * 1000
+    return Analysis(
+        version=__version__,
+        cloud=cloud_summary,
+        frame=frame,
+        geometry=geom,
+        utilities=utilities,
+        qa=qa,
+        labels=labels_full,
+        warnings=warnings_list,
+        timings_ms=timings,
+    )

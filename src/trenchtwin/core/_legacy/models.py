@@ -1,0 +1,79 @@
+"""Shared data contract. All modules exchange these types. Units: metres, local ENU frame (z up)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+from pydantic import BaseModel
+
+
+@dataclass
+class PointCloud:
+    """points: (N,3) float64 metres. colors: optional (N,3) uint8."""
+
+    points: np.ndarray
+    colors: np.ndarray | None = None
+
+    def __len__(self) -> int:
+        return int(self.points.shape[0])
+
+
+@dataclass
+class Pipe:
+    """Straight cylinder segment. axis_point is a point on the axis, direction is a unit vector."""
+
+    axis_point: np.ndarray  # (3,)
+    direction: np.ndarray  # (3,) unit
+    radius: float  # metres
+    start: np.ndarray  # (3,) axis endpoint
+    end: np.ndarray  # (3,) axis endpoint
+    n_inliers: int = 0
+    rms_error: float = 0.0  # metres
+
+
+@dataclass
+class Trench:
+    """Trench described in a trench-aligned frame, plus ground reference."""
+
+    ground_z: float  # metres, fitted surrounding ground height at trench centre
+    floor_z: float  # metres, trench bottom
+    width: float  # metres (mean)
+    length: float  # metres
+    centre_line: np.ndarray  # (M,3) points along trench centre at floor level
+    mask: np.ndarray  # (N,) bool, points belonging to trench interior
+    depth: float = 0.0  # ground_z - floor_z
+
+
+class Measurements(BaseModel):
+    length_m: float
+    mean_width_m: float
+    max_depth_m: float
+    mean_depth_m: float
+    volume_m3: float
+    n_pipes: int
+    pipe_diameters_mm: list[float]
+    point_count: int
+
+
+class QAIssue(BaseModel):
+    code: str  # e.g. MIN_COVER, PIPE_SEPARATION, SLOPE
+    severity: str  # "info" | "warning" | "error"
+    message: str
+    value: float | None = None
+    limit: float | None = None
+
+
+class QAReport(BaseModel):
+    passed: bool
+    issues: list[QAIssue]
+
+
+@dataclass
+class TwinResult:
+    cloud: PointCloud
+    trench: Trench
+    pipes: list[Pipe]
+    measurements: Measurements
+    qa: QAReport
+    meta: dict = field(default_factory=dict)
