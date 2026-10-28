@@ -58,6 +58,66 @@ SCENES = [
         "density": 1000.0,
         "seed": 3,
     },
+    # Stress scenes. All use existing generator parameters (pipes / noise_std /
+    # outlier_fraction); no per-scene tolerance overrides: every scene measured within the
+    # global tolerances on the current pipeline, so a failure here is a real regression.
+    {
+        "name": "noisy",
+        "length": 10.0,
+        "width": 1.2,
+        "depth": 1.5,
+        "yaw_deg": 31.0,
+        "tilt_deg": 2.0,
+        "density": 1400.0,
+        "noise_std": 0.010,  # ~3x the basic scene: robust estimators must absorb it
+        "seed": 4,
+    },
+    {
+        "name": "very-low-density",
+        "length": 8.0,
+        "width": 1.2,
+        "depth": 1.5,
+        "yaw_deg": 62.0,
+        "tilt_deg": 1.5,
+        "density": 400.0,  # ~4x sparser than low-density
+        "seed": 5,
+    },
+    {
+        "name": "two-pipes",
+        "length": 10.0,
+        "width": 1.2,
+        "depth": 1.5,
+        "yaw_deg": 23.0,
+        "tilt_deg": 2.0,
+        "density": 1500.0,
+        # Two different diameters at different offsets/heights: multi-utility matching.
+        "pipes": [
+            {"radius": 0.055, "offset": -0.28, "z": -1.5 + 0.055},
+            {"radius": 0.080, "offset": 0.25, "z": -1.5 + 0.080},
+        ],
+        "seed": 6,
+    },
+    {
+        "name": "deep-wide",
+        "length": 18.0,
+        "width": 1.8,
+        "depth": 2.6,
+        "yaw_deg": 47.0,
+        "tilt_deg": 2.0,
+        "density": 1200.0,
+        "seed": 7,
+    },
+    {
+        "name": "cluttered",
+        "length": 9.0,
+        "width": 1.2,
+        "depth": 1.5,
+        "yaw_deg": 75.0,
+        "tilt_deg": 2.0,
+        "density": 1400.0,
+        "outlier_fraction": 0.02,  # 10x the default: statistical outlier removal must cope
+        "seed": 8,
+    },
 ]
 
 # Tolerances (from CLAUDE.md quality bar)
@@ -85,10 +145,17 @@ class SceneResult:
 
 
 def _run_scene(scene: dict) -> SceneResult:
+    import inspect
+
     from trenchtwin.config import AnalysisConfig
     from trenchtwin.core import analyze
     from trenchtwin.synthetic import generate_trench
 
+    # Optional scene parameters default to the generator's own defaults, read
+    # from its signature so the bench can never silently diverge from it.
+    gen_defaults = {
+        name: param.default for name, param in inspect.signature(generate_trench).parameters.items()
+    }
     cloud, truth = generate_trench(
         length=scene["length"],
         width=scene["width"],
@@ -97,6 +164,10 @@ def _run_scene(scene: dict) -> SceneResult:
         tilt_deg=scene["tilt_deg"],
         density=scene["density"],
         seed=scene["seed"],
+        # Optional scene parameters fall back to the generator's own defaults.
+        noise_std=scene.get("noise_std", gen_defaults["noise_std"]),
+        outlier_fraction=scene.get("outlier_fraction", gen_defaults["outlier_fraction"]),
+        pipes=scene.get("pipes"),
     )
     t0 = time.perf_counter()
     result = analyze(cloud, AnalysisConfig())
