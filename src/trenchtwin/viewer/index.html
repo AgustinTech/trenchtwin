@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><title>TrenchTwin</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{margin:0;font:14px system-ui;background:#10151c;color:#e6edf3;display:flex;height:100vh}
+#side{width:300px;padding:16px;overflow:auto;background:#161c25}
+canvas{flex:1;display:block}
+button{padding:8px 12px;margin:2px 0;border:0;border-radius:6px;background:#2f81f7;color:#fff;cursor:pointer}
+.ok{color:#3fb950}.bad{color:#f85149}table{width:100%;font-size:12px}
+</style></head><body>
+<div id="side"><h2>TrenchTwin</h2>
+<button id="demo">Cargar zanja demo</button><br>
+<input type="file" id="file"><div id="out"></div></div>
+<canvas id="c"></canvas>
+<script>
+const c=document.getElementById('c'),g=c.getContext('2d');let pts=[],rx=-1.1,rz=0.6,zoom=1;
+function resize(){c.width=c.clientWidth;c.height=c.clientHeight;draw()}addEventListener('resize',resize);
+function draw(){g.clearRect(0,0,c.width,c.height);if(!pts.length)return;
+ const cx=pts.reduce((a,p)=>a+p[0],0)/pts.length,cy=pts.reduce((a,p)=>a+p[1],0)/pts.length;
+ const s=Math.min(c.width,c.height)/26*zoom,cr=Math.cos(rz),sr=Math.sin(rz),cp=Math.cos(rx),sp=Math.sin(rx);
+ for(const p of pts){const x=p[0]-cx,y=p[1]-cy,z=p[2];
+  const X=x*cr-y*sr,Y=x*sr+y*cr,sy=Y*cp-z*sp;
+  const d=(-z+1.6)/1.6;g.fillStyle=`hsl(${210-d*160},80%,${45+d*10}%)`;
+  g.fillRect(c.width/2+X*s,c.height/2+sy*s,1.6,1.6)}}
+let drag=null;c.onmousedown=e=>drag=[e.clientX,e.clientY];onmouseup=()=>drag=null;
+onmousemove=e=>{if(!drag)return;rz+=(e.clientX-drag[0])*.01;rx=Math.max(-1.5,Math.min(0,rx+(e.clientY-drag[1])*.01));drag=[e.clientX,e.clientY];draw()};
+c.onwheel=e=>{e.preventDefault();zoom*=e.deltaY<0?1.1:.9;draw()};
+async function show(r){pts=(await (await fetch(`/scans/${r.id}/points`)).json()).points;draw();
+ const m=r.metrics,q=r.qa;document.getElementById('out').innerHTML=
+ `<h3>Métricas</h3><table>${Object.entries(m).map(([k,v])=>`<tr><td>${k}</td><td>${v}</td></tr>`).join('')}</table>
+ <h3>Servicios (${r.utilities.length})</h3>${r.utilities.map(u=>`<div>x=${u.x} z=${u.z} r=${u.radius} cover=${u.cover}</div>`).join('')}
+ <h3 class="${q.passed?'ok':'bad'}">QA: ${q.passed?'APTO':'NO APTO'}</h3>
+ ${q.checks.map(k=>`<div class="${k.ok?'ok':'bad'}">${k.ok?'✓':'✗'} ${k.check}: ${k.value} (${k.limit})</div>`).join('')}
+ <p><a style="color:#58a6ff" href="/scans/${r.id}/utilities.geojson">GeoJSON</a> · <a style="color:#58a6ff" href="/scans/${r.id}/cloud.xyz">XYZ</a> · <a style="color:#58a6ff" href="/scans/${r.id}/report">JSON</a></p>`}
+document.getElementById('demo').onclick=async()=>show(await (await fetch('/scans/demo',{method:'POST'})).json());
+document.getElementById('file').onchange=async e=>{const f=new FormData();f.append('file',e.target.files[0]);
+ const r=await fetch('/scans',{method:'POST',body:f});r.ok?show(await r.json()):alert((await r.json()).detail)};
+resize();
+</script></body></html>
