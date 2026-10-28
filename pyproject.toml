@@ -48,7 +48,11 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-ra --strict-markers"
 markers = ["slow: long-running benchmark tests"]
-filterwarnings = ["ignore::DeprecationWarning:starlette.*"]
+# Starlette's TestClient (re-exported by fastapi.testclient) warns about httpx
+# at import time. The warning class subclasses UserWarning (not
+# DeprecationWarning) and is raised inside third-party code, so we ignore it
+# by its exact category and origin module.
+filterwarnings = ["ignore::starlette.exceptions.StarletteDeprecationWarning:fastapi.testclient"]
 
 [tool.ruff]
 line-length = 100
