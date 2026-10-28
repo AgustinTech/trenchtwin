@@ -2,7 +2,7 @@
 
 **Point cloud of an open trench in, measured and QA-checked digital twin out.**
 
-[Deutsch](README.de.md) | [Architecture](docs/ARCHITECTURE.md) | [Module contract](docs/CONTRACT.md) | [Roadmap](docs/ROADMAP.md) | [Benchmark](docs/BENCHMARK.md)
+[Deutsch](README.de.md) | [Architecture](docs/ARCHITECTURE.md) | [Module contract](docs/CONTRACT.md) | [Roadmap](docs/ROADMAP.md) | [Benchmark](docs/BENCHMARK.md) | [Robustness](docs/ROBUSTNESS.md) | [Georeferencing](docs/GEOREFERENCING.md)
 
 TrenchTwin takes a point cloud of an open trench, such as one captured with a smartphone LiDAR
 scanner, and turns it into a digital twin. It finds the trench in any orientation on tilted ground,
@@ -10,7 +10,8 @@ measures length, width, depth and excavated volume, detects the pipes lying in i
 position, cover), checks the result against configurable QA rules and writes the outputs a site or
 a back office can use: an as-built **DXF** for CAD, a **GeoJSON** for GIS, a **PDF report**, and a
 data bundle for a browser-based **3D viewer** with a distance measuring tool. Everything is
-available as a Python library, a command line tool and a REST API, and ships with a Dockerfile and CI.
+available as a Python library, a command line tool and a REST API, and ships with a Dockerfile and a CI
+workflow (the workflow has not run on a hosted CI yet).
 
 > **Status: working prototype, validated on synthetic data only.** The pipeline runs end to end and
 > is tested against synthetic scenes with exact ground truth. It has **not** yet been validated on
@@ -24,15 +25,15 @@ available as a Python library, a command line tool and a REST API, and ships wit
 | Synthetic scene generator with exact ground truth | Implemented | Ground, walls, floor and upper half of pipes only, as a phone sees them; noise, outliers, yaw, tilt, seeded |
 | Point cloud import and cleaning | Implemented | PLY, LAS/LAZ, XYZ/TXT/CSV, OBJ; 1 cm voxel grid and statistical outlier removal |
 | Trench detection | Implemented | Any yaw, tilted ground, UTM-sized coordinates; robust ground plane, depression, wall and floor fitting |
-| Pipe detection | Implemented | Straight pipes along the trench axis (a few degrees of misalignment are fitted); circle fits in the cross-section |
+| Pipe detection | Implemented | Straight pipes along the trench axis (up to 5 degrees of misalignment is fitted, see [Known failure modes](#known-failure-modes)); circle fits in the cross-section |
 | Measurements | Implemented | Length, mean width, max/mean depth, excavated volume by grid integration, pipe diameters |
 | QA rules | Implemented | Seven rule codes with configurable thresholds, see [QA rules](#qa-rules) |
 | DXF, GeoJSON, PDF exports | Implemented | See [Output formats](#output-formats) |
 | 3D web viewer | Implemented | Single HTML file, orbit controls, QA panel, two-click distance tool |
-| CLI, REST API, Docker, CI | Implemented | `trenchtwin demo / process / serve / benchmark`; CI on Python 3.10 to 3.12 |
+| CLI, REST API, Docker, CI | Implemented | `trenchtwin demo / process / serve / benchmark`; CI workflow for Python 3.10 to 3.12 (not yet run on a hosted CI) |
 | Accuracy benchmark on synthetic scenes | Implemented | Generated report in [docs/BENCHMARK.md](docs/BENCHMARK.md) |
 | **Validation on real scans** | **Planned** | Needs real phone scans with reference measurements |
-| **Georeferencing** | **Planned** | Today only a manual translation offset and a CRS label are written to GeoJSON |
+| **Georeferencing** | **Partial** | A manual rigid XY placement (rotation plus translation) and a CRS label are applied to the DXF and GeoJSON, see [docs/GEOREFERENCING.md](docs/GEOREFERENCING.md). Not done: GNSS, control-point estimation, reprojection |
 | Curved, branching or crossing pipes; sloped walls; shored trenches; several trenches per scan | Planned | Not modelled today, see [Limitations](#limitations) |
 | Persistent job store, authentication, async processing in the API | Planned | The API keeps jobs in memory |
 
@@ -63,7 +64,7 @@ Requires Python 3.10 or newer. From the repository root:
 ```bash
 uv venv
 source .venv/bin/activate
-uv pip install -e ".[dev]"          # without uv: python -m venv .venv && pip install -e ".[dev]"
+uv pip install -e ".[dev]"          # without uv: python3.12 -m venv .venv && pip install -e ".[dev]"
 
 trenchtwin demo --out out/demo      # synthetic scene -> pipeline -> all outputs
 trenchtwin serve                    # REST API on http://127.0.0.1:8000 (keeps running; use a second terminal)
@@ -120,8 +121,9 @@ curl http://127.0.0.1:8000/health
 | `trenchtwin benchmark` | Run `benchmarks/run_benchmark.py` and write `docs/BENCHMARK.md` (needs a source checkout) |
 
 `demo` and `process` also accept `--seed`; `process` additionally accepts `--clean/--no-clean`,
-`--crs`, `--origin-x` and `--origin-y` (the GeoJSON offset and CRS label). Run `trenchtwin --help`
-for the authoritative list. The QA thresholds are not exposed on the command line; the defaults
+`--crs`, `--origin-x`, `--origin-y` and `--rotation-deg` (a manual rigid XY placement and a CRS label
+for the DXF and GeoJSON, see [docs/GEOREFERENCING.md](docs/GEOREFERENCING.md); the viewer bundle, PLY and
+PDF stay in local coordinates). Run `trenchtwin --help` for the authoritative list. The QA thresholds are not exposed on the command line; the defaults
 below apply. They can be changed through the Python API.
 
 ## REST API
@@ -175,7 +177,7 @@ result = process(cloud, qa_rules=QARules(min_cover_m=0.8, max_floor_slope_pct=1.
 | Extension | Notes |
 |---|---|
 | `.ply` | ASCII or binary, via `plyfile`; RGB colours are read if present |
-| `.las`, `.laz` | Via `laspy`; reading `.laz` needs a LAZ backend: `pip install "laspy[lazrs]"` |
+| `.las`, `.laz` | Via `laspy`; reading `.laz` needs a LAZ backend: `pip install -e ".[laz]"` (already included in the Docker image) |
 | `.xyz`, `.txt`, `.csv` | One point per line, whitespace, comma or semicolon separated; an optional header row is skipped; columns 4 to 6 are read as RGB if they look like 0..255 integers |
 | `.obj` | Vertex (`v`) lines only; faces and normals are ignored |
 
@@ -248,9 +250,16 @@ walls, Gaussian noise), not accuracy in the field.
   scanned length.
 - **Units and scale.** Coordinates are assumed to be metres; there is no unit detection. Metric scale
   is the responsibility of the scanning app.
-- **No georeferencing.** GeoJSON coordinates are local coordinates plus a user-supplied translation,
-  with the CRS recorded as a label. There is no rotation or reprojection, so they only land correctly
-  on a map if the scan frame is already aligned with the map axes.
+- **Manual georeferencing only.** The DXF and GeoJSON can be placed on a map with a user-supplied
+  rotation and translation, and the CRS is recorded as a label. TrenchTwin does not use GNSS, does not
+  estimate the transform from control points and does not reproject; a wrong transform is not
+  detected. See [docs/GEOREFERENCING.md](docs/GEOREFERENCING.md).
+- <a id="known-failure-modes"></a>**Known failure modes.** The synthetic stress tests in
+  [docs/ROBUSTNESS.md](docs/ROBUSTNESS.md) show cases where the pipeline returns without an error and
+  the result is wrong: a pipe at an angle of 8 degrees to the trench was not detected, heavy noise with
+  clutter led to missed and invented pipes, and a bent trench was measured as a straight, wider one with
+  invented pipes. **A QA verdict of `pass` does not certify that every pipe was found**; the QA rules
+  only check the pipes that were detected. Treat the pipe count as something to confirm in the viewer.
 - **QA thresholds** are placeholders (see [QA rules](#qa-rules)), and only the Python API accepts
   custom rules.
 - **No uncertainty estimates.** Measurements are point estimates without confidence intervals.

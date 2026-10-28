@@ -169,6 +169,22 @@ def _measurement_rows(result: TwinResult) -> list[list[str]]:
     return rows
 
 
+def _gross_volume(truth: dict[str, Any]) -> float:
+    """Gross excavated volume of the truth scene (``width * length * depth``, pipes not subtracted).
+
+    ``truth["volume_m3"]`` is net of the pipes, but ``Measurements.volume_m3`` integrates the
+    ground-to-floor depth and does not subtract pipes (``docs/ARCHITECTURE.md``, section 7), so
+    only the gross value is a like-for-like truth for it (the benchmark scores the same way).
+    """
+    pipe_volume = sum(
+        np.pi * float(p["radius"]) ** 2 * float(truth["length"]) for p in truth.get("pipes", [])
+    )
+    return float(truth["volume_m3"]) + float(pipe_volume)
+
+
+VOLUME_NOTE = "Volume: gross excavated volume (pipes not subtracted); the truth uses the same."
+
+
 def _truth_rows(result: TwinResult, truth: dict[str, Any]) -> list[list[str]]:
     """Rows ``[metric, measured, truth, error, error %]`` comparing measurements to ``truth``."""
     m = result.measurements
@@ -187,7 +203,7 @@ def _truth_rows(result: TwinResult, truth: dict[str, Any]) -> list[list[str]]:
         row("Mean width (m)", m.mean_width_m, truth["width"]),
         row("Max depth (m)", m.max_depth_m, truth.get("max_depth_m", truth["depth"])),
         row("Mean depth (m)", m.mean_depth_m, truth["depth"]),
-        row("Volume (m3)", m.volume_m3, truth["volume_m3"]),
+        row("Volume (m3)", m.volume_m3, _gross_volume(truth)),
     ]
     truth_pipes = list(truth.get("pipes", []))
     rows.append(
@@ -269,6 +285,7 @@ def demo(out: OutOption = None, seed: SeedOption = 0) -> None:
     typer.echo(
         _table(["Measurement", "Measured", "Truth", "Error", "Error %"], _truth_rows(result, truth))
     )
+    typer.echo(VOLUME_NOTE)
     typer.echo("")
     for line in _qa_lines(result):
         typer.echo(line)

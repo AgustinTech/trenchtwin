@@ -1,7 +1,7 @@
 [project]
 name = "trenchtwin"
 version = "0.1.0"
-description = "Open-source digital twin pipeline for open trenches and house connections: point cloud in, as-built DXF/GeoJSON and QA report out."
+description = "Open-source digital twin pipeline for open trenches: point cloud in, as-built DXF/GeoJSON and QA report out."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -20,6 +20,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Decompression backend for .laz files (plain laspy can only read uncompressed .las).
+laz = ["laspy[lazrs]>=2.5"]
 dev = ["pytest>=8", "httpx>=0.27", "ruff>=0.5"]
 
 [project.scripts]
@@ -34,6 +36,11 @@ packages = ["src/trenchtwin"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+filterwarnings = [
+  # Starlette's TestClient now asks for the httpx2 client. The API tests still work on httpx, so the
+  # notice is silenced here. TODO: move the dev extra to the client Starlette expects once it is stable.
+  "ignore:Using `httpx` with `starlette.testclient` is deprecated",
+]
 
 [tool.ruff]
 line-length = 100

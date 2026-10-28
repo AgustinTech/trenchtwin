@@ -2,7 +2,7 @@
 
 **Punktwolke eines offenen Leitungsgrabens hinein, vermessener und per QA geprüfter digitaler Zwilling heraus.**
 
-[English](README.md) | [Architektur](docs/ARCHITECTURE.md) | [Modulvertrag](docs/CONTRACT.md) | [Roadmap](docs/ROADMAP.md) | [Benchmark](docs/BENCHMARK.md)
+[English](README.md) | [Architektur](docs/ARCHITECTURE.md) | [Modulvertrag](docs/CONTRACT.md) | [Roadmap](docs/ROADMAP.md) | [Benchmark](docs/BENCHMARK.md) | [Robustheit](docs/ROBUSTNESS.md) | [Georeferenzierung](docs/GEOREFERENCING.md)
 
 TrenchTwin nimmt die Punktwolke eines offenen Grabens, etwa von einem Smartphone-LiDAR-Scan, und
 macht daraus einen digitalen Zwilling. Es findet den Graben in beliebiger Ausrichtung auf geneigtem
@@ -11,7 +11,8 @@ Gelände, misst Länge, Breite, Tiefe und Aushubvolumen, erkennt die darin liege
 Ausgaben, die auf der Baustelle und im Büro gebraucht werden: eine Bestands-**DXF** für CAD, eine
 **GeoJSON** für GIS, einen **PDF-Bericht** sowie ein Datenpaket für einen browserbasierten
 **3D-Viewer** mit Abstandsmessung. Alles steht als Python-Bibliothek, Kommandozeilenwerkzeug und
-REST-API zur Verfügung und kommt mit Dockerfile und CI.
+REST-API zur Verfügung und kommt mit Dockerfile und einem CI-Workflow (der Workflow ist noch nicht auf
+einer gehosteten CI gelaufen).
 
 > **Status: funktionierender Prototyp, nur auf synthetischen Daten validiert.** Die Pipeline läuft
 > Ende-zu-Ende und ist gegen synthetische Szenen mit exakter Referenz (Ground Truth) getestet. Sie
@@ -26,15 +27,15 @@ REST-API zur Verfügung und kommt mit Dockerfile und CI.
 | Generator für synthetische Szenen mit exakter Referenz | Umgesetzt | Nur Gelände, Wände, Sohle und obere Rohrhälfte, so wie ein Smartphone sie sieht; Rauschen, Ausreißer, Drehung (Yaw), Neigung, mit Seed |
 | Import und Bereinigung von Punktwolken | Umgesetzt | PLY, LAS/LAZ, XYZ/TXT/CSV, OBJ; 1-cm-Voxelraster und statistische Ausreißerentfernung |
 | Grabenerkennung | Umgesetzt | Beliebiger Yaw, geneigtes Gelände, UTM-große Koordinaten; robuste Anpassung von Geländeebene, Vertiefung, Wänden und Sohle |
-| Rohrerkennung | Umgesetzt | Gerade Rohre entlang der Grabenachse (wenige Grad Abweichung werden mitgeschätzt); Kreisanpassung im Querschnitt |
+| Rohrerkennung | Umgesetzt | Gerade Rohre entlang der Grabenachse (bis zu 5 Grad Abweichung werden mitgeschätzt, siehe [Bekannte Fehlerfälle](#bekannte-fehlerfaelle)); Kreisanpassung im Querschnitt |
 | Messwerte | Umgesetzt | Länge, mittlere Breite, max./mittlere Tiefe, Aushubvolumen per Rasterintegration, Rohrdurchmesser |
 | QA-Regeln | Umgesetzt | Sieben Regelcodes mit konfigurierbaren Schwellwerten, siehe [QA-Regeln](#qa-regeln) |
 | Export als DXF, GeoJSON, PDF | Umgesetzt | Siehe [Ausgabeformate](#ausgabeformate) |
 | 3D-Web-Viewer | Umgesetzt | Einzelne HTML-Datei, Orbit-Steuerung, QA-Panel, Abstandswerkzeug mit zwei Klicks |
-| CLI, REST-API, Docker, CI | Umgesetzt | `trenchtwin demo / process / serve / benchmark`; CI mit Python 3.10 bis 3.12 |
+| CLI, REST-API, Docker, CI | Umgesetzt | `trenchtwin demo / process / serve / benchmark`; CI-Workflow für Python 3.10 bis 3.12 (noch nicht auf einer gehosteten CI gelaufen) |
 | Genauigkeits-Benchmark auf synthetischen Szenen | Umgesetzt | Erzeugter Bericht in [docs/BENCHMARK.md](docs/BENCHMARK.md) |
 | **Validierung auf echten Scans** | **Geplant** | Braucht echte Smartphone-Scans mit Referenzmessungen |
-| **Georeferenzierung** | **Geplant** | Heute werden nur ein manueller Versatz und eine CRS-Bezeichnung in die GeoJSON geschrieben |
+| **Georeferenzierung** | **Teilweise** | Eine manuelle starre XY-Platzierung (Drehung plus Versatz) und eine CRS-Bezeichnung werden auf DXF und GeoJSON angewandt, siehe [docs/GEOREFERENCING.md](docs/GEOREFERENCING.md) (englisch). Nicht umgesetzt: GNSS, Schätzung aus Passpunkten, Umprojektion |
 | Gebogene, abzweigende oder kreuzende Rohre; geböschte Wände; verbaute Gräben; mehrere Gräben pro Scan | Geplant | Heute nicht modelliert, siehe [Einschränkungen](#einschränkungen) |
 | Persistenter Job-Speicher, Authentifizierung, asynchrone Verarbeitung in der API | Geplant | Die API hält Jobs im Arbeitsspeicher |
 
@@ -66,7 +67,7 @@ Voraussetzung ist Python 3.10 oder neuer. Im Wurzelverzeichnis des Repositorys:
 ```bash
 uv venv
 source .venv/bin/activate
-uv pip install -e ".[dev]"          # ohne uv: python -m venv .venv && pip install -e ".[dev]"
+uv pip install -e ".[dev]"          # ohne uv: python3.12 -m venv .venv && pip install -e ".[dev]"
 
 trenchtwin demo --out out/demo      # synthetische Szene -> Pipeline -> alle Ausgaben
 trenchtwin serve                    # REST-API unter http://127.0.0.1:8000 (läuft weiter; zweites Terminal nutzen)
@@ -124,8 +125,9 @@ curl http://127.0.0.1:8000/health
 | `trenchtwin benchmark` | Führt `benchmarks/run_benchmark.py` aus und schreibt `docs/BENCHMARK.md` (braucht ein Quell-Checkout) |
 
 `demo` und `process` akzeptieren zusätzlich `--seed`; `process` außerdem `--clean/--no-clean`, `--crs`,
-`--origin-x` und `--origin-y` (Versatz und CRS-Bezeichnung für die GeoJSON). Die maßgebliche Liste
-liefert `trenchtwin --help`. Die QA-Schwellwerte lassen sich auf der Kommandozeile nicht ändern; es
+`--origin-x`, `--origin-y` und `--rotation-deg` (manuelle starre XY-Platzierung und CRS-Bezeichnung für
+DXF und GeoJSON, siehe [docs/GEOREFERENCING.md](docs/GEOREFERENCING.md); Viewer-Paket, PLY und PDF bleiben
+in lokalen Koordinaten). Die maßgebliche Liste liefert `trenchtwin --help`. Die QA-Schwellwerte lassen sich auf der Kommandozeile nicht ändern; es
 gelten die unten genannten Standardwerte. Über die Python-API können sie angepasst werden.
 
 ## REST-API
@@ -181,7 +183,7 @@ result = process(cloud, qa_rules=QARules(min_cover_m=0.8, max_floor_slope_pct=1.
 | Endung | Hinweise |
 |---|---|
 | `.ply` | ASCII oder binär, über `plyfile`; RGB-Farben werden gelesen, falls vorhanden |
-| `.las`, `.laz` | Über `laspy`; für `.laz` ist ein LAZ-Backend nötig: `pip install "laspy[lazrs]"` |
+| `.las`, `.laz` | Über `laspy`; für `.laz` ist ein LAZ-Backend nötig: `pip install -e ".[laz]"` (im Docker-Image bereits enthalten) |
 | `.xyz`, `.txt`, `.csv` | Ein Punkt pro Zeile, getrennt durch Leerzeichen, Komma oder Semikolon; eine optionale Kopfzeile wird übersprungen; Spalten 4 bis 6 werden als RGB gelesen, wenn sie wie ganze Zahlen von 0 bis 255 aussehen |
 | `.obj` | Nur Vertex-Zeilen (`v`); Flächen und Normalen werden ignoriert |
 
@@ -259,10 +261,18 @@ nicht die Genauigkeit im Feld.
   gescannte Länge gemeldet.
 - **Einheiten und Maßstab.** Koordinaten gelten als Meter; es gibt keine Einheitenerkennung. Der
   metrische Maßstab liegt in der Verantwortung der Scan-App.
-- **Keine Georeferenzierung.** GeoJSON-Koordinaten sind lokale Koordinaten plus ein vom Nutzer
-  angegebener Versatz, das CRS ist nur als Bezeichnung hinterlegt. Es gibt weder Drehung noch
-  Umprojektion; sie liegen daher nur dann richtig auf der Karte, wenn das Scan-Koordinatensystem
-  bereits an den Kartenachsen ausgerichtet ist.
+- **Nur manuelle Georeferenzierung.** DXF und GeoJSON lassen sich mit einer vom Nutzer angegebenen
+  Drehung und Verschiebung auf eine Karte legen; das CRS ist nur als Bezeichnung hinterlegt.
+  TrenchTwin nutzt kein GNSS, schätzt die Transformation nicht aus Passpunkten und projiziert nicht
+  um; eine falsche Transformation wird nicht erkannt. Siehe
+  [docs/GEOREFERENCING.md](docs/GEOREFERENCING.md) (englisch).
+- <a id="bekannte-fehlerfaelle"></a>**Bekannte Fehlerfälle.** Die synthetischen Stresstests in
+  [docs/ROBUSTNESS.md](docs/ROBUSTNESS.md) (englisch) zeigen Fälle, in denen die Pipeline ohne Fehler
+  zurückkehrt und das Ergebnis falsch ist: Ein Rohr im Winkel von 8 Grad zum Graben wurde nicht erkannt,
+  starkes Rauschen mit Störobjekten führte zu übersehenen und erfundenen Rohren, und ein gebogener Graben
+  wurde als gerader, breiterer Graben mit erfundenen Rohren vermessen. **Ein QA-Ergebnis `pass` belegt
+  nicht, dass alle Rohre gefunden wurden**; die QA-Regeln prüfen nur die erkannten Rohre. Die Rohranzahl
+  sollte im Viewer gegengeprüft werden.
 - **QA-Schwellwerte** sind Platzhalter (siehe [QA-Regeln](#qa-regeln)), und nur die Python-API nimmt
   eigene Regeln entgegen.
 - **Keine Unsicherheitsangaben.** Messwerte sind Punktschätzungen ohne Konfidenzintervalle.

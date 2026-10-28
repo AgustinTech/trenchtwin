@@ -1,5 +1,5 @@
 # Keep the build context small and the image free of local state.
-# Required by the Dockerfile and therefore NOT ignored: pyproject.toml, README.md, src/, viewer/
+# Required by the Dockerfile and therefore NOT ignored: pyproject.toml, README.md, src/
 
 # VCS / CI / editor
 .git

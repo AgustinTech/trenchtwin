@@ -1,7 +1,8 @@
-"""Tests for the command line interface (typer CliRunner, no subprocesses except the benchmark)."""
+"""Tests for the command line interface (typer CliRunner, plus a few real subprocess smoke runs)."""
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -259,6 +260,36 @@ def test_demo_prints_summary_table(demo_run):
     assert "Pipe 1 diameter (mm)" in text and "Pipe 2 diameter (mm)" in text
 
 
+def test_demo_volume_row_compares_gross_with_gross(demo_run):
+    """Measured volume is gross (pipes not subtracted); the truth column must be gross too."""
+    result, _ = demo_run
+    _, truth = default_scene(seed=0)
+    pipe_volume = sum(np.pi * p["radius"] ** 2 * truth["length"] for p in truth["pipes"])
+    gross = truth["width"] * truth["length"] * truth["depth"]
+    assert cli._gross_volume(truth) == pytest.approx(gross, rel=1e-9)
+    assert cli._gross_volume(truth) == pytest.approx(truth["volume_m3"] + pipe_volume, rel=1e-12)
+    row = next(line for line in result.output.splitlines() if line.startswith("Volume (m3)"))
+    measured, truth_cell = (float(c) for c in row.split()[2:4])  # "Volume (m3) <measured> <truth>"
+    assert truth_cell == pytest.approx(gross, abs=5e-4)
+    assert abs(measured - gross) / gross < 0.005  # no spurious pipe-volume "error"
+    assert abs(measured - truth["volume_m3"]) > 0.5 * pipe_volume  # net truth would be off
+    assert cli.VOLUME_NOTE in result.output
+
+
+def test_truth_rows_volume_uses_gross_truth():
+    result = _fake_result()
+    truth = {
+        "length": 10.0,
+        "width": 1.0,
+        "depth": 0.2,
+        "volume_m3": 2.0 - np.pi * 0.05**2 * 10.0,  # net of one pipe
+        "pipes": [{"radius": 0.05}],
+    }
+    rows = {r[0]: r for r in cli._truth_rows(result, truth)}
+    assert rows["Volume (m3)"][2] == "2.000"
+    assert rows["Volume (m3)"][3] == "+0.000"
+
+
 def test_demo_measurements_match_ground_truth(demo_run):
     _, out = demo_run
     _, truth = default_scene(seed=0)
@@ -387,6 +418,33 @@ def test_process_text_file(tmp_path):
     assert (tmp_path / "o" / "report.pdf").is_file()
 
 
-def test_python_dash_m_entry_point_imports():
-    # the console script is trenchtwin.cli:app
-    assert sys.modules["trenchtwin.cli"].app is app
+def _run(args, **kwargs):
+    return subprocess.run(args, capture_output=True, text=True, timeout=120, check=False, **kwargs)
+
+
+def test_python_dash_m_cli_module_starts_a_real_process():
+    """``python -m trenchtwin.cli`` must execute ``app()`` (the ``__main__`` guard) in a new process."""
+    proc = _run([sys.executable, "-m", "trenchtwin.cli", "--help"])
+    assert proc.returncode == 0, proc.stderr
+    assert "Usage" in proc.stdout
+    for command in ("demo", "process", "serve", "benchmark"):
+        assert command in proc.stdout
+
+
+def test_console_script_starts_a_real_process():
+    """The installed ``trenchtwin`` console script (pyproject ``[project.scripts]``) works."""
+    script = Path(sys.executable).parent / "trenchtwin"
+    if not script.is_file():
+        pytest.skip("console script not installed next to the interpreter (not an installed env)")
+    proc = _run([str(script), "--help"])
+    assert proc.returncode == 0, proc.stderr
+    assert "demo" in proc.stdout and "process" in proc.stdout
+
+
+def test_benchmark_quick_runs_the_real_script():
+    """``trenchtwin benchmark --quick`` really launches benchmarks/run_benchmark.py (smoke run)."""
+    if cli._benchmark_script() is None:
+        pytest.skip("benchmarks/run_benchmark.py not available (not a source checkout)")
+    proc = _run([sys.executable, "-m", "trenchtwin.cli", "benchmark", "--quick"])
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "success 100.0%" in proc.stdout

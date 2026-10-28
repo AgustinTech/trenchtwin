@@ -1,4 +1,4 @@
-# AGENTS.md: guide for AI coding agents working on TrenchTwin
+# CLAUDE.md: guide for Claude Code working on TrenchTwin
 
 ## What this project is
 TrenchTwin is an open-source prototype: a point cloud of an open trench goes in; trench geometry, detected pipes,
@@ -17,6 +17,8 @@ feature count.
 - Install: `uv pip install -p .venv/bin/python -e ".[dev]"`
 - Units are metres, local frame, z up. The trench can have any yaw; never assume it runs along +x.
 - Docker Desktop is installed locally.
+- The author has an iPhone Pro with LiDAR: real scans (PLY/LAS/OBJ from 3D Scanner App, Scaniverse or Polycam)
+  are the main validation path. See `docs/CAPTURE_GUIDE.md` and `docs/REAL_DATA.md`.
 
 ## Quality bar (do not lower it)
 1. Before finishing any change: `.venv/bin/pytest -q` and `.venv/bin/ruff check .` are both green.

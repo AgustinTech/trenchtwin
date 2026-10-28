@@ -14,6 +14,7 @@ make lint        # ruff
 make demo        # run the synthetic demo scene end to end (writes to out/demo)
 make serve       # REST API on http://127.0.0.1:8000
 make benchmark   # accuracy benchmark, writes docs/BENCHMARK.md
+make sample      # regenerate viewer/sample/viewer_data.json (tests fail if it goes stale)
 make docker      # build the Docker image (needs Docker)
 ```
 

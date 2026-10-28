@@ -54,6 +54,16 @@ def test_stress_scenes_are_repeatable_and_have_distinct_geometry():
     }
 
 
+def test_trapezoid_helper_is_numpy_1_compatible():
+    """pyproject declares numpy>=1.26, which lacks ``np.trapezoid`` (added in NumPy 2.0)."""
+    x = np.linspace(0.0, 1.0, 1001)
+    assert scenes._trapezoid(x**2, x) == pytest.approx(1.0 / 3.0, abs=1e-6)
+    root = Path(__file__).resolve().parents[1]
+    for folder in ("src", "benchmarks", "scripts"):
+        for path in (root / folder).rglob("*.py"):
+            assert "np.trapezoid" not in path.read_text(), path
+
+
 @pytest.mark.parametrize("seed", [17, 23, 41])
 def test_baseline_geometry_and_pipe_are_detected(seed):
     """Realistic tolerances detect regression in the supported straight case."""

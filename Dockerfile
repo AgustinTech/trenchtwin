@@ -18,8 +18,9 @@ WORKDIR /build
 COPY pyproject.toml README.md ./
 COPY src/ ./src/
 
-# Regular (non-editable) install so the final image needs no source tree.
-RUN pip install .
+# Regular (non-editable) install so the final image needs no source tree. The [laz] extra pulls in
+# the LAZ decompression backend (lazrs), without which every .laz upload is rejected with a 422.
+RUN pip install ".[laz]"
 
 # ---------------------------------------------------------------------------
 # Stage 2: slim runtime image, non-root, no build tooling.
@@ -41,9 +42,9 @@ RUN groupadd --system --gid 10001 trenchtwin \
 
 COPY --from=builder /opt/venv /opt/venv
 
-# The working directory holds the static 3D viewer (/app/viewer, root-owned, read-only for the app).
+# Root-owned, read-only working directory. The API does not serve the static 3D viewer, so viewer/ is
+# deliberately not copied into the image (open viewer/index.html from a checkout, see the README).
 WORKDIR /app
-COPY viewer/ ./viewer/
 
 USER trenchtwin
 

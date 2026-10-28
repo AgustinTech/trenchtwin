@@ -26,6 +26,11 @@ ANGLE_DEG = 8.0
 CASE_NAMES = ("baseline", "curved", "partial_occlusion", "clutter_noise", "angled_pipe")
 
 
+def _trapezoid(y: np.ndarray, x: np.ndarray) -> float:
+    """Trapezoid rule that runs on NumPy 1.x too (the NumPy 2 builtin is missing there)."""
+    return float(np.sum(0.5 * (y[1:] + y[:-1]) * np.diff(x)))
+
+
 @dataclass(frozen=True)
 class StressScene:
     """A cloud and references used solely after inference to score a stress case."""
@@ -111,7 +116,7 @@ def make_scene(case: str, seed: int) -> StressScene:
         true_slope = -CURVE_AMPLITUDE_M * math.pi / LENGTH_M * np.sin(
             math.pi * sample_u / LENGTH_M
         )
-        arc_length = float(np.trapezoid(np.sqrt(1.0 + true_slope**2), sample_u))
+        arc_length = _trapezoid(np.sqrt(1.0 + true_slope**2), sample_u)
         return _make_scene(PointCloud(shifted), truth, length_m=arc_length)
 
     if case == "partial_occlusion":

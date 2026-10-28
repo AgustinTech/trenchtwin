@@ -12,12 +12,21 @@ Depth statistics and volume are integrated from the point cloud:
    implausibly large (points sampled on a vertical wall) are dropped together with their
    neighbours, and every missing cell is filled from its nearest valid neighbour.
 3. ``volume = mean depth over the footprint * footprint area``.  The area is
-   ``trench.length * trench.width`` (the width is expected to be the plan-view footprint width)
-   unless that disagrees strongly with the rasterised footprint, in which case the raster area,
-   corrected for the half-cell overshoot at its boundary, is used.
+   ``trench.length * trench.width``.  ``trench.width`` is the *mean* (mid-depth) width, which for
+   a trapezoidal cross-section times the mean depth gives the exact volume.  Only if that product
+   exceeds twice the rasterised footprint (a bend, an L-shape or a badly clipped mask: the
+   rectangle then clearly does not describe the trench) or is below 0.7 times it, the raster area
+   is used instead.  ``trench.mask`` is inset from the walls by a few millimetres to centimetres, so
+   the raster area is first corrected for the pixelation bias and grown by the typical inset;
+   a log warning is emitted whenever this fallback is used.
+
+The gross excavated volume is reported: pipes are *not* subtracted (pipe points are removed and
+their footprint is filled from the floor around them).  Net volume is
+``volume_m3 - sum(pi * r^2 * L)`` of the detected pipes; the synthetic ``truth["volume_m3"]`` is net.
 """
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 
 import numpy as np
@@ -49,9 +58,16 @@ _GROUND_TRIALS = 150
 _GROUND_THRESHOLD_M = 0.03
 _GROUND_MAX_TILT_DEG = 20.0
 
-_AREA_RATIO_LIMITS = (0.7, 1.4)
+# Accepted range of ``length * width / raster_area``.  The mask is inset from the walls and a
+# curved or noisy trench is clipped by the straight footprint box, so ratios up to ~1.5 are normal;
+# only a ratio beyond 2 shows that the rectangle is not the footprint.
+_AREA_RATIO_LIMITS = (0.7, 2.0)
+# trench.py insets the mask by max(0.02, 3 * wall noise) on every side; the fallback restores this.
+_MASK_INSET_M = 0.03
 _BOUNDARY_CELL_WEIGHT = 0.75
 _MAX_DEPTH_PERCENTILE = 99.0
+
+_LOG = logging.getLogger(__name__)
 
 
 def _principal_axis(xy: np.ndarray) -> np.ndarray | None:
@@ -310,14 +326,27 @@ def compute_measurements(cloud: PointCloud, trench: Trench, pipes: Sequence[Pipe
     mean_depth = float(np.average(values, weights=weights))
     max_depth = float(np.percentile(values, _MAX_DEPTH_PERCENTILE))
 
-    # Footprint area: reported dimensions if consistent with the mask, else the raster area.
+    # Footprint area: the reported rectangle unless it clearly disagrees with the mask raster.
+    # Pixelation: n_cells - exposed/2 + 1 is unbiased for a simple region (a rectangle of occupied
+    # cells overshoots by half a cell per side; the +1 restores the four corners), and the mask is
+    # inset from the walls, so the raster area is grown by the inset along the perimeter.
     n_cells = int(footprint.sum())
-    raster_area = max(cell * cell * (n_cells - 0.5 * _exposed_faces(footprint)), cell * cell)
+    exposed = _exposed_faces(footprint)
+    perimeter = cell * exposed
+    raster_area = max(cell * cell * (n_cells - 0.5 * exposed + 1.0), cell * cell)
+    raster_area += _MASK_INSET_M * perimeter + np.pi * _MASK_INSET_M**2
     area = raster_area
     if refs_ok:
         ratio = length_ref * width_ref / raster_area
         if _AREA_RATIO_LIMITS[0] <= ratio <= _AREA_RATIO_LIMITS[1]:
             area = length_ref * width_ref
+        else:
+            _LOG.warning(
+                "footprint area taken from the mask raster (%.2f m2) instead of length * width "
+                "(%.2f m2): the trench is not a straight rectangle or the mask is clipped",
+                raster_area,
+                length_ref * width_ref,
+            )
     length = length_ref if length_ref > 0 and np.isfinite(length_ref) else length_mask
     width = width_ref if width_ref > 0 and np.isfinite(width_ref) else area / max(length, 1e-9)
 

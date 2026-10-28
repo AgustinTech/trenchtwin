@@ -29,20 +29,30 @@ accurate geometry; QA has no rule for a curved centre line.
 | baseline | 17 | 96,429 | returned | +0.0 | +0.0 | +0.0 | 1/1 | 0 | +0.2 | 0.0 | — | pass |
 | baseline | 23 | 96,413 | returned | -0.0 | +0.0 | -0.0 | 1/1 | 0 | -0.1 | 0.0 | — | pass |
 | baseline | 41 | 96,415 | returned | -0.0 | -0.0 | +0.0 | 1/1 | 0 | -0.0 | 0.0 | — | pass |
-| curved | 17 | 96,096 | returned | -0.0 | +61.8 | -15.4 | 0/0 | 6 | — | — | 42.8 | fail |
-| curved | 23 | 96,096 | returned | -0.0 | +63.0 | -13.2 | 0/0 | 6 | — | — | 42.0 | fail |
-| curved | 41 | 96,096 | returned | -0.0 | +61.7 | -18.2 | 0/0 | 6 | — | — | 42.3 | fail |
+| curved | 17 | 96,096 | returned | -0.0 | +61.8 | -15.4 | 0/0 | 6 | — | — | 48.0 | fail |
+| curved | 23 | 96,096 | returned | -0.0 | +63.0 | -13.2 | 0/0 | 6 | — | — | 47.3 | fail |
+| curved | 41 | 96,096 | returned | -0.0 | +61.7 | -18.2 | 0/0 | 6 | — | — | 47.5 | fail |
 | partial_occlusion | 17 | 87,222 | returned | +0.0 | +0.0 | +0.0 | 1/1 | 0 | +0.2 | 0.0 | — | pass |
 | partial_occlusion | 23 | 87,479 | returned | -0.0 | +0.0 | -0.0 | 1/1 | 0 | -0.0 | 0.0 | — | pass |
 | partial_occlusion | 41 | 87,271 | returned | -0.0 | -0.0 | +0.0 | 1/1 | 0 | -0.0 | 0.0 | — | pass |
-| clutter_noise | 17 | 103,549 | returned | -0.6 | +0.1 | +0.3 | 0/1 | 3 | — | — | — | fail |
-| clutter_noise | 23 | 103,532 | returned | -0.6 | +0.1 | -0.1 | 0/1 | 4 | — | — | — | fail |
-| clutter_noise | 41 | 103,534 | returned | -0.7 | -0.0 | +0.1 | 0/1 | 5 | — | — | — | fail |
+| clutter_noise | 17 | 103,549 | returned | -0.6 | +0.1 | +0.3 | 0/1 | 0 | — | — | — | pass |
+| clutter_noise | 23 | 103,532 | returned | -0.6 | +0.1 | -0.1 | 0/1 | 0 | — | — | — | pass |
+| clutter_noise | 41 | 103,534 | returned | -0.7 | -0.0 | +0.1 | 0/1 | 0 | — | — | — | pass |
 | angled_pipe | 17 | 96,410 | returned | +0.0 | +0.0 | -0.0 | 0/1 | 0 | — | — | — | pass |
 | angled_pipe | 23 | 96,452 | returned | -0.0 | -0.0 | -0.1 | 0/1 | 0 | — | — | — | pass |
 | angled_pipe | 41 | 96,433 | returned | -0.0 | -0.0 | +0.0 | 0/1 | 0 | — | — | — | pass |
 
 ## Interpretation
+
+In this run the curved case produced 18 false pipe detections across
+three seeds; a straight centre line and rectangular footprint substantially
+misrepresent the bend. The clutter/noise case matched
+0/3 real pipes and produced 0 false
+detections. The angled case matched 0/3 pipes; QA
+nevertheless passed in 3/3 cases, so a green QA badge
+cannot certify pipe-detection completeness. The partial occlusion case retained
+its pipe in 3 of 3 cases under this one deliberately
+moderate mask.
 
 The curved and angled cases are outside the current straight-trench/near-parallel-pipe
 contract. The table exposes both silent inaccuracies and explicit failures; it must not

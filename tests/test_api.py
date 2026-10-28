@@ -209,9 +209,14 @@ def test_process_default_scene(client: TestClient, job: dict, scene_ply: tuple[b
     truth = scene_ply[1]
     m = job["measurements"]
     assert m["point_count"] > 0
-    assert m["length_m"] == pytest.approx(truth["length"], abs=1.0)
-    assert m["max_depth_m"] == pytest.approx(truth["depth"], abs=0.3)
-    assert m["n_pipes"] == len(m["pipe_diameters_mm"]) >= 1
+    # The same tolerances as tests/test_pipeline.py: the default scene has two pipes and a
+    # tilted ground, so max depth is compared with the truth's max_depth_m (not the centre depth).
+    assert m["length_m"] == pytest.approx(truth["length"], abs=0.1)
+    assert m["mean_width_m"] == pytest.approx(truth["width"], abs=0.02)
+    assert m["max_depth_m"] == pytest.approx(truth["max_depth_m"], abs=0.05)
+    assert m["n_pipes"] == len(m["pipe_diameters_mm"]) == len(truth["pipes"]) == 2
+    expected_dn = sorted(2000.0 * p["radius"] for p in truth["pipes"])
+    assert sorted(m["pipe_diameters_mm"]) == pytest.approx(expected_dn, abs=5.0)
     assert isinstance(job["qa"]["passed"], bool)
     assert all({"code", "severity", "message"} <= set(i) for i in job["qa"]["issues"])
 
@@ -488,6 +493,11 @@ def test_uploads_stay_out_of_the_repo(
 # --------------------------------------------------------------------------------------
 # Size limit (enforced while streaming)
 # --------------------------------------------------------------------------------------
+def test_default_upload_limit_is_200_mib() -> None:
+    """The documented limit (docs/CONTRACT.md) must not drift; other tests monkeypatch the value."""
+    assert api.MAX_UPLOAD_BYTES == 200 * 1024 * 1024
+
+
 def test_oversize_upload_is_413(
     client: TestClient, store: api.JobStore, monkeypatch: pytest.MonkeyPatch, tmp_tempdir: Path
 ) -> None:
@@ -670,6 +680,34 @@ def test_failed_deliverable_only_breaks_its_own_endpoint(
     failed = client.get(f"/v1/jobs/{job_id}/report.pdf")
     assert failed.status_code == 500
     assert "exploded" not in failed.text  # internal error text is not leaked
+
+
+@pytest.mark.parametrize("exc_type", [RuntimeError, KeyboardInterrupt])
+def test_create_job_removes_its_directory_when_writing_deliverables_fails(
+    fake_pipeline: None,
+    tiny_ply: bytes,
+    tmp_tempdir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exc_type: type[BaseException],
+) -> None:
+    """A crash (or Ctrl-C) while writing the deliverables must not leak the job directory."""
+    seen: list[Path] = []
+
+    def partial_write(_result: TwinResult, directory: Path) -> dict[str, str]:
+        seen.append(directory)
+        (directory / "trench.dxf").write_bytes(b"half written")
+        raise exc_type("disk full")
+
+    monkeypatch.setattr(api, "_write_deliverables", partial_write)
+    upload = tmp_tempdir / "upload.ply"
+    upload.write_bytes(tiny_ply)
+
+    with pytest.raises(exc_type):
+        api._create_job(upload)
+
+    assert len(seen) == 1
+    assert not seen[0].exists()
+    assert [p.name for p in tmp_tempdir.iterdir()] == ["upload.ply"]
 
 
 def test_download_after_files_vanished_is_404(

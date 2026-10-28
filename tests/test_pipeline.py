@@ -81,26 +81,28 @@ def test_meta_is_scalar_and_consistent(scene, result):
 def test_trench_geometry_matches_truth(scene, result):
     _, truth = scene
     trench = result.trench
-    assert trench.length == pytest.approx(truth["length"], abs=0.15)
-    assert trench.width == pytest.approx(truth["width"], abs=0.05)
-    assert trench.depth == pytest.approx(truth["depth"], abs=0.04)
-    assert trench.ground_z == pytest.approx(truth["ground_z"], abs=0.04)
-    assert trench.floor_z == pytest.approx(truth["floor_z"], abs=0.04)
+    # Observed errors on this scene are <= 1 mm (BENCHMARK.md); 1 cm / 3 cm leave ~10x margin.
+    assert trench.length == pytest.approx(truth["length"], abs=0.03)
+    assert trench.width == pytest.approx(truth["width"], abs=0.01)
+    assert trench.depth == pytest.approx(truth["depth"], abs=0.01)
+    assert trench.ground_z == pytest.approx(truth["ground_z"], abs=0.01)
+    assert trench.floor_z == pytest.approx(truth["floor_z"], abs=0.01)
 
 
 def test_measurements_match_truth(scene, result):
     _, truth = scene
     m = result.measurements
-    assert m.length_m == pytest.approx(truth["length"], abs=0.15)
-    assert m.mean_width_m == pytest.approx(truth["width"], abs=0.05)
-    assert m.mean_depth_m == pytest.approx(truth["depth"], abs=0.08)
-    assert m.max_depth_m == pytest.approx(truth["max_depth_m"], abs=0.10)
+    assert m.length_m == pytest.approx(truth["length"], abs=0.03)
+    assert m.mean_width_m == pytest.approx(truth["width"], abs=0.01)
+    assert m.mean_depth_m == pytest.approx(truth["depth"], abs=0.01)
+    assert m.max_depth_m == pytest.approx(truth["max_depth_m"], abs=0.03)
     assert m.max_depth_m >= m.mean_depth_m
-    assert m.volume_m3 == pytest.approx(truth["volume_surface_m3"], rel=0.06)
+    assert m.volume_m3 == pytest.approx(truth["volume_surface_m3"], rel=0.035)
     assert m.n_pipes == 2
     detected = sorted(m.pipe_diameters_mm)
     expected = sorted(2000.0 * p["radius"] for p in truth["pipes"])
-    assert detected == pytest.approx(expected, abs=12.0)
+    # BENCHMARK.md: mean diameter error well below 1 mm; 4 mm leaves margin but catches a +3 mm radius bias.
+    assert detected == pytest.approx(expected, abs=4.0)
 
 
 def test_pipes_match_truth(scene, result):
@@ -109,15 +111,18 @@ def test_pipes_match_truth(scene, result):
     want = _truth_pipe_positions(truth)
     assert len(got) == len(want) == 2
     for (v, z, r), (tv, tz, tr) in zip(got, want):
-        assert v == pytest.approx(tv, abs=0.03)
-        assert z == pytest.approx(tz, abs=0.03)
-        assert r == pytest.approx(tr, abs=0.008)
+        # Observed errors are < 1 mm on this scene (BENCHMARK.md); tolerances are ~5x that, so
+        # a 10x accuracy regression fails.
+        assert v == pytest.approx(tv, abs=0.005)
+        assert z == pytest.approx(tz, abs=0.005)
+        assert r == pytest.approx(tr, abs=0.002)
     # The pipes run along the trench axis, whatever its yaw.
     axis = np.asarray(truth["axis"], dtype=float)
     for pipe in result.pipes:
         direction = np.asarray(pipe.direction, dtype=float)
         assert abs(float(direction @ axis)) > 0.995
-        assert np.linalg.norm(np.asarray(pipe.end) - np.asarray(pipe.start)) > 0.8 * truth["length"]
+        pipe_len = float(np.linalg.norm(np.asarray(pipe.end) - np.asarray(pipe.start)))
+        assert pipe_len == pytest.approx(truth["length"], abs=0.05)
 
 
 def test_default_scene_passes_qa(result):
@@ -126,7 +131,31 @@ def test_default_scene_passes_qa(result):
     assert not [i for i in result.qa.issues if i.severity == "error"]
     assert "NO_PIPES" not in codes
     assert "MIN_COVER" not in codes
-    assert "LOW_DENSITY" not in codes
+    assert "LOW_DENSITY" not in codes  # only meaningful together with the positive control below
+
+
+def test_sparse_cloud_triggers_low_density():
+    """Positive control: process() must hand the cloud to run_qa so LOW_DENSITY can fire."""
+    cloud, _ = generate_trench(length=8.0, width=1.0, depth=1.4, density=100.0, seed=3)
+    res = process(cloud)
+    low = [i for i in res.qa.issues if i.code == "LOW_DENSITY"]
+    assert len(low) == 1, [i.code for i in res.qa.issues]
+    assert low[0].value < QARules().min_point_density_pts_m2
+    assert low[0].limit == QARules().min_point_density_pts_m2
+
+
+@pytest.mark.parametrize("width,noise", [(0.25, 0.003), (0.40, 0.015)])
+def test_narrow_trench_volume_is_not_replaced_by_inset_mask(width, noise):
+    """An inset detection mask must not halve the excavated volume of a narrow trench."""
+    length, depth = 5.0, 1.4
+    cloud, _ = generate_trench(
+        length=length, width=width, depth=depth, pipes=[], density=900.0,
+        noise_std=noise, yaw_deg=37.0, seed=53,
+    )
+    result = process(cloud)
+    assert result.trench.width == pytest.approx(width, abs=0.015)
+    assert result.trench.length == pytest.approx(length, abs=0.05)
+    assert result.measurements.volume_m3 == pytest.approx(length * width * depth, rel=0.05)
 
 
 # ----------------------------------------------------------------------------------------
@@ -247,6 +276,39 @@ def test_deterministic_for_same_seed(small_scene):
     for pa, pb in zip(a.pipes, b.pipes):
         assert np.allclose(pa.axis_point, pb.axis_point)
         assert pa.radius == pytest.approx(pb.radius)
+
+
+def test_seed_reaches_every_randomised_stage(small_scene, monkeypatch):
+    """process(seed=s) must forward s to trench and pipe detection, not just record it in meta."""
+    from trenchtwin import pipeline
+
+    cloud, _ = small_scene
+    seen: dict[str, object] = {}
+    real_trench, real_pipes = pipeline.detect_trench, pipeline.detect_pipes
+
+    def spy_trench(*args, **kwargs):
+        seen["trench"] = kwargs.get("seed")
+        return real_trench(*args, **kwargs)
+
+    def spy_pipes(*args, **kwargs):
+        seen["pipes"] = kwargs.get("seed")
+        return real_pipes(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "detect_trench", spy_trench)
+    monkeypatch.setattr(pipeline, "detect_pipes", spy_pipes)
+    res = process(cloud, seed=12345)
+    assert seen == {"trench": 12345, "pipes": 12345}
+    assert res.meta["seed"] == 12345
+
+
+def test_cleaning_defaults_are_pinned():
+    """The documented 1 cm cleaning voxel is the default of both clean_cloud and process()."""
+    import inspect
+
+    from trenchtwin.io import clean_cloud
+
+    assert inspect.signature(clean_cloud).parameters["voxel"].default == 0.01
+    assert inspect.signature(process).parameters["clean"].default is True
 
 
 def test_clean_false_keeps_input_cloud(small_scene):

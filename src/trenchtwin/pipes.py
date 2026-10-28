@@ -11,7 +11,9 @@ Pipeline (:func:`detect_pipes`):
    perpendicular to both, i.e. the height above the floor plane. The floor is the plane ``w = 0``.
    Coordinates are recentred on the centre line, so UTM-like offsets cost no precision.
 2. **Candidates**: points of ``trench.mask`` clearly above the floor. The floor layer is re-estimated
-   from the points (its offset and its noise), the cut is a few noise sigmas above it.
+   from the points (its offset and its noise), the cut is a few noise sigmas above it. The
+   candidate and fitting tolerances follow that estimate up to a 3 cm noise cap. This is a
+   numerical guard, not a claim that pipes can be resolved at that noise level.
 3. **Blobs**: in the ``(v, w)`` plane separate pipes are separate blobs; they are searched one blob
    at a time, so that a large circle through the tops of several neighbouring pipes cannot outscore
    the real ones.
@@ -21,8 +23,9 @@ Pipeline (:func:`detect_pipes`):
    fits a small direction drift ``(d v / d u, d w / d u)`` of the axis (limited to a few degrees),
    and kept only when it is plausible: enough inliers, radius and position in range, an arc seen
    without gaps (a circle bridging two neighbouring pipes has a gap) and inliers spread along the
-   axis. The best refined hypothesis wins, its points (a few sigmas wide band) are removed, and the
-   search repeats until nothing credible is left.
+   axis. The best
+   refined hypothesis wins, its points (a few sigmas wide band) are removed, and the search repeats
+   until nothing credible is left.
 5. **Extent**: start and end are the extreme inlier positions along the axis; an end that falls
    within a few centimetres of a trench end wall (the mask is inset from the walls) is snapped to the
    wall, since a pipe cannot be seen through the wall.
@@ -52,6 +55,7 @@ _RANSAC_TOP = 6  # distinct hypotheses refined per extraction
 _FIT_EVAL = 2500  # points used by the refinement of one hypothesis (more are subsampled)
 _MAX_DRIFT_RAD = math.radians(5.0)  # largest pipe/axis misalignment that is fitted
 _MIN_SPAN_FRACTION = 0.25  # a pipe must cover this fraction of the trench length
+_SIGMA_MAX = 0.03  # m, the scan noise the tolerances can follow (they scale with sigma up to here)
 _ANGLE_BINS = 12
 _MIN_ANGLE_BINS = 4  # >= 45..60 degrees of arc seen
 _MAX_ARC_GAPS = 1  # empty stretches (>= 2 bins) allowed in the angular histogram: the unseen half
@@ -131,18 +135,23 @@ def _floor_slope(u: np.ndarray, w: np.ndarray) -> float:
 def _floor_layer(w: np.ndarray) -> tuple[float, float]:
     """Offset and noise sigma of the floor layer, from candidate heights ``w`` around ``w = 0``.
 
+    The window around the layer follows the sigma estimate (3 sigma, at least 3 cm), so that the
+    sigma of a noisy floor is not biased low by a fixed window that truncates its tails.
     ``(0.0, 0.005)`` when too few points are near the floor (a floor fully hidden by pipes).
     """
     near = w[np.abs(w) < 0.03]
     if near.size < 30:
         return 0.0, 0.005
     m = float(np.median(near))
-    for _ in range(4):  # mean shift to the mode of the layer
-        sel = w[np.abs(w - m) < 0.03]
+    sigma, half = 0.005, 0.03
+    for _ in range(6):  # mean shift to the mode of the layer, window grows with its sigma
+        sel = w[np.abs(w - m) < half]
         if sel.size < 10:
             break
         m = float(np.median(sel))
-    sel = w[np.abs(w - m) < 0.03]
+        sigma = _mad_sigma(sel)
+        half = max(0.03, 3.0 * sigma)
+    sel = w[np.abs(w - m) < half]
     sigma = _mad_sigma(sel) if sel.size >= 10 else 0.005
     return m, max(sigma, 0.002)
 
@@ -476,7 +485,8 @@ def detect_pipes(
 
     # ---- candidates: points above the floor layer ---------------------------------------------
     floor_off, sigma = _floor_layer(w)
-    above = w > floor_off + float(np.clip(3.0 * sigma, 0.012, 0.025))
+    sigma_c = min(sigma, _SIGMA_MAX)  # guard against a garbage estimate; tolerances follow it
+    above = w > floor_off + max(3.0 * sigma_c, 0.012)
     if int(above.sum()) < min_inliers:
         return []
     q = np.column_stack([v[above], w[above]])
@@ -486,12 +496,12 @@ def detect_pipes(
         r_lo=r_lo,
         r_hi=r_hi,
         sigma=sigma,
-        tol_score=float(np.clip(1.5 * sigma, 0.005, 0.012)),
-        tol=float(np.clip(2.5 * sigma, 0.006, 0.02)),
+        tol_score=max(1.5 * sigma_c, 0.005),
+        tol=max(2.5 * sigma_c, 0.006),
         half_width=0.5 * float(trench.width),
         length=u_range[1] - u_range[0],
     )
-    tol_remove = float(np.clip(3.5 * sigma, 0.01, 0.03))
+    tol_remove = max(3.5 * sigma_c, 0.01)
 
     # ---- circles, blob by blob, one pipe at a time ----------------------------------------------
     rng = np.random.default_rng(seed)

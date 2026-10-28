@@ -338,4 +338,4 @@ explicit, testable input.
   smoke-tests `GET /health`.
 - The accuracy benchmark (`benchmarks/run_benchmark.py`) is the regression check for detection and
   measurement quality; re-run it when those modules change. Its results are in `docs/BENCHMARK.md`
-  once generated.
+  (raw per-scene records in `benchmarks/results.json`).

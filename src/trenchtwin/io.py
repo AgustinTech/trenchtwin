@@ -27,7 +27,6 @@ __all__ = ["SUPPORTED_EXTENSIONS", "clean_cloud", "load_cloud", "save_ply"]
 
 SUPPORTED_EXTENSIONS: tuple[str, ...] = (".ply", ".las", ".laz", ".xyz", ".txt", ".csv", ".obj")
 
-_TEXT_EXTENSIONS = (".xyz", ".txt", ".csv")
 _COMMENT_PREFIXES = ("#", "//", "%")
 _PLY_COLOR_NAMES = (
     ("red", "green", "blue"),
