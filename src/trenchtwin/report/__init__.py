@@ -163,8 +163,8 @@ def _svg_profile(analysis: Analysis) -> str:
     )
 
     return (
-        f'<svg viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
-        f'xmlns="http://www.w3.org/2000/svg" style="display:block;max-width:100%;">'
+        f'<svg viewBox="0 0 {W} {H}" width="100%" style="display:block;height:auto;" '
+        f'xmlns="http://www.w3.org/2000/svg">'
         f'<rect width="{W}" height="{H}" fill="#FAFAFA" rx="8"/>'
         f"{y_ticks}{axes}{area}"
         f"{polyline(gx, gy, '#8E8E93', 1.5)}"
@@ -172,6 +172,34 @@ def _svg_profile(analysis: Analysis) -> str:
         f"{x_ticks}{legend}"
         f"</svg>"
     )
+
+
+# ── summary metrics strip ───────────────────────────────────────────────────
+
+
+def _build_metrics_strip(analysis: Analysis) -> str:
+    """Compact key-metrics strip rendered from the analysis."""
+    g = analysis.geometry
+    n_utils = len(analysis.utilities)
+
+    def metric(label: str, value: str) -> str:
+        return (
+            f'<div class="metric"><div class="metric-label">{label}</div>'
+            f'<div class="metric-value">{value}</div></div>'
+        )
+
+    items = [
+        metric("Status", _status_badge(analysis.status)),
+        metric("Length", f"{g.length:.2f}&nbsp;m"),
+        metric(
+            "Depth&nbsp;mean",
+            f"{g.depth_mean:.2f}&nbsp;m",
+        ),
+        metric("Width&nbsp;top", f"{g.width_top:.2f}&nbsp;m"),
+        metric("Volume", f"{g.volume:.1f}&nbsp;m³"),
+        metric("Utilities", str(n_utils)),
+    ]
+    return f'<div class="metrics-strip">{"".join(items)}</div>'
 
 
 # ── section builders ────────────────────────────────────────────────────────
@@ -272,63 +300,104 @@ _CSS = """\
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 html{font-size:15px}
 body{
-  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,
-    "Helvetica Neue",Arial,sans-serif;
-  background:#F2F2F7;color:#1C1C1E;line-height:1.5;
+  font-family:system-ui,-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",
+    Roboto,"Helvetica Neue",Arial,sans-serif;
+  background:#F2F2F7;color:#1C1C1E;line-height:1.55;
   -webkit-font-smoothing:antialiased;
+  text-rendering:optimizeLegibility;
+  font-feature-settings:"tnum" 1;
 }
-.page{
-  max-width:900px;margin:32px auto;padding:0 16px 48px;
-}
+.page{max-width:840px;margin:40px auto;padding:0 20px 56px;}
 /* ── header ── */
 .report-header{
   background:#fff;border-radius:16px;
-  padding:28px 32px 24px;margin-bottom:20px;
+  padding:28px 32px 24px;margin-bottom:16px;
   border:1px solid rgba(0,0,0,.06);
+  box-shadow:0 1px 3px rgba(0,0,0,.04);
 }
-.report-title{font-size:22px;font-weight:700;color:#1C1C1E;margin-bottom:4px;}
-.report-meta{font-size:13px;color:#6E6E73;display:flex;gap:20px;flex-wrap:wrap;margin-top:8px;}
-.report-meta span{display:flex;align-items:center;gap:5px;}
+.report-title{
+  font-size:24px;font-weight:700;letter-spacing:-.015em;
+  color:#1C1C1E;margin-bottom:6px;
+}
+.report-meta{font-size:13px;color:#6E6E73;display:flex;gap:18px;flex-wrap:wrap;}
+.report-meta span{display:flex;align-items:center;gap:6px;}
+/* ── metrics strip ── */
+.metrics-strip{
+  display:flex;flex-wrap:wrap;gap:10px;
+  background:#fff;border-radius:14px;
+  border:1px solid rgba(0,0,0,.06);
+  box-shadow:0 1px 3px rgba(0,0,0,.04);
+  padding:16px 20px;margin-bottom:16px;
+}
+.metric{
+  flex:1 1 110px;min-width:110px;
+  padding:2px 6px;border-left:2px solid #E5E5EA;
+}
+.metric-label{
+  font-size:10.5px;font-weight:600;letter-spacing:.07em;
+  text-transform:uppercase;color:#8E8E93;margin-bottom:2px;
+}
+.metric-value{
+  font-size:17px;font-weight:650;color:#1C1C1E;
+  font-variant-numeric:tabular-nums;white-space:nowrap;
+}
 /* ── cards ── */
 .card{
   background:#fff;border-radius:14px;
   border:1px solid rgba(0,0,0,.06);
+  box-shadow:0 1px 3px rgba(0,0,0,.04);
   padding:24px 28px;margin-bottom:16px;
 }
 .card-title{
-  font-size:13px;font-weight:600;letter-spacing:.06em;
+  font-size:12px;font-weight:650;letter-spacing:.08em;
   text-transform:uppercase;color:#8E8E93;margin-bottom:14px;
 }
 /* ── tables ── */
+.table-wrap{overflow-x:auto;}
 .data-table{
   width:100%;border-collapse:collapse;font-size:13.5px;
+  font-variant-numeric:tabular-nums;
 }
 .data-table th{
-  text-align:left;font-size:11.5px;font-weight:600;
-  letter-spacing:.05em;text-transform:uppercase;
-  color:#8E8E93;padding:6px 10px 8px;
-  border-bottom:1.5px solid #E5E5EA;
+  text-align:left;font-size:11px;font-weight:600;
+  letter-spacing:.06em;text-transform:uppercase;
+  color:#8E8E93;padding:8px 10px;
+  border-bottom:1px solid #C7C7CC;
 }
 .data-table td{
-  padding:8px 10px;border-bottom:1px solid #F2F2F7;
+  padding:9px 10px;border-bottom:1px solid #E5E5EA;
   vertical-align:middle;
 }
 .data-table tbody tr:last-child td{border-bottom:none;}
 .data-table tbody tr:hover{background:rgba(0,0,0,.025)!important;}
+@media screen{
+  .data-table thead th{
+    position:sticky;top:0;background:#fff;
+    box-shadow:0 1px 0 #C7C7CC;z-index:1;
+  }
+}
+.num{text-align:right;font-variant-numeric:tabular-nums;}
+/* ── profile figure ── */
+.profile-figure svg{width:100%;height:auto;}
 /* ── footer ── */
 .footer{
   text-align:center;font-size:11px;color:#AEAEB2;
-  margin-top:32px;padding-top:16px;border-top:1px solid #E5E5EA;
+  margin-top:36px;padding-top:16px;border-top:1px solid #E5E5EA;
 }
 /* ── print ── */
+@page{size:A4;margin:14mm 12mm;}
 @media print{
-  body{background:#fff;}
-  .page{max-width:100%;margin:0;padding:0 12mm;}
-  .card,.report-header{
+  body{background:#fff;font-size:12px;}
+  .page{max-width:100%;margin:0;padding:0;}
+  .card,.report-header,.metrics-strip{
     border:1px solid #D1D1D6;border-radius:6px;
-    page-break-inside:avoid;margin-bottom:12px;
+    box-shadow:none;break-inside:avoid;page-break-inside:avoid;
+    margin-bottom:10px;
   }
+  .data-table tr{break-inside:avoid;page-break-inside:avoid;}
+  .data-table thead{display:table-header-group;}
   .data-table tbody tr:hover{background:none!important;}
+  .footer{margin-top:20px;}
 }
 """
 
@@ -387,7 +456,7 @@ def render_html(
     profile_card = (
         f'<div class="card">'
         f'<div class="card-title">Longitudinal Profile</div>'
-        f"{_svg_profile(analysis)}"
+        f'<div class="profile-figure">{_svg_profile(analysis)}</div>'
         f"</div>"
     )
 
@@ -417,6 +486,7 @@ def render_html(
         "<body>\n"
         "<div class='page'>\n"
         f"{header_html}\n"
+        f"{_build_metrics_strip(analysis)}\n"
         f"{summary_card}\n"
         f"{qa_card}\n"
         f"{utilities_card}\n"

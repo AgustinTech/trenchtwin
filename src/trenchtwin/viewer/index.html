@@ -3,137 +3,290 @@
 <head>
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
+<meta name="color-scheme" content="dark"/>
 <title>TrenchTwin Viewer</title>
 <style>
+:root{
+  --bg:#1C1C1E;
+  --panel:rgba(38,38,42,.72);
+  --panel-solid:#2C2C2E;
+  --stroke:rgba(255,255,255,.10);
+  --stroke-soft:rgba(255,255,255,.06);
+  --text:#F5F5F7;
+  --text-2:#AEAEB2;
+  --text-3:#7C7C82;
+  --accent:#0A84FF;
+  --radius:14px;
+  --dur:.2s;
+}
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
-html,body{width:100%;height:100%;overflow:hidden;background:#1C1C1E;color:#fff;
-  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",sans-serif;
-  -webkit-font-smoothing:antialiased}
-#app{display:flex;width:100%;height:100%}
-/* ── sidebar ── */
-#sidebar{
-  width:280px;min-width:220px;max-width:320px;
-  background:#2C2C2E;display:flex;flex-direction:column;
-  border-right:1px solid rgba(255,255,255,.08);z-index:10;
-  flex-shrink:0;
+html,body{width:100%;height:100%;overflow:hidden;background:var(--bg);color:var(--text);
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  font-size:13px;line-height:1.45;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+button{font:inherit;color:inherit;background:none;border:none;cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
 }
-#sidebar-header{
-  padding:16px 16px 10px;
-  border-bottom:1px solid rgba(255,255,255,.06);
-}
-#sidebar-header h1{font-size:15px;font-weight:700;color:#fff;letter-spacing:-.01em}
-#sidebar-header p{font-size:11px;color:#8E8E93;margin-top:2px}
-#scan-list{flex:1;overflow-y:auto;padding:8px 0}
-.scan-item{
-  padding:10px 16px;cursor:pointer;transition:background .15s;
-  border-bottom:1px solid rgba(255,255,255,.04);
-}
-.scan-item:hover{background:rgba(255,255,255,.06)}
-.scan-item.active{background:rgba(10,132,255,.18)}
-.scan-name{font-size:13px;font-weight:500;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.scan-sub{font-size:11px;color:#8E8E93;margin-top:2px}
-.scan-badge{
-  display:inline-block;padding:1px 7px;border-radius:999px;font-size:10px;font-weight:600;
-  margin-left:6px;vertical-align:middle;
-}
-.badge-pass{background:#30D158;color:#fff}
-.badge-warn{background:#FF9F0A;color:#fff}
-.badge-fail{background:#FF453A;color:#fff}
-.badge-processing{background:#636366;color:#fff}
-/* ── info panel ── */
-#info-panel{
-  padding:12px 16px;border-top:1px solid rgba(255,255,255,.06);
-  font-size:12px;color:#AEAEB2;
-  display:none;
-}
-#info-panel.visible{display:block}
-#info-panel h2{font-size:13px;font-weight:600;color:#fff;margin-bottom:8px}
-.metric{display:flex;justify-content:space-between;padding:3px 0;border-bottom:1px solid rgba(255,255,255,.05)}
-.metric:last-child{border-bottom:none}
-.metric-label{color:#8E8E93}
-.metric-value{color:#fff;font-weight:500;font-variant-numeric:tabular-nums}
-/* ── downloads ── */
-#downloads{padding:10px 16px;border-top:1px solid rgba(255,255,255,.06);display:none}
-#downloads.visible{display:block}
-#dl-title{font-size:11px;font-weight:600;color:#8E8E93;text-transform:uppercase;letter-spacing:.05em;margin-bottom:6px}
-.dl-grid{display:grid;grid-template-columns:1fr 1fr;gap:4px}
-.dl-btn{
-  padding:5px 8px;border-radius:6px;background:rgba(255,255,255,.07);
-  color:#0A84FF;font-size:11px;font-weight:500;text-decoration:none;
-  text-align:center;transition:background .15s;
-}
-.dl-btn:hover{background:rgba(10,132,255,.2)}
-/* ── canvas area ── */
-#canvas-wrap{flex:1;position:relative;overflow:hidden}
+/* ── canvas ─────────────────────────────────────────────── */
+#canvas-wrap{position:fixed;inset:0}
 canvas{display:block;width:100%!important;height:100%!important}
-/* ── overlay messages ── */
+/* ── title lockup ───────────────────────────────────────── */
+#brand{
+  position:fixed;top:18px;left:20px;z-index:20;display:flex;align-items:center;gap:10px;
+  padding:10px 16px 10px 12px;border-radius:var(--radius);
+  background:var(--panel);backdrop-filter:blur(22px) saturate(1.6);-webkit-backdrop-filter:blur(22px) saturate(1.6);
+  border:1px solid var(--stroke);
+  box-shadow:0 8px 32px rgba(0,0,0,.35);
+}
+#brand svg{flex:none}
+#brand h1{font-size:14px;font-weight:700;letter-spacing:-.015em;color:var(--text)}
+#brand p{font-size:11px;color:var(--text-3);margin-top:1px}
+/* ── side panel ─────────────────────────────────────────── */
+#panel{
+  position:fixed;top:18px;right:18px;bottom:18px;width:312px;z-index:20;
+  display:flex;flex-direction:column;border-radius:18px;overflow:hidden;
+  background:var(--panel);backdrop-filter:blur(28px) saturate(1.7);-webkit-backdrop-filter:blur(28px) saturate(1.7);
+  border:1px solid var(--stroke);
+  box-shadow:0 12px 48px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.06);
+}
+.panel-section{padding:14px 18px;border-bottom:1px solid var(--stroke-soft)}
+.panel-section:last-child{border-bottom:none}
+.sec-title{font-size:10.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--text-3);margin-bottom:9px}
+#panel-body{flex:1;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.18) transparent}
+#panel-body::-webkit-scrollbar{width:6px}
+#panel-body::-webkit-scrollbar-thumb{background:rgba(255,255,255,.18);border-radius:3px}
+#panel-footer{padding:12px 18px;border-top:1px solid var(--stroke-soft)}
+/* ── scan list ──────────────────────────────────────────── */
+.scan-item{
+  width:100%;text-align:left;display:block;padding:10px 12px;border-radius:10px;
+  transition:background var(--dur);border:1px solid transparent;margin-bottom:2px;
+}
+.scan-item:hover{background:rgba(255,255,255,.05)}
+.scan-item.active{background:rgba(10,132,255,.16);border-color:rgba(10,132,255,.35)}
+.scan-name{font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.scan-sub{font-size:11.5px;color:var(--text-3);margin-top:3px;display:flex;align-items:center;gap:6px;font-variant-numeric:tabular-nums}
+.scan-badge{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:999px;font-size:10px;font-weight:700;letter-spacing:.02em}
+.badge-pass{background:rgba(48,209,88,.18);color:#30D158}
+.badge-warn{background:rgba(255,159,10,.18);color:#FF9F0A}
+.badge-fail{background:rgba(255,69,58,.18);color:#FF453A}
+.badge-processing{background:rgba(142,142,147,.2);color:#AEAEB2}
+.badge-dot{width:5px;height:5px;border-radius:50%;background:currentColor}
+/* shimmer skeleton */
+.skel{border-radius:10px;padding:10px 12px;margin-bottom:2px}
+.skel-line{height:12px;border-radius:6px;background:linear-gradient(90deg,rgba(255,255,255,.06) 25%,rgba(255,255,255,.13) 45%,rgba(255,255,255,.06) 65%);background-size:220% 100%;animation:shimmer 1.4s linear infinite}
+.skel-line + .skel-line{margin-top:7px;width:60%;height:9px}
+@keyframes shimmer{from{background-position:180% 0}to{background-position:-60% 0}}
+.empty-note{padding:8px 2px;color:var(--text-3);font-size:12px}
+/* ── details ────────────────────────────────────────────── */
+.metric{display:flex;justify-content:space-between;align-items:baseline;padding:5px 0;border-bottom:1px solid var(--stroke-soft);gap:12px}
+.metric:last-child{border-bottom:none}
+.metric-label{color:var(--text-2);font-size:12px}
+.metric-value{color:var(--text);font-weight:600;font-variant-numeric:tabular-nums;font-size:12.5px;white-space:nowrap}
+/* ── legend chips ───────────────────────────────────────── */
+.legend{display:flex;flex-wrap:wrap;gap:6px}
+.chip{
+  display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;
+  border:1px solid var(--stroke);background:rgba(255,255,255,.04);
+  font-size:11.5px;font-weight:600;color:var(--text);transition:opacity var(--dur),background var(--dur);
+}
+.chip .swatch{width:9px;height:9px;border-radius:50%;flex:none;box-shadow:0 0 6px currentColor}
+.chip .count{color:var(--text-3);font-weight:500;font-variant-numeric:tabular-nums;font-size:10.5px}
+.chip[aria-pressed="false"]{opacity:.35;background:transparent}
+.chip:hover{background:rgba(255,255,255,.09)}
+.chip kbd{font-family:inherit;font-size:9px;color:var(--text-3);border:1px solid var(--stroke-soft);border-radius:4px;padding:0 3px;margin-left:2px}
+/* ── controls ───────────────────────────────────────────── */
+.controls{display:flex;flex-direction:column;gap:10px}
+.control-row{display:flex;align-items:center;gap:10px}
+.control-row label{font-size:12px;color:var(--text-2);flex:none;width:72px}
+input[type="range"]{flex:1;appearance:none;-webkit-appearance:none;height:4px;border-radius:2px;background:rgba(255,255,255,.16);outline-offset:4px}
+input[type="range"]::-webkit-slider-thumb{appearance:none;-webkit-appearance:none;width:16px;height:16px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.4);cursor:pointer;border:none}
+input[type="range"]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:#fff;border:none;cursor:pointer}
+.ctrl-btns{display:flex;gap:8px}
+.btn{
+  flex:1;display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  padding:7px 10px;border-radius:9px;font-size:12px;font-weight:600;
+  background:rgba(255,255,255,.07);border:1px solid var(--stroke);
+  transition:background var(--dur);color:var(--text);
+}
+.btn:hover{background:rgba(255,255,255,.13)}
+.btn:disabled{opacity:.4;cursor:default}
+.btn kbd{font-size:9.5px;color:var(--text-3);border:1px solid var(--stroke-soft);border-radius:4px;padding:0 4px}
+/* ── downloads ──────────────────────────────────────────── */
+.dl-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.dl-btn{
+  display:flex;align-items:center;justify-content:center;padding:6px 8px;border-radius:8px;
+  background:rgba(10,132,255,.12);color:#6EB8FF;font-size:11.5px;font-weight:600;
+  text-decoration:none;transition:background var(--dur);border:1px solid rgba(10,132,255,.2);
+}
+.dl-btn:hover{background:rgba(10,132,255,.25)}
+/* ── overlay / progress / hint ──────────────────────────── */
 #overlay{
-  position:absolute;inset:0;display:flex;flex-direction:column;
-  align-items:center;justify-content:center;pointer-events:none;
+  position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+  pointer-events:none;z-index:10;gap:12px;
 }
 #overlay-msg{
-  font-size:14px;color:#8E8E93;background:rgba(44,44,46,.85);
-  padding:12px 24px;border-radius:12px;backdrop-filter:blur(8px);
+  font-size:14px;color:var(--text-2);background:var(--panel);border:1px solid var(--stroke);
+  padding:12px 26px;border-radius:12px;backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
 }
+.spinner{width:22px;height:22px;border-radius:50%;border:2.5px solid rgba(255,255,255,.15);border-top-color:var(--accent);animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
 #progress{
-  position:absolute;bottom:20px;left:50%;transform:translateX(-50%);
-  font-size:11px;color:#8E8E93;background:rgba(44,44,46,.85);
-  padding:6px 14px;border-radius:8px;display:none;
+  position:fixed;bottom:22px;left:50%;transform:translateX(-50%);z-index:15;
+  display:none;align-items:center;gap:10px;
+  font-size:11.5px;color:var(--text-2);background:var(--panel);border:1px solid var(--stroke);
+  padding:8px 16px;border-radius:999px;backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+  font-variant-numeric:tabular-nums;
+}
+#progress .bar{width:120px;height:3px;border-radius:2px;background:rgba(255,255,255,.14);overflow:hidden}
+#progress .bar i{display:block;height:100%;width:0;background:var(--accent);border-radius:2px;transition:width .15s}
+#hint{
+  position:fixed;bottom:22px;left:20px;z-index:15;font-size:11px;color:var(--text-3);
+  background:var(--panel);border:1px solid var(--stroke);padding:6px 12px;border-radius:999px;
+  backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+}
+#hint kbd{font-family:inherit;font-weight:600;color:var(--text-2)}
+/* ── toasts ─────────────────────────────────────────────── */
+#toasts{position:fixed;top:18px;left:50%;transform:translateX(-50%);z-index:60;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none}
+.toast{
+  display:flex;align-items:center;gap:8px;max-width:460px;
+  padding:9px 16px;border-radius:12px;font-size:12.5px;font-weight:500;
+  background:var(--panel);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);
+  border:1px solid var(--stroke);box-shadow:0 8px 28px rgba(0,0,0,.4);
+  animation:toast-in .25s ease-out;pointer-events:auto;
+}
+.toast.error{border-color:rgba(255,69,58,.45);color:#FF938C}
+.toast.leaving{animation:toast-out .25s ease-in forwards}
+@keyframes toast-in{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
+@keyframes toast-out{to{opacity:0;transform:translateY(-8px)}}
+@media (max-width:760px){
+  #panel{width:calc(100vw - 36px);max-height:46vh;top:auto;bottom:18px}
+  #hint{display:none}
 }
 </style>
 </head>
 <body>
-<div id="app">
-  <div id="sidebar">
-    <div id="sidebar-header">
-      <h1>TrenchTwin</h1>
-      <p>3D Inspection Viewer</p>
-    </div>
-    <div id="scan-list"><div style="padding:16px;color:#636366;font-size:12px;">Loading scans…</div></div>
-    <div id="info-panel">
-      <h2 id="info-title">—</h2>
+<div id="canvas-wrap" aria-hidden="true"></div>
+
+<header id="brand">
+  <svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
+    <rect x="1" y="1" width="24" height="24" rx="6.5" stroke="rgba(255,255,255,.25)" stroke-width="1.4"/>
+    <path d="M5 17 Q8 9 13 10.5 T21 12" stroke="#0A84FF" stroke-width="1.8" stroke-linecap="round" fill="none"/>
+    <circle cx="13" cy="10.5" r="1.6" fill="#FF9F0A"/>
+  </svg>
+  <div>
+    <h1>TrenchTwin</h1>
+    <p>3D Inspection Viewer</p>
+  </div>
+</header>
+
+<aside id="panel" aria-label="Scan panel">
+  <div id="panel-body">
+    <section class="panel-section">
+      <div class="sec-title">Scans</div>
+      <div id="scan-list" role="list" aria-label="Available scans">
+        <div class="skel" aria-hidden="true"><div class="skel-line"></div><div class="skel-line"></div></div>
+        <div class="skel" aria-hidden="true"><div class="skel-line" style="animation-delay:.2s"></div><div class="skel-line" style="animation-delay:.2s"></div></div>
+        <div class="skel" aria-hidden="true"><div class="skel-line" style="animation-delay:.4s"></div><div class="skel-line" style="animation-delay:.4s"></div></div>
+      </div>
+    </section>
+    <section class="panel-section" id="legend-section" style="display:none">
+      <div class="sec-title">Labels</div>
+      <div class="legend" id="legend"></div>
+    </section>
+    <section class="panel-section" id="info-panel" style="display:none">
+      <div class="sec-title">Analysis</div>
+      <h2 id="info-title" style="font-size:13px;font-weight:700;color:var(--text);margin:-3px 0 8px">—</h2>
       <div id="metrics-list"></div>
-    </div>
-    <div id="downloads">
-      <div id="dl-title">Downloads</div>
+    </section>
+    <section class="panel-section" id="downloads" style="display:none">
+      <div class="sec-title">Exports</div>
       <div class="dl-grid" id="dl-grid"></div>
+    </section>
+  </div>
+  <footer id="panel-footer">
+    <div class="controls">
+      <div class="control-row">
+        <label for="pt-size">Point size</label>
+        <input type="range" id="pt-size" min="0.005" max="0.12" step="0.002" value="0.025" aria-label="Point size"/>
+      </div>
+      <div class="ctrl-btns">
+        <button class="btn" id="btn-reset" aria-label="Reset camera (R)">Reset <kbd>R</kbd></button>
+        <button class="btn" id="btn-bg" aria-label="Toggle background" aria-pressed="false">Light bg</button>
+      </div>
     </div>
-  </div>
-  <div id="canvas-wrap">
-    <div id="overlay"><div id="overlay-msg">Select a scan from the list</div></div>
-    <div id="progress">Loading point cloud…</div>
-  </div>
-</div>
+  </footer>
+</aside>
 
+<div id="overlay"><div id="overlay-msg">Select a scan from the list</div></div>
+<div id="progress" role="status" aria-live="polite"><span id="progress-text">Loading points…</span><span class="bar"><i id="progress-bar"></i></span></div>
+<div id="hint">Drag to orbit · Scroll to zoom · <kbd>R</kbd> reset · <kbd>1–6</kbd> toggle labels</div>
+<div id="toasts" aria-live="polite"></div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three/three.module.min.js",
+    "three/addons/": "./vendor/three/addons/"
+  }
+}
+</script>
 <script type="module">
-import * as THREE from './vendor/three/three.module.min.js';
-import { OrbitControls } from './vendor/three/addons/controls/OrbitControls.js';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-// ── Label colours ──────────────────────────────────────────────────────────
+// ── Label colours (must match trenchtwin.model.LABEL_COLORS) ───────────────
 const LABEL_COLORS = {
-  0: [0x8E/255, 0x8E/255, 0x93/255],  // unclassified
-  1: [0xA2/255, 0x84/255, 0x5E/255],  // ground
-  2: [0xC7/255, 0xA2/255, 0x7C/255],  // wall
-  3: [0x5E/255, 0x5C/255, 0xE6/255],  // floor
-  4: [0xFF/255, 0x9F/255, 0x0A/255],  // utility
-  5: [0xFF/255, 0x45/255, 0x3A/255],  // noise
+  0: [0x8E/255, 0x8E/255, 0x93/255],  // unclassified #8E8E93
+  1: [0xA2/255, 0x84/255, 0x5E/255],  // ground      #A2845E
+  2: [0xC7/255, 0xA2/255, 0x7C/255],  // wall        #C7A27C
+  3: [0x5E/255, 0x5C/255, 0xE6/255],  // floor       #5E5CE6
+  4: [0xFF/255, 0x9F/255, 0x0A/255],  // utility     #FF9F0A
+  5: [0xFF/255, 0x45/255, 0x3A/255],  // noise       #FF453A
 };
+const LABEL_NAMES = { 0:'Unclassified', 1:'Ground', 2:'Wall', 3:'Floor', 4:'Utility', 5:'Noise' };
+const LABEL_HEX = { 0:'#8E8E93', 1:'#A2845E', 2:'#C7A27C', 3:'#5E5CE6', 4:'#FF9F0A', 5:'#FF453A' };
+
+const $ = id => document.getElementById(id);
+const REDUCED = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// ── Toasts (non-blocking) ──────────────────────────────────────────────────
+function toast(msg, kind = 'info', ms = 4200) {
+  const el = document.createElement('div');
+  el.className = 'toast' + (kind === 'error' ? ' error' : '');
+  el.textContent = msg;
+  $('toasts').appendChild(el);
+  setTimeout(() => { el.classList.add('leaving'); setTimeout(() => el.remove(), 300); }, ms);
+}
 
 // ── Three.js setup ─────────────────────────────────────────────────────────
-const wrap = document.getElementById('canvas-wrap');
+const wrap = $('canvas-wrap');
+const DARK_BG = 0x1C1C1E, LIGHT_BG = 0xFAFAFC;
+let darkMode = true;
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-renderer.setClearColor(0x1C1C1E);
 wrap.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(55, 1, 0.01, 5000);
-camera.position.set(0, -15, 8);
+scene.background = new THREE.Color(DARK_BG);
+scene.fog = new THREE.Fog(DARK_BG, 60, 400);
 
+const camera = new THREE.PerspectiveCamera(55, 1, 0.01, 5000);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
-controls.dampingFactor = 0.08;
+controls.dampingFactor = REDUCED ? 1 : 0.08;
 controls.screenSpacePanning = false;
+
+function applyBackground() {
+  const c = darkMode ? DARK_BG : LIGHT_BG;
+  scene.background.set(c);
+  scene.fog.color.set(c);
+  renderer.setClearColor(c);
+  scene.traverse(o => {
+    if (o.isGridHelper) o.material.opacity = darkMode ? 0.14 : 0.10;
+  });
+}
+applyBackground();
 
 function resize() {
   const w = wrap.clientWidth, h = wrap.clientHeight;
@@ -152,9 +305,21 @@ new ResizeObserver(resize).observe(wrap);
 
 // ── State ──────────────────────────────────────────────────────────────────
 let currentPoints = null;
+let currentGeometry = null;
+let currentMaterial = null;
+let baseColors = null;       // Float32Array of per-point colours (pre-visibility)
+let labelCounts = {};        // label -> count
+let labelVisible = {};       // label -> bool
+let lastFitRadius = 10;
 let pollTimer = null;
 
-// ── Parse binary point buffer ──────────────────────────────────────────────
+// ── Parse binary point buffer (TTP1) ───────────────────────────────────────
+// Wire format (see src/trenchtwin/api/_app.py::_build_point_buffer):
+//   header 16 B: <IIII> magic 'TTP1' (0x54545031 LE), n, flags, reserved
+//   n * 12 B  float32 XYZ (little-endian)
+//   n     B   uint8 labels
+//   flags&1:  n * 3 B uint8 RGB
+//   flags&2:  n     B uint8 intensity
 function parsePointBuffer(buffer) {
   const dv = new DataView(buffer);
   const magic = dv.getUint32(0, true);
@@ -167,72 +332,206 @@ function parsePointBuffer(buffer) {
   const pos = new Float32Array(buffer, off, n * 3); off += n * 12;
   const labels = new Uint8Array(buffer, off, n); off += n;
   const rgb = hasRGB ? new Uint8Array(buffer, off, n * 3) : null; if (hasRGB) off += n * 3;
-  return { n, pos, labels, rgb };
+  const intensity = hasInt ? new Uint8Array(buffer, off, n) : null; if (hasInt) off += n;
+  return { n, pos, labels, rgb, intensity };
+}
+
+// ── Legend ─────────────────────────────────────────────────────────────────
+function rebuildLegend() {
+  const legend = $('legend');
+  legend.innerHTML = '';
+  const keys = Object.keys(labelCounts).map(Number).sort((a, b) => a - b);
+  let any = false;
+  keys.forEach((lbl, i) => {
+    if (!labelCounts[lbl]) return;
+    any = true;
+    const btn = document.createElement('button');
+    btn.className = 'chip';
+    btn.setAttribute('aria-pressed', String(labelVisible[lbl] !== false));
+    btn.setAttribute('aria-label', `Toggle ${LABEL_NAMES[lbl] || 'label ' + lbl} visibility (key ${i + 1})`);
+    btn.innerHTML =
+      `<span class="swatch" style="background:${LABEL_HEX[lbl]};color:${LABEL_HEX[lbl]}"></span>` +
+      `${LABEL_NAMES[lbl] || 'Class ' + lbl}` +
+      `<span class="count">${labelCounts[lbl].toLocaleString()}</span>` +
+      (i < 9 ? `<kbd>${i + 1}</kbd>` : '');
+    btn.addEventListener('click', () => toggleLabel(lbl));
+    btn.dataset.label = lbl;
+    legend.appendChild(btn);
+  });
+  $('legend-section').style.display = any ? 'block' : 'none';
+}
+
+function applyVisibility() {
+  if (!currentGeometry || !baseColors) return;
+  const colorAttr = currentGeometry.getAttribute('color');
+  const arr = colorAttr.array;
+  // Rebuild colour buffer: hidden labels are dimmed to near-background rather
+  // than dropped, preserving index alignment with the position attribute.
+  const dim = darkMode ? 0.055 : 0.90;
+  for (let i = 0; i < arr.length / 3; i++) {
+    const lbl = currentLabels[i];
+    if (labelVisible[lbl] !== false) {
+      arr[i*3]   = baseColors[i*3];
+      arr[i*3+1] = baseColors[i*3+1];
+      arr[i*3+2] = baseColors[i*3+2];
+    } else {
+      arr[i*3] = dim; arr[i*3+1] = dim; arr[i*3+2] = dim;
+    }
+  }
+  colorAttr.needsUpdate = true;
+  document.querySelectorAll('#legend .chip').forEach(chip => {
+    chip.setAttribute('aria-pressed', String(labelVisible[Number(chip.dataset.label)] !== false));
+  });
+}
+
+function toggleLabel(lbl) {
+  labelVisible[lbl] = labelVisible[lbl] === false ? true : false;
+  applyVisibility();
 }
 
 // ── Load & display point cloud ─────────────────────────────────────────────
-async function loadPointCloud(scanId) {
-  document.getElementById('progress').style.display = 'block';
-  document.getElementById('overlay').style.display = 'none';
-  try {
-    const resp = await fetch(`/api/scans/${scanId}/points?max_points=1000000`);
-    if (!resp.ok) throw new Error(await resp.text());
-    const buf = await resp.arrayBuffer();
-    const { n, pos, labels, rgb } = parsePointBuffer(buf);
-
-    // Build geometry
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-
-    // Colors by label
-    const colors = new Float32Array(n * 3);
-    for (let i = 0; i < n; i++) {
-      const lbl = labels[i];
-      const c = LABEL_COLORS[lbl] || LABEL_COLORS[0];
-      colors[i*3]   = c[0];
-      colors[i*3+1] = c[1];
-      colors[i*3+2] = c[2];
-    }
-    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-
-    // Centre the cloud
-    geometry.computeBoundingBox();
-    const centre = new THREE.Vector3();
-    geometry.boundingBox.getCenter(centre);
-    geometry.translate(-centre.x, -centre.y, -centre.z);
-
-    if (currentPoints) { scene.remove(currentPoints); currentPoints.geometry.dispose(); }
-    const material = new THREE.PointsMaterial({ size: 0.025, vertexColors: true, sizeAttenuation: true });
-    currentPoints = new THREE.Points(geometry, material);
-    scene.add(currentPoints);
-
-    // Fit camera
-    const sphere = new THREE.Sphere();
-    geometry.boundingSphere || geometry.computeBoundingSphere();
-    const r = geometry.boundingSphere.radius;
-    camera.position.set(0, -r * 1.5, r * 0.8);
-    controls.target.set(0, 0, 0);
-    controls.update();
-  } finally {
-    document.getElementById('progress').style.display = 'none';
-  }
+let currentLabels = null;
+function setProgress(show, frac, text) {
+  const p = $('progress');
+  p.style.display = show ? 'flex' : 'none';
+  if (text != null) $('progress-text').textContent = text;
+  if (frac != null) $('progress-bar').style.width = Math.round(frac * 100) + '%';
 }
+
+async function loadPointCloud(scanId) {
+  const resp = await fetch(`/api/scans/${scanId}/points?max_points=1000000`);
+  if (!resp.ok) throw new Error(await resp.text().catch(() => `HTTP ${resp.status}`));
+  const total = Number(resp.headers.get('Content-Length') || 0);
+
+  let buf;
+  if (resp.body && !REDUCED) {
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let received = 0;
+    setProgress(true, 0, 'Downloading points…');
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      received += value.byteLength;
+      if (total) setProgress(true, Math.min(1, received / total), `Downloading points… ${Math.round(received / 1048576 * 10) / 10} / ${Math.round(total / 1048576 * 10) / 10} MB`);
+      else setProgress(true, null, `Downloading points… ${Math.round(received / 1048576 * 10) / 10} MB`);
+    }
+    buf = new Uint8Array(received);
+    let o = 0;
+    for (const c of chunks) { buf.set(c, o); o += c.byteLength; }
+    buf = buf.buffer;
+  } else {
+    setProgress(true, null, 'Downloading points…');
+    buf = await resp.arrayBuffer();
+  }
+
+  setProgress(true, null, 'Building geometry…');
+  const { n, pos, labels, rgb } = parsePointBuffer(buf);
+  currentLabels = labels;
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+
+  // Colours by label (RGB flag currently never set by the API; label palette is
+  // the fallback and primary path).
+  const colors = new Float32Array(n * 3);
+  labelCounts = {};
+  for (let i = 0; i < n; i++) {
+    const lbl = labels[i];
+    labelCounts[lbl] = (labelCounts[lbl] || 0) + 1;
+    const c = LABEL_COLORS[lbl] || LABEL_COLORS[0];
+    colors[i*3]   = c[0];
+    colors[i*3+1] = c[1];
+    colors[i*3+2] = c[2];
+  }
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+
+  geometry.computeBoundingBox();
+  const centre = new THREE.Vector3();
+  geometry.boundingBox.getCenter(centre);
+  geometry.translate(-centre.x, -centre.y, -centre.z);
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 0);
+  geometry.boundingBox.getBoundingSphere(geometry.boundingSphere);
+  geometry.computeBoundingSphere();
+
+  // Fresh visibility state for this cloud
+  labelVisible = {};
+  Object.keys(labelCounts).forEach(k => { labelVisible[k] = true; });
+  baseColors = colors.slice();
+
+  if (currentPoints) {
+    scene.remove(currentPoints);
+    currentPoints.geometry.dispose();
+    currentPoints.material.dispose();
+  }
+  currentGeometry = geometry;
+  currentMaterial = new THREE.PointsMaterial({
+    size: parseFloat($('pt-size').value), vertexColors: true, sizeAttenuation: true,
+  });
+  currentPoints = new THREE.Points(geometry, currentMaterial);
+  scene.add(currentPoints);
+  applyVisibility();
+  rebuildLegend();
+
+  // Fit camera
+  lastFitRadius = Math.max(geometry.boundingSphere.radius, 0.5);
+  resetCamera();
+
+  $('overlay').style.display = 'none';
+  setProgress(false);
+}
+
+function resetCamera() {
+  const r = lastFitRadius;
+  camera.position.set(0, -r * 1.5, r * 0.8);
+  camera.up.set(0, 0, 1);
+  controls.target.set(0, 0, 0);
+  controls.update();
+}
+
+// ── Controls wiring ────────────────────────────────────────────────────────
+$('pt-size').addEventListener('input', e => {
+  if (currentMaterial) currentMaterial.size = parseFloat(e.target.value);
+});
+$('btn-reset').addEventListener('click', resetCamera);
+$('btn-bg').addEventListener('click', () => {
+  darkMode = !darkMode;
+  const b = $('btn-bg');
+  b.textContent = darkMode ? 'Light bg' : 'Dark bg';
+  b.setAttribute('aria-pressed', String(!darkMode));
+  applyBackground();
+  if (currentGeometry) applyVisibility();
+});
+document.addEventListener('keydown', e => {
+  if (e.target.matches('input, textarea, select')) return;
+  if (e.key === 'r' || e.key === 'R') { resetCamera(); return; }
+  const num = parseInt(e.key, 10);
+  if (num >= 1 && num <= 9) {
+    const keys = Object.keys(labelCounts).map(Number).sort((a, b) => a - b).filter(k => labelCounts[k]);
+    const lbl = keys[num - 1];
+    if (lbl != null) toggleLabel(lbl);
+  }
+});
 
 // ── Poll until done ────────────────────────────────────────────────────────
 async function pollScan(scanId, item) {
   if (pollTimer) clearInterval(pollTimer);
   pollTimer = setInterval(async () => {
-    const meta = await fetch(`/api/scans/${scanId}`).then(r => r.json());
-    updateScanItem(item, meta);
-    if (meta.status === 'done') {
-      clearInterval(pollTimer);
-      showScanInfo(meta);
-      await loadPointCloud(scanId);
-    } else if (meta.status === 'failed') {
-      clearInterval(pollTimer);
-      document.getElementById('overlay-msg').textContent = 'Analysis failed: ' + (meta.error || 'unknown error');
-      document.getElementById('overlay').style.display = 'flex';
-    }
+    try {
+      const meta = await fetch(`/api/scans/${scanId}`).then(r => r.json());
+      updateScanItem(item, meta);
+      if (meta.status === 'done') {
+        clearInterval(pollTimer);
+        showScanInfo(meta);
+        await loadPointCloud(scanId);
+      } else if (meta.status === 'failed') {
+        clearInterval(pollTimer);
+        $('overlay-msg').textContent = 'Analysis failed: ' + (meta.error || 'unknown error');
+        $('overlay').style.display = 'flex';
+        toast('Analysis failed: ' + (meta.error || 'unknown error'), 'error');
+      }
+    } catch { /* transient network error — keep polling */ }
   }, 500);
 }
 
@@ -241,32 +540,31 @@ function statusBadge(status) {
   const cls = status === 'pass' ? 'badge-pass' : status === 'warn' ? 'badge-warn' :
               status === 'fail' ? 'badge-fail' : 'badge-processing';
   const label = status === 'processing' ? 'loading…' : status || '…';
-  return `<span class="scan-badge ${cls}">${label}</span>`;
+  return `<span class="scan-badge ${cls}"><span class="badge-dot"></span>${label}</span>`;
 }
 
 function updateScanItem(el, meta) {
   el.querySelector('.scan-sub').innerHTML =
-    `${meta.metrics ? meta.metrics.length_m.toFixed(1) + ' m · ' + meta.metrics.utilities + ' utilities' : ''}` +
+    `<span>${meta.metrics ? meta.metrics.length_m.toFixed(1) + ' m · ' + meta.metrics.utilities + ' utilities' : ''}</span>` +
     statusBadge(meta.qa_status || meta.status);
 }
 
 function showScanInfo(meta) {
-  document.getElementById('info-panel').classList.add('visible');
-  document.getElementById('info-title').textContent = meta.name;
+  $('info-panel').style.display = 'block';
+  $('info-title').textContent = meta.name;
   const m = meta.metrics || {};
   const rows = [
+    ['Status', meta.qa_status ? meta.qa_status.toUpperCase() : (meta.status || '—')],
     ['Length', m.length_m != null ? m.length_m.toFixed(2) + ' m' : '—'],
     ['Depth (mean)', m.depth_mean_m != null ? m.depth_mean_m.toFixed(2) + ' m' : '—'],
     ['Width (bottom)', m.width_bottom_m != null ? m.width_bottom_m.toFixed(2) + ' m' : '—'],
     ['Volume', m.volume_m3 != null ? m.volume_m3.toFixed(2) + ' m³' : '—'],
     ['Utilities', m.utilities != null ? m.utilities : '—'],
     ['Points', meta.n_points != null ? meta.n_points.toLocaleString() : '—'],
-    ['QA', meta.qa_status ? meta.qa_status.toUpperCase() : '—'],
   ];
-  document.getElementById('metrics-list').innerHTML =
+  $('metrics-list').innerHTML =
     rows.map(([l, v]) => `<div class="metric"><span class="metric-label">${l}</span><span class="metric-value">${v}</span></div>`).join('');
 
-  // Downloads
   const id = meta.id;
   const exports = [
     ['report.html', 'Report'],
@@ -278,50 +576,88 @@ function showScanInfo(meta) {
     ['utilities.csv', 'Utilities'],
     ['classified.ply', 'Cloud PLY'],
   ];
-  document.getElementById('dl-grid').innerHTML = exports
+  $('dl-grid').innerHTML = exports
     .map(([name, label]) => `<a class="dl-btn" href="/api/scans/${id}/exports/${name}" download>${label}</a>`)
     .join('');
-  document.getElementById('downloads').classList.add('visible');
+  $('downloads').style.display = 'block';
 }
 
 async function selectScan(meta, item) {
   document.querySelectorAll('.scan-item').forEach(el => el.classList.remove('active'));
   item.classList.add('active');
-  document.getElementById('overlay').style.display = 'none';
+  $('overlay').style.display = 'none';
   if (meta.status === 'done') {
     showScanInfo(meta);
-    await loadPointCloud(meta.id);
+    try {
+      await loadPointCloud(meta.id);
+    } catch (err) {
+      console.error(err);
+      toast('Could not load point cloud: ' + err.message, 'error');
+    }
   } else if (meta.status === 'processing' || meta.status === 'queued') {
-    document.getElementById('overlay-msg').textContent = 'Analysing scan…';
-    document.getElementById('overlay').style.display = 'flex';
+    $('overlay-msg').textContent = 'Analysing scan…';
+    $('overlay').style.display = 'flex';
+    if (!$('overlay-spinner')) {
+      const sp = document.createElement('div');
+      sp.className = 'spinner';
+      sp.id = 'overlay-spinner';
+      $('overlay').prepend(sp);
+    }
     await pollScan(meta.id, item);
   } else if (meta.status === 'failed') {
-    document.getElementById('overlay-msg').textContent = 'Analysis failed: ' + (meta.error || '');
-    document.getElementById('overlay').style.display = 'flex';
+    $('overlay-msg').textContent = 'Analysis failed: ' + (meta.error || '');
+    $('overlay').style.display = 'flex';
+    toast('Analysis failed: ' + (meta.error || ''), 'error');
   }
 }
 
+// Fetch full details (including any extra analysis fields) for a selected scan.
+async function fetchScanDetails(scanId) {
+  try { return await fetch(`/api/scans/${scanId}`).then(r => r.ok ? r.json() : null); }
+  catch { return null; }
+}
+
 async function loadScans() {
-  const scans = await fetch('/api/scans').then(r => r.json()).catch(() => []);
-  const list = document.getElementById('scan-list');
+  let scans;
+  try {
+    const resp = await fetch('/api/scans');
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    scans = await resp.json();
+  } catch (err) {
+    $('scan-list').innerHTML = '<div class="empty-note">Could not reach the API.</div>';
+    toast('Could not load scans: ' + err.message, 'error');
+    return;
+  }
+  const list = $('scan-list');
   if (!scans.length) {
-    list.innerHTML = '<div style="padding:16px;color:#636366;font-size:12px;">No scans yet.<br>POST to /api/scans or /api/scans/demo</div>';
+    list.innerHTML = '<div class="empty-note">No scans yet.<br>POST to /api/scans or /api/scans/demo.</div>';
     return;
   }
   list.innerHTML = '';
   for (const meta of scans) {
-    const item = document.createElement('div');
+    const item = document.createElement('button');
+    item.type = 'button';
     item.className = 'scan-item';
-    item.innerHTML = `<div class="scan-name">${meta.name || meta.id}</div><div class="scan-sub"></div>`;
+    item.setAttribute('role', 'listitem');
+    item.setAttribute('aria-label', `Select scan ${meta.name || meta.id}`);
+    item.innerHTML = `<div class="scan-name"></div><div class="scan-sub"></div>`;
+    item.querySelector('.scan-name').textContent = meta.name || meta.id;
     updateScanItem(item, meta);
-    item.addEventListener('click', () => selectScan(meta, item));
+    item.addEventListener('click', async () => {
+      // Enrich with the full detail payload (adds "analysis" when done)
+      const detailed = await fetchScanDetails(meta.id);
+      selectScan(detailed || meta, item);
+    });
     list.appendChild(item);
   }
   // Auto-select first done scan
   const first = scans.find(s => s.status === 'done');
   if (first) {
     const firstItem = list.querySelector('.scan-item');
-    if (firstItem) selectScan(first, firstItem);
+    if (firstItem) {
+      const detailed = await fetchScanDetails(first.id);
+      selectScan(detailed || first, firstItem);
+    }
   }
 }
 
