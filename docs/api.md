@@ -57,7 +57,7 @@ viewer polls every 500 ms) until `done` or `failed` (`error` holds the message).
 | DELETE | `/api/scans/{id}` | `204`. |
 | POST | `/api/scans/{id}/analyze` | Re-run analysis with a new partial config (JSON body, same shape as `config`). → `202` summary. |
 | GET | `/api/scans/{id}/points` | Binary point buffer for the viewer (see below). Query: `max_points` (default 1 000 000, max 5 000 000). |
-| GET | `/api/scans/{id}/section` | Cross-section at an arbitrary station. Query: `station` (m), `half_width` (m, default from config). → `{"station", "points": [[offset, z], …], "ground_z", "floor_z", "top_width", "bottom_width", "depth", "utilities": [{"id", "offset", "z", "radius"}]}` in LOCAL coordinates (same as `CrossSection`), utilities that intersect the section plane included with their circle centre in section coordinates. |
+| GET | `/api/scans/{id}/section` | Cross-section at an arbitrary station. Query: `station` (m), `half_width` (m, default 0.05; currently accepted but not used by the handler). Returns the stored cross-section closest to `station` → `{"station", "points": [[offset, z], …], "ground_z", "floor_z", "top_width", "bottom_width", "depth", "utilities": [{"id", "offset", "z", "radius"}]}` in LOCAL coordinates (same as `CrossSection`), utilities with a station within 2 m of the requested one, with their circle centre in section coordinates. |
 | GET | `/api/scans/{id}/exports/{name}` | Downloads, `Content-Disposition: attachment` with a filename derived from the scan name. |
 
 ### Export names

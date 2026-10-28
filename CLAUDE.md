@@ -21,7 +21,7 @@ manager: quality and honesty matter more than feature count.
 |---|---|
 | `src/trenchtwin/core/` | Analysis pipeline: `analyze(cloud, config) -> Analysis` (preprocess, normals, trench frame, segmentation, utilities, geometry, QA) |
 | `src/trenchtwin/io/` | `read_cloud` / `write_cloud`: XYZ/TXT/CSV/PTS, PLY, LAS/LAZ, OBJ (phone scans, y-up aware) |
-| `src/trenchtwin/export/` | `analysis_to_dict` / `analysis_from_dict`, GeoJSON (WGS84 via pyproj), DXF R12, CSV |
+| `src/trenchtwin/export/` | `analysis_to_dict` / `analysis_from_dict`, GeoJSON (WGS84 via pyproj), DXF R2000 (ezdxf; R12 fallback without it), CSV |
 | `src/trenchtwin/report/` | `render_html`: self-contained, printable HTML report |
 | `src/trenchtwin/georef.py` | Control-point georeferencing of local scans into a projected CRS |
 | `src/trenchtwin/synthetic.py`, `bench.py` | Synthetic scenes with exact ground truth; accuracy benchmark (`python -m trenchtwin.bench`) |
