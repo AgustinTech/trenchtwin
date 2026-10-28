@@ -14,9 +14,9 @@ _STATUS_BG: dict[Status, str] = {
     Status.FAIL: "#FF453A",
 }
 _STATUS_FG: dict[Status, str] = {
-    Status.PASS: "#FFFFFF",
-    Status.WARN: "#FFFFFF",
-    Status.FAIL: "#FFFFFF",
+    Status.PASS: "#05230F",
+    Status.WARN: "#3D2500",
+    Status.FAIL: "#3A0500",
 }
 _STATUS_ROW_BG: dict[Status, str] = {
     Status.PASS: "#F2FFF5",
@@ -34,6 +34,10 @@ _STATUS_INK: dict[Status, str] = {
     Status.WARN: "#3D2500",
     Status.FAIL: "#3A0500",
 }
+# Dark amber ink for the warnings heading (≥4.5:1 on white).
+_AMBER_INK = "#7A4A00"
+_ACCENT = "#007AFF"
+_GRID = "#8E8E93"
 
 
 def _esc(value: object) -> str:
@@ -71,11 +75,11 @@ def _svg_profile(analysis: Analysis) -> str:
     floor_z = profile.floor_z
 
     if len(stations) < 2:
-        return "<p style='color:#6E6E73;font-style:italic;'>No profile data.</p>"
+        return "<p style='color:#8E8E93;font-style:italic;'>No profile data.</p>"
 
     # viewport
-    W, H = 720, 140
-    pad_l, pad_r, pad_t, pad_b = 52, 16, 10, 36
+    W, H = 720, 150
+    pad_l, pad_r, pad_t, pad_b = 54, 16, 12, 38
 
     cw = W - pad_l - pad_r
     ch = H - pad_t - pad_b
@@ -110,7 +114,13 @@ def _svg_profile(analysis: Analysis) -> str:
     fx = [sx(float(s)) for s in stations]
     fy = [sy(float(z)) for z in floor_z]
 
-    # axis ticks
+    tick_font = (
+        'font-family="-apple-system,BlinkMacSystemFont,system-ui,'
+        'sans-serif" font-size="12" font-weight="400" '
+        'letter-spacing=".01em" fill="#8E8E93"'
+    )
+
+    # axis ticks: hairline grid #E5E5EA, footnote-size tertiary-grey labels
     n_xticks = min(6, len(stations))
     x_tick_vals = (
         [s_min + i * s_range / (n_xticks - 1) for i in range(n_xticks)] if n_xticks > 1 else [s_min]
@@ -121,10 +131,8 @@ def _svg_profile(analysis: Analysis) -> str:
         x_ticks += (
             f'<line x1="{tx:.1f}" y1="{pad_t + ch}" x2="{tx:.1f}" y2="{pad_t + ch + 4}" '
             f'stroke="#C7C7CC" stroke-width="1"/>'
-            f'<text x="{tx:.1f}" y="{H - 6}"'
-            f' text-anchor="middle" '
-            f'font-family="system-ui,-apple-system,sans-serif" font-size="10" '
-            f'letter-spacing=".02em" fill="#6E6E73">{tv:.0f}&#8202;m</text>'
+            f'<text x="{tx:.1f}" y="{H - 8}"'
+            f' text-anchor="middle" {tick_font}>{tv:.0f}&#8202;m</text>'
         )
 
     n_yticks = 4
@@ -134,11 +142,9 @@ def _svg_profile(analysis: Analysis) -> str:
         ty = sy(tv)
         y_ticks += (
             f'<line x1="{pad_l - 4}" y1="{ty:.1f}" x2="{pad_l + cw}" y2="{ty:.1f}" '
-            f'stroke="#EFEFF3" stroke-width="1"/>'
-            f'<text x="{pad_l - 7}" y="{ty + 3.5:.1f}"'
-            f' text-anchor="end" '
-            f'font-family="system-ui,-apple-system,sans-serif" font-size="10" '
-            f'letter-spacing=".02em" fill="#6E6E73">{tv:.2f}</text>'
+            f'stroke="#E5E5EA" stroke-width="1"/>'
+            f'<text x="{pad_l - 7}" y="{ty + 4:.1f}"'
+            f' text-anchor="end" {tick_font}>{tv:.2f}</text>'
         )
 
     # axes
@@ -147,7 +153,7 @@ def _svg_profile(analysis: Analysis) -> str:
         + " "
         + " ".join(f"{x:.1f},{y:.1f}" for x, y in zip(reversed(fx), reversed(fy), strict=True))
     )
-    area = f'<polygon points="{area_pts}" fill="#5E5CE6" fill-opacity="0.07"/>'
+    area = f'<polygon points="{area_pts}" fill="{_ACCENT}" fill-opacity="0.06"/>'
 
     # axes
     axes = (
@@ -160,10 +166,9 @@ def _svg_profile(analysis: Analysis) -> str:
     return (
         f'<svg viewBox="0 0 {W} {H}" width="100%" style="display:block;height:auto;" '
         f'xmlns="http://www.w3.org/2000/svg">'
-        f'<rect width="{W}" height="{H}" fill="#FBFBFD" rx="8"/>'
         f"{y_ticks}{axes}{area}"
         f"{polyline(gx, gy, '#8E8E93', 1.5)}"
-        f"{polyline(fx, fy, '#5E5CE6', 2.0)}"
+        f"{polyline(fx, fy, _ACCENT, 2.0)}"
         f"{x_ticks}"
         f"</svg>"
     )
@@ -200,9 +205,24 @@ def _build_metrics_strip(analysis: Analysis) -> str:
 # ── section builders ────────────────────────────────────────────────────────
 
 
+def _section(label: str, title: str, body: str, extra_head: str = "") -> str:
+    """Apple-document section: small-caps label + Title3 heading + content."""
+    head_extra = f'<span class="section-head-extra">{extra_head}</span>' if extra_head else ""
+    return (
+        f'<section class="card">'
+        f'<div class="section-head">'
+        f'<div><div class="section-label">{label}</div>'
+        f'<h2 class="section-title">{title}</h2></div>'
+        f"{head_extra}"
+        f"</div>"
+        f"{body}"
+        f"</section>"
+    )
+
+
 def _build_qa_table(qa: list[QACheck]) -> str:
     if not qa:
-        return "<p style='color:#6E6E73;font-style:italic;'>No QA checks.</p>"
+        return "<p style='color:#8E8E93;font-style:italic;'>No QA checks.</p>"
     rows = ""
     for check in qa:
         bg = _STATUS_ROW_BG[check.status]
@@ -210,43 +230,42 @@ def _build_qa_table(qa: list[QACheck]) -> str:
         rows += (
             f'<tr style="background:{bg};">'
             f"<td>{_esc(check.title)}</td>"
-            f'<td style="text-align:right;font-variant-numeric:tabular-nums;">{val_str}</td>'
-            f'<td style="text-align:right;font-variant-numeric:tabular-nums;">'
-            f"{_esc(check.limit)}</td>"
+            f'<td class="num">{val_str}</td>'
+            f'<td class="num">{_esc(check.limit)}</td>'
             f'<td style="text-align:center;">{_status_badge(check.status)}</td>'
             f'<td style="color:#3A3A3C;">{_esc(check.message)}</td>'
             f"</tr>"
         )
     return (
-        '<table class="data-table">'
+        '<div class="table-wrap"><table class="data-table">'
         "<thead><tr>"
         '<th>Check</th><th style="text-align:right;">Value</th>'
         '<th style="text-align:right;">Limit</th><th style="text-align:center;">Status</th>'
         "<th>Note</th>"
         "</tr></thead>"
         f"<tbody>{rows}</tbody>"
-        "</table>"
+        "</table></div>"
     )
 
 
 def _build_utilities_table(utilities: list[Utility]) -> str:
     if not utilities:
-        return "<p style='color:#6E6E73;font-style:italic;'>No utilities detected.</p>"
+        return "<p style='color:#8E8E93;font-style:italic;'>No utilities detected.</p>"
     rows = ""
     for u in utilities:
         rows += (
             f"<tr>"
             f"<td><strong>{_esc(u.id)}</strong></td>"
             f"<td>{_esc(u.kind.capitalize())}</td>"
-            f'<td style="text-align:right;">{u.diameter_mm:.0f}&nbsp;mm</td>'
-            f'<td style="text-align:right;">{u.cover:.3f}&nbsp;m</td>'
-            f'<td style="text-align:right;">{u.station:.2f}&nbsp;m</td>'
-            f'<td style="text-align:right;">{u.crossing_angle_deg:.1f}°</td>'
-            f'<td style="text-align:right;">{u.confidence:.0%}</td>'
+            f'<td class="num">{u.diameter_mm:.0f}&nbsp;mm</td>'
+            f'<td class="num">{u.cover:.3f}&nbsp;m</td>'
+            f'<td class="num">{u.station:.2f}&nbsp;m</td>'
+            f'<td class="num">{u.crossing_angle_deg:.1f}°</td>'
+            f'<td class="num">{u.confidence:.0%}</td>'
             f"</tr>"
         )
     return (
-        '<table class="data-table">'
+        '<div class="table-wrap"><table class="data-table">'
         "<thead><tr>"
         '<th>ID</th><th>Kind</th><th style="text-align:right;">Diameter</th>'
         '<th style="text-align:right;">Cover</th><th style="text-align:right;">Station</th>'
@@ -254,7 +273,7 @@ def _build_utilities_table(utilities: list[Utility]) -> str:
         '<th style="text-align:right;">Confidence</th>'
         "</tr></thead>"
         f"<tbody>{rows}</tbody>"
-        "</table>"
+        "</table></div>"
     )
 
 
@@ -285,143 +304,158 @@ def _build_summary_table(analysis: Analysis) -> str:
         rows += (
             f"<tr>"
             f'<td style="color:#3A3A3C;font-weight:500;white-space:nowrap;">{label}</td>'
-            f'<td style="text-align:right;font-variant-numeric:tabular-nums;">{value}</td>'
+            f'<td class="num">{value}</td>'
             f"</tr>"
         )
-    return f'<table class="data-table"><tbody>{rows}</tbody></table>'
+    return f'<div class="table-wrap"><table class="data-table"><tbody>{rows}</tbody></table></div>'
 
 
 # ── CSS ─────────────────────────────────────────────────────────────────────
 
 _CSS = """\
+:root{
+  --blue:#007AFF;
+  --green:#30D158;--amber:#FF9F0A;--red:#FF453A;
+  --ink:#1D1D1F;--ink-2:#3A3A3C;--ink-3:#8E8E93;
+  --hairline:#E5E5EA;--hairline-strong:#C7C7CC;--canvas:#FAFAFC;
+  --tint-pass:#F2FFF5;--tint-warn:#FFFBF0;--tint-fail:#FFF2F0;
+}
 *,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
 html{font-size:15px}
 body{
-  font-family:system-ui,-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",
-    Roboto,"Helvetica Neue",Arial,sans-serif;
-  background:#F2F2F7;color:#1C1C1E;line-height:1.55;
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display",system-ui,
+    "Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  background:var(--canvas);color:var(--ink);line-height:1.5;
   -webkit-font-smoothing:antialiased;
   text-rendering:optimizeLegibility;
   font-feature-settings:"tnum" 1;
+  font-variant-numeric:tabular-nums;
 }
-.page{max-width:840px;margin:40px auto;padding:0 20px 56px;}
-/* ── document cover header ── */
-.report-header{
-  background:#fff;border-radius:16px;
-  padding:0 32px 26px;margin-bottom:16px;
-  border:1px solid rgba(0,0,0,.06);
-  border-top:3px solid #1C1C1E;
-  box-shadow:0 1px 3px rgba(0,0,0,.04);
+.page{max-width:760px;margin:48px auto;padding:0 40px 64px;}
+/* ── document header: a form, not a card ── */
+.report-header{margin-bottom:8px;}
+.doc-eyebrow{
+  font-size:11px;font-weight:600;letter-spacing:.12em;
+  text-transform:uppercase;color:var(--ink-3);
+  padding-bottom:14px;border-bottom:1px solid var(--hairline);
 }
-.cover-top{
-  display:flex;justify-content:space-between;align-items:baseline;
-  padding:18px 0 12px;border-bottom:1px solid #E5E5EA;margin-bottom:22px;
-  font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:#6E6E73;
-}
-.cover-brand{font-weight:700;color:#1C1C1E;letter-spacing:.12em;}
+.doc-eyebrow .doc-eyebrow-brand{color:var(--ink);}
 .report-title{
   font-size:28px;font-weight:700;letter-spacing:-.02em;
-  color:#1C1C1E;margin-bottom:14px;line-height:1.2;
+  color:var(--ink);margin:20px 0 24px;line-height:1.18;
   text-wrap:balance;
 }
+/* meta grid: clean 2-column definition list with hairline rules */
 .report-meta{
-  display:flex;gap:24px;flex-wrap:wrap;align-items:center;
-  padding-top:14px;border-top:1px solid #E5E5EA;
-  font-size:13px;color:#1C1C1E;
+  display:grid;grid-template-columns:auto 1fr;row-gap:0;
+  border-top:1px solid var(--hairline);
 }
-.meta-item{display:flex;align-items:baseline;gap:8px;}
-.meta-label{
-  font-size:10px;font-weight:600;letter-spacing:.08em;
-  text-transform:uppercase;color:#6E6E73;
+.report-meta .meta-row{display:contents;}
+.report-meta dt{
+  font-size:11px;font-weight:600;letter-spacing:.06em;
+  text-transform:uppercase;color:var(--ink-3);
+  padding:10px 24px 10px 0;border-bottom:1px solid var(--hairline);
+  font-variant-caps:all-small-caps;
+  white-space:nowrap;
 }
-/* ── metrics strip: no boxes, hairline separators ── */
+.report-meta dd{
+  font-size:13px;color:var(--ink);padding:9px 0;
+  border-bottom:1px solid var(--hairline);
+  display:flex;align-items:center;
+}
+.report-meta dt:last-of-type,.report-meta dd:last-of-type{border-bottom:none;}
+/* ── metrics strip: hairline-separated, no boxes ── */
 .metrics-strip{
-  display:grid;grid-template-columns:repeat(auto-fit,minmax(108px,1fr));
-  background:#fff;border-radius:14px;
-  border:1px solid rgba(0,0,0,.06);
-  box-shadow:0 1px 3px rgba(0,0,0,.04);
-  padding:18px 24px;margin-bottom:16px;
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(104px,1fr));
+  padding:18px 0 22px;margin-bottom:20px;
+  border-top:1px solid var(--hairline);border-bottom:1px solid var(--hairline);
 }
-.metric{
-  padding:2px 16px;border-left:1px solid #E5E5EA;min-width:0;
-}
+.metric{padding:2px 16px;border-left:1px solid var(--hairline);min-width:0;}
 .metric:first-child{border-left:none;padding-left:0;}
 .metric-label{
-  font-size:10px;font-weight:600;letter-spacing:.09em;
-  text-transform:uppercase;color:#6E6E73;margin-bottom:3px;
+  font-size:11px;font-weight:600;letter-spacing:.06em;
+  text-transform:uppercase;color:var(--ink-3);margin-bottom:3px;
 }
 .metric-value{
-  font-size:16px;font-weight:650;color:#1C1C1E;
+  font-size:17px;font-weight:600;color:var(--ink);
   font-variant-numeric:tabular-nums;white-space:nowrap;
 }
-/* ── cards ── */
+/* ── sections: hairline separated, never boxed ── */
 .card{
-  background:#fff;border-radius:14px;
-  border:1px solid rgba(0,0,0,.06);
-  box-shadow:0 1px 3px rgba(0,0,0,.04);
-  padding:24px 28px;margin-bottom:16px;
+  background:none;border:none;box-shadow:none;
+  border-top:1px solid var(--hairline);
+  padding:26px 0 30px;margin-bottom:0;
 }
-.card-title{
-  font-size:11.5px;font-weight:650;letter-spacing:.09em;
-  text-transform:uppercase;color:#6E6E73;margin-bottom:14px;
+.section-head{
+  display:flex;justify-content:space-between;align-items:flex-end;
+  gap:16px;flex-wrap:wrap;margin-bottom:16px;
 }
-.card-title-row{
-  display:flex;justify-content:space-between;align-items:baseline;
-  gap:12px;flex-wrap:wrap;margin-bottom:14px;
+.section-label{
+  font-size:11px;font-weight:600;letter-spacing:.06em;
+  text-transform:uppercase;color:var(--ink-3);margin-bottom:4px;
+  font-variant-caps:all-small-caps;
 }
-.card-title-row .card-title{margin-bottom:0;}
-.legend{display:flex;gap:16px;font-size:11px;color:#6E6E73;}
+.section-title{
+  font-size:20px;font-weight:600;letter-spacing:-.01em;
+  color:var(--ink);line-height:1.25;
+}
+.section-head-extra{padding-bottom:2px;}
+.legend{display:flex;gap:16px;font-size:13px;color:var(--ink-3);}
 .legend-item{display:inline-flex;align-items:center;gap:6px;}
 .legend-swatch{display:inline-block;width:14px;height:2px;border-radius:1px;}
-/* ── tables ── */
-.table-wrap{overflow-x:auto;}
+/* ── tables: Apple inset-grouped ── */
+.table-wrap{
+  overflow-x:auto;border:1px solid var(--hairline);
+  border-radius:12px;background:#fff;
+}
 .data-table{
   width:100%;border-collapse:collapse;font-size:13.5px;
   font-variant-numeric:tabular-nums;
 }
 .data-table th{
-  text-align:left;font-size:10.5px;font-weight:600;
-  letter-spacing:.08em;text-transform:uppercase;
-  color:#6E6E73;padding:8px 10px;
-  border-bottom:1px solid #C7C7CC;
+  text-align:left;font-size:11px;font-weight:600;
+  letter-spacing:.06em;text-transform:uppercase;
+  color:var(--ink-3);padding:10px 14px;
+  border-bottom:1px solid var(--hairline-strong);
+  background:#FBFBFD;
 }
 .data-table td{
-  padding:12px 10px;border-bottom:1px solid #E5E5EA;
+  padding:12px 14px;border-bottom:1px solid var(--hairline);
   vertical-align:middle;
 }
 .data-table tbody tr:last-child td{border-bottom:none;}
 .data-table tbody tr:hover{background:rgba(0,0,0,.025)!important;}
 @media screen{
   .data-table thead th{
-    position:sticky;top:0;background:#fff;
-    box-shadow:0 1px 0 #C7C7CC;z-index:1;
+    position:sticky;top:0;background:#FBFBFD;
+    box-shadow:0 1px 0 var(--hairline-strong);z-index:1;
   }
 }
 .num{text-align:right;font-variant-numeric:tabular-nums;}
 /* ── profile figure ── */
 .profile-figure svg{width:100%;height:auto;}
+/* ── inline note lists (warnings) ── */
+.note-list{padding-left:18px;font-size:13.5px;color:var(--ink-2);}
 /* ── footer ── */
 .footer{
-  text-align:center;font-size:11px;color:#6E6E73;
-  margin-top:36px;padding-top:16px;border-top:1px solid #E5E5EA;
+  text-align:center;font-size:13px;color:var(--ink-3);
+  margin-top:8px;padding:18px 0 0;border-top:1px solid var(--hairline);
 }
 /* ── print ── */
-@page{size:A4;margin:14mm 12mm;}
+@page{size:A4;margin:16mm 14mm;}
 @media print{
   body{background:#fff;font-size:12px;}
   .page{max-width:100%;margin:0;padding:0;}
-  .card,.metrics-strip{
-    border:1px solid #D1D1D6;border-radius:6px;
-    box-shadow:none;break-inside:avoid;page-break-inside:avoid;
-    margin-bottom:10px;
-  }
-  .report-header{border-radius:6px;box-shadow:none;margin-bottom:10px;}
-  .report-title{break-after:avoid;page-break-after:avoid;}
-  .card-title,.card-title-row{break-after:avoid;page-break-after:avoid;}
+  .metrics-strip{break-inside:avoid;page-break-inside:avoid;}
+  .card{break-inside:auto;padding:20px 0 24px;}
+  .report-title,.section-head{break-after:avoid;page-break-after:avoid;}
+  .section-title{break-after:avoid;page-break-after:avoid;}
+  .table-wrap{border-radius:6px;break-inside:auto;}
   .data-table tr{break-inside:avoid;page-break-inside:avoid;}
   .data-table thead{display:table-header-group;}
   .data-table tbody tr:hover{background:none!important;}
-  .footer{margin-top:20px;break-inside:avoid;page-break-inside:avoid;}
+  .profile-figure{break-inside:avoid;page-break-inside:avoid;}
+  .footer{margin-top:4px;break-inside:avoid;page-break-inside:avoid;}
 }
 """
 
@@ -441,76 +475,59 @@ def render_html(
     today = datetime.date.today().isoformat()
     now_ts = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
 
-    # document-cover header: brand keyline row, big title, meta row
-    brand_html = (
-        f'<div class="cover-top"><span class="cover-brand">TrenchTwin</span>'
-        f"<span>Generated&nbsp;{today}</span></div>"
-    )
-    meta_items = []
+    # document header: form-like eyebrow, Large Title, 2-col meta grid
+    meta_rows: list[tuple[str, str]] = []
     if project:
-        meta_items.append(
-            f'<span class="meta-item"><span class="meta-label">Project</span>{_esc(project)}</span>'
-        )
-    meta_items.append(
-        f'<span class="meta-item"><span class="meta-label">Pipeline</span>'
-        f"v{_esc(analysis.version)}</span>"
+        meta_rows.append(("Project", _esc(project)))
+    meta_rows.append(("Generated", _esc(today)))
+    meta_rows.append(("Pipeline", f"v{_esc(analysis.version)}"))
+    meta_rows.append(("QA", _status_badge(analysis.status, large=True)))
+    meta_html = "".join(
+        f'<div class="meta-row"><dt>{label}</dt><dd>{value}</dd></div>'
+        for label, value in meta_rows
     )
-    meta_items.append(
-        f'<span class="meta-item"><span class="meta-label">QA&nbsp;Status</span>'
-        f"{_status_badge(analysis.status, large=True)}</span>"
-    )
-    meta_html = "".join(meta_items)
 
     header_html = (
         f'<header class="report-header">'
-        f"{brand_html}"
+        f'<div class="doc-eyebrow">'
+        f'<span class="doc-eyebrow-brand">TrenchTwin</span>'
+        f"&nbsp;·&nbsp;Inspection&nbsp;Report"
+        f"</div>"
         f'<h1 class="report-title">{_esc(doc_title)}</h1>'
-        f'<div class="report-meta">{meta_html}</div>'
+        f'<dl class="report-meta">{meta_html}</dl>'
         f"</header>"
     )
 
-    summary_card = (
-        f'<div class="card">'
-        f'<div class="card-title">Geometry &amp; Scan Summary</div>'
-        f"{_build_summary_table(analysis)}"
-        f"</div>"
+    summary_section = _section("Geometry &amp; Scan", "Summary", _build_summary_table(analysis))
+    qa_section = _section("Quality Assurance", "QA Checks", _build_qa_table(analysis.qa))
+    utilities_section = _section(
+        "Subsurface", "Detected Utilities", _build_utilities_table(analysis.utilities)
     )
-
-    qa_card = (
-        f'<div class="card">'
-        f'<div class="card-title">QA Checks</div>'
-        f"{_build_qa_table(analysis.qa)}"
-        f"</div>"
-    )
-
-    utilities_card = (
-        f'<div class="card">'
-        f'<div class="card-title">Detected Utilities</div>'
-        f"{_build_utilities_table(analysis.utilities)}"
-        f"</div>"
-    )
-
-    profile_card = (
-        f'<div class="card">'
-        f'<div class="card-title-row"><span class="card-title">Longitudinal&nbsp;Profile</span>'
-        f'<span class="legend">'
-        f'<span class="legend-item"><span class="legend-swatch" '
-        f'style="background:#8E8E93;"></span>Ground</span>'
-        f'<span class="legend-item"><span class="legend-swatch" '
-        f'style="background:#5E5CE6;"></span>Floor</span>'
-        f"</span></div>"
-        f'<div class="profile-figure">{_svg_profile(analysis)}</div>'
-        f"</div>"
+    profile_section = _section(
+        "Longitudinal Profile",
+        "Ground &amp; Floor Elevation",
+        f'<div class="profile-figure">{_svg_profile(analysis)}</div>',
+        extra_head=(
+            f'<span class="legend">'
+            f'<span class="legend-item"><span class="legend-swatch" '
+            f'style="background:#8E8E93;"></span>Ground</span>'
+            f'<span class="legend-item"><span class="legend-swatch" '
+            f'style="background:{_ACCENT};"></span>Floor</span>'
+            f"</span>"
+        ),
     )
 
     warnings_html = ""
     if analysis.warnings:
         items = "".join(f"<li>{_esc(w)}</li>" for w in analysis.warnings)
         warnings_html = (
-            f'<div class="card" style="border-left:4px solid #FF9F0A;">'
-            f'<div class="card-title" style="color:#FF9F0A;">Warnings</div>'
-            f'<ul style="padding-left:18px;font-size:13.5px;color:#3A3A3C;">{items}</ul>'
-            f"</div>"
+            f'<section class="card" style="border-top-color:#FF9F0A;">'
+            f'<div class="section-head"><div>'
+            f'<div class="section-label" style="color:{_AMBER_INK};">Attention</div>'
+            f'<h2 class="section-title" style="color:{_AMBER_INK};">Warnings</h2>'
+            f"</div></div>"
+            f'<ul class="note-list">{items}</ul>'
+            f"</section>"
         )
 
     footer_html = (
@@ -530,10 +547,10 @@ def render_html(
         "<div class='page'>\n"
         f"{header_html}\n"
         f"{_build_metrics_strip(analysis)}\n"
-        f"{summary_card}\n"
-        f"{qa_card}\n"
-        f"{utilities_card}\n"
-        f"{profile_card}\n"
+        f"{summary_section}\n"
+        f"{qa_section}\n"
+        f"{utilities_section}\n"
+        f"{profile_section}\n"
         f"{warnings_html}\n"
         f"{footer_html}\n"
         "</div>\n"
