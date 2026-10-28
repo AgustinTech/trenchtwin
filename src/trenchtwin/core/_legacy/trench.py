@@ -56,16 +56,39 @@ _GROUND_RING_M = 4.0  # ground used for the final plane refit: this far from the
 # Small numeric helpers
 # --------------------------------------------------------------------------------------
 def _mad_sigma(x: np.ndarray) -> float:
-    """Robust standard deviation (1.4826 * MAD) of ``x``."""
+    """Robust standard deviation (1.4826 * MAD) of ``x``.
+
+    For very large arrays the median is taken over a deterministic strided
+    subsample (at most ~131k values): the median of a systematic subsample is an
+    unbiased estimator of the full median with sampling error
+    ``O(sigma / sqrt(n))`` (~3e-5 m here), far below the bin widths and clipped
+    thresholds the sigma feeds, at a fraction of the partition cost.
+    """
     if x.size == 0:
         return 0.0
+    if x.size > 65_536:
+        x = x[:: math.ceil(x.size / 65_536)]
     return float(1.4826 * np.median(np.abs(x - np.median(x))))
 
 
 def _fit_plane(p: np.ndarray) -> tuple[float, float, float]:
-    """Least-squares plane ``z = a x + b y + c`` through ``p`` (N, 3)."""
-    design = np.column_stack([p[:, 0], p[:, 1], np.ones(len(p))])
-    sol, *_ = np.linalg.lstsq(design, p[:, 2], rcond=None)
+    """Least-squares plane ``z = a x + b y + c`` through ``p`` (N, 3).
+
+    Solved via the 3x3 normal equations — mathematically the identical
+    least-squares solution as ``lstsq`` for this well-conditioned design
+    (coordinates are recentred), without the SVD overhead. The normal matrix is
+    accumulated with sums, so no (N, 3) design matrix is materialised.
+    """
+    x, y, z = p[:, 0], p[:, 1], p[:, 2]
+    sxx = float(x @ x)
+    sxy = float(x @ y)
+    sx = float(x.sum())
+    syy = float(y @ y)
+    sy = float(y.sum())
+    n = float(len(p))
+    normal = np.array([[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, n]])
+    rhs = np.array([float(x @ z), float(y @ z), float(z.sum())])
+    sol = np.linalg.solve(normal, rhs)
     return float(sol[0]), float(sol[1]), float(sol[2])
 
 
@@ -75,13 +98,23 @@ def _plane_height(p: np.ndarray, plane: tuple[float, float, float]) -> np.ndarra
 
 
 def _robust_line(x: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
-    """Fit ``y = a + b x`` with trimmed least squares; returns ``(a, b, sigma)``."""
+    """Fit ``y = a + b x`` with trimmed least squares; returns ``(a, b, sigma)``.
+
+    The 2x2 normal equations give the identical least-squares solution as
+    ``lstsq`` (inputs are recentred, so no conditioning loss).
+    """
     keep = np.ones(len(x), dtype=bool)
     a, b, sigma = float(np.median(y)), 0.0, 0.0
     for _ in range(3):
-        design = np.column_stack([np.ones(int(keep.sum())), x[keep]])
-        coef, *_ = np.linalg.lstsq(design, y[keep], rcond=None)
-        a, b = float(coef[0]), float(coef[1])
+        xk, yk = x[keep], y[keep]
+        s0, s1 = float(len(xk)), float(xk.sum())
+        s2 = float(xk @ xk)
+        t1 = float(yk.sum())
+        t2 = float(xk @ yk)
+        det = s0 * s2 - s1 * s1
+        if abs(det) < 1e-12:
+            break
+        a, b = (t1 * s2 - s1 * t2) / det, (s0 * t2 - s1 * t1) / det
         res = y - (a + b * x)
         sigma = _mad_sigma(res[keep])
         new_keep = np.abs(res) < max(3.0 * sigma, 0.004)

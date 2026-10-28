@@ -57,6 +57,7 @@ def test_wall_line_widths_are_unbiased_and_tight():
     geom = analyze(cloud).geometry
     assert geom.width_bottom == pytest.approx(truth["width"], abs=0.007)
     assert geom.width_top == pytest.approx(truth["width"], abs=0.01)
+    assert geom.depth_mean == pytest.approx(truth["depth"], abs=0.002)
     assert geom.volume == pytest.approx(truth["volume_m3"], rel=0.01)
 
 
