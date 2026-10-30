@@ -26,10 +26,14 @@ million-metre magnitudes of UTM coordinates never enter a product and a noise-fr
 transform is recovered to float64 precision.
 
 :func:`georeference_cloud` moves a :class:`~trenchtwin.model.PointCloud` into the
-target CRS *before* the analysis. The pipeline is invariant to rotations about z
-and translations, so every world-coordinate output (``analysis.json``, DXF,
-GeoJSON, classified clouds) is then in map coordinates. :func:`attach_georef`
-records the fit on the :class:`~trenchtwin.model.Analysis`.
+target CRS *before* the analysis, so every world-coordinate output
+(``analysis.json``, DXF, GeoJSON, classified clouds) is in map coordinates.
+Translations do not change the analysis (the cloud keeps small local coordinates
+relative to a precision offset). A rotation changes it as much as scanning with a
+different heading would, because the voxel grid of the downsampling is
+axis-aligned: sub-millimetre to about 1 mm on the benchmark scenes (see
+``docs/GEOREFERENCING.md``). :func:`attach_georef` records the fit on the
+:class:`~trenchtwin.model.Analysis`.
 
 There is no datum shift, map projection or geoid model here: control points must
 already be in the target projected CRS. See ``docs/GEOREFERENCING.md``.
@@ -60,6 +64,8 @@ DEFAULT_MIN_BASELINE_M = 1.0
 DEFAULT_MIN_OFFSET_M = 0.2
 #: Most control points read or fitted at once (a site has a handful).
 MAX_CONTROL_POINTS = 100
+#: Longest accepted control-point name (names end up in reports and drawings).
+MAX_NAME_LENGTH = 32
 
 _QUARTER_TURNS = ((1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0))
 _COINCIDENT_M = 1e-6
@@ -166,6 +172,12 @@ class ControlPoints:
             raise ValueError(f"{len(self.names)} names for {len(local)} control points")
         if len(set(self.names)) != len(self.names):
             raise ValueError("control point names must be unique")
+        if not all(
+            0 < len(str(name)) <= MAX_NAME_LENGTH and str(name).isprintable() for name in self.names
+        ):
+            raise ValueError(
+                f"control point names must be 1 to {MAX_NAME_LENGTH} printable characters"
+            )
         if not (np.isfinite(local[:, :2]).all() and np.isfinite(world[:, :2]).all()):
             raise ValueError("control point plan coordinates contain NaN or infinite values")
         if np.isinf(local[:, 2]).any() or np.isinf(world[:, 2]).any():
@@ -247,7 +259,7 @@ def parse_control_points(text: str, *, source: str = "control points") -> Contro
     if unknown or len(set(header)) != len(header):
         raise ValueError(
             f"{source}: the header must name distinct columns from name, x, y, z, e, n, h; "
-            f"got {', '.join(rows[0])}"
+            f"got {_clip(', '.join(rows[0]))}"
         )
     missing = [c for c in ("x", "y", "e", "n") if c not in header]
     if missing:
@@ -267,6 +279,11 @@ def parse_control_points(text: str, *, source: str = "control points") -> Contro
         if len(row) != len(header):
             raise ValueError(f"{where}: {len(row)} fields, expected {len(header)}")
         name = row[col["name"]].strip() if "name" in col else ""
+        if len(name) > MAX_NAME_LENGTH or not name.isprintable():
+            raise ValueError(
+                f"{where}, column name: {_clip(name)!r} is not a point name "
+                f"(at most {MAX_NAME_LENGTH} printable characters)"
+            )
         names.append(name or f"P{i + 1}")
         for out, keys in ((local, ("x", "y", "z")), (world, ("e", "n", "h"))):
             for j, key in enumerate(keys):
@@ -295,11 +312,16 @@ def _parse_number(raw: str, where: str, optional: bool) -> float:
         value = float(raw)
     except ValueError:
         raise ValueError(
-            f"{where}: {raw!r} is not a number (use '.' as the decimal separator)"
+            f"{where}: {_clip(raw)!r} is not a number (use '.' as the decimal separator)"
         ) from None
     if not math.isfinite(value):
-        raise ValueError(f"{where}: {raw!r} is not a finite number")
+        raise ValueError(f"{where}: {_clip(raw)!r} is not a finite number")
     return value
+
+
+def _clip(text: str, limit: int = 40) -> str:
+    """``text`` shortened for an error message (input is echoed, never in full)."""
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 # ---------------------------------------------------------------------------
@@ -417,10 +439,12 @@ class GeorefFit:
 
     @property
     def crs(self) -> str | None:
+        """Label of the target CRS (``None`` when not specified)."""
         return self.transform.crs
 
     @property
     def n_used(self) -> int:
+        """Number of control points that took part in the final fit."""
         return sum(cp.used for cp in self.control_points)
 
     @property
@@ -1052,6 +1076,7 @@ def attach_georef(analysis: Analysis, fit: GeorefFit) -> Analysis:
 __all__ = [
     "DEFAULT_TOLERANCE_M",
     "MAX_CONTROL_POINTS",
+    "MAX_NAME_LENGTH",
     "ControlPointResidual",
     "ControlPoints",
     "GeorefFit",

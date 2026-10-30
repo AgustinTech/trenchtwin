@@ -441,3 +441,137 @@ def test_estimate_georeference_rejects_collinear_points() -> None:
     local = np.array([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [10.0, 0.01, 0.0]])
     with pytest.raises(ValueError, match="collinear"):
         estimate_georeference(local, local + 1.0)
+
+
+@pytest.mark.parametrize(
+    ("text", "match"),
+    [
+        ("name,x,y,e,n\n" + "A" * 33 + ",0,0,0,0\nB,5,0,5,0\n", "column name"),
+        ('name,x,y,e,n\n"A\x07",0,0,0,0\nB,5,0,5,0\n', "printable"),
+    ],
+)
+def test_parse_rejects_bad_point_names(text: str, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        parse_control_points(text)
+
+
+def test_parse_errors_echo_at_most_a_short_excerpt() -> None:
+    junk = "9" * 5_000 + "x"
+    for text in (f"x,y,e,n,{junk}\n1,2,3,4,5\n6,7,8,9,0\n", f"x,y,e,n\n1,2,3,4\n5,6,7,{junk}\n"):
+        with pytest.raises(ValueError, match="…") as info:
+            parse_control_points(text)
+        assert len(str(info.value)) < 200
+
+
+def test_control_point_names_are_validated() -> None:
+    with pytest.raises(ValueError, match="printable"):
+        ControlPoints(("A", ""), np.zeros((2, 3)), np.zeros((2, 3)))
+    with pytest.raises(ValueError, match="printable"):
+        ControlPoints.from_arrays(np.zeros((2, 3)), np.zeros((2, 3)), ["A", "B" * 33])
+
+
+# ── the original API (estimate_georeference / Georeference) is unchanged ─────
+
+FRANKFURT = (477_000.0, 5_552_000.0, 100.0)
+
+
+def _legacy_points(geo: Georeference, n: int = 4, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
+    local = np.random.default_rng(seed).uniform(-15, 15, size=(n, 3))
+    return local, geo.apply(local)
+
+
+@given(rotation=st.floats(-179.9, 179.9), scale=st.floats(0.9, 1.1), n=st.integers(2, 8))
+@settings(max_examples=60, deadline=None)
+def test_legacy_estimate_recovers_exact_transform(rotation: float, scale: float, n: int) -> None:
+    """The original test, unchanged (its tolerances allow for the float64 rounding of
+    UTM-size inputs; the 1e-9 tests above control that floor explicitly)."""
+    truth = Georeference(rotation_deg=rotation, translation=FRANKFURT, scale=scale)
+    local, world = _legacy_points(truth, n)
+    fit = estimate_georeference(local, world, estimate_scale=True, crs="EPSG:25832")
+    assert isinstance(fit, Georeference)
+    assert fit.rotation_deg == pytest.approx(rotation, abs=1e-6)
+    assert fit.scale == pytest.approx(scale, rel=1e-9)
+    np.testing.assert_allclose(fit.translation, FRANKFURT, atol=1e-6)
+    assert fit.rmse_m == pytest.approx(0.0, abs=1e-6)
+    assert fit.crs == "EPSG:25832"
+
+
+def test_legacy_estimate_noisy_points_have_small_residual() -> None:
+    truth = Georeference(rotation_deg=17.0, translation=FRANKFURT)
+    local, world = _legacy_points(truth, 6)
+    world = world + np.random.default_rng(1).normal(0, 0.01, world.shape)
+    fit = estimate_georeference(local, world)
+    assert fit.scale == 1.0
+    assert fit.rotation_deg == pytest.approx(17.0, abs=0.1)
+    assert fit.rmse_m is not None
+    assert 0.0 < fit.rmse_m < 0.03
+
+
+def test_legacy_apply_inverse_roundtrip_keeps_precision() -> None:
+    geo = Georeference(rotation_deg=-63.2, translation=FRANKFURT, scale=1.0003)
+    pts = np.random.default_rng(2).uniform(-50, 50, size=(1000, 3))
+    np.testing.assert_allclose(geo.inverse(geo.apply(pts)), pts, atol=1e-9)
+
+
+def test_legacy_apply_to_cloud_moves_into_crs_with_offset() -> None:
+    geo = Georeference(rotation_deg=90.0, translation=FRANKFURT, crs="EPSG:25832")
+    cloud = PointCloud(
+        np.array([[1.0, 0.0, -1.5], [0.0, 2.0, 0.0]]),
+        intensity=np.array([0.2, 0.8]),
+        rgb=np.array([[255, 0, 0], [0, 255, 0]]),
+    )
+    out = geo.apply_to_cloud(cloud)
+    np.testing.assert_array_equal(
+        out.world, [[477000.0, 5552001.0, 98.5], [476998.0, 5552000.0, 100.0]]
+    )
+    assert out.crs == "EPSG:25832"
+    assert out.offset[0] > 0
+    np.testing.assert_array_equal(out.rgb, cloud.rgb)
+    np.testing.assert_allclose(out.intensity, cloud.intensity)
+    # Unlike georeference_cloud, apply_to_cloud keeps the source CRS when unset.
+    kept = Georeference().apply_to_cloud(PointCloud(np.zeros((1, 3)), crs="EPSG:4978"))
+    assert kept.crs == "EPSG:4978"
+
+
+@pytest.mark.parametrize(
+    ("local", "world", "match"),
+    [
+        (np.zeros((1, 3)), np.zeros((1, 3)), "at least two"),
+        (np.zeros((3, 2)), np.zeros((3, 2)), "shape"),
+        (np.zeros((3, 3)), np.zeros((2, 3)), "shape"),
+        (np.ones((3, 3)), np.ones((3, 3)), "coincide"),
+        (np.array([[0, 0, 0], [1, np.nan, 0]]), np.zeros((2, 3)), "NaN"),
+    ],
+)
+def test_legacy_estimate_rejects_invalid_points(
+    local: np.ndarray, world: np.ndarray, match: str
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        estimate_georeference(local, world)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"scale": 0.0}, "scale"),
+        ({"scale": float("nan")}, "scale"),
+        ({"rotation_deg": float("inf")}, "rotation"),
+        ({"translation": (0, 0)}, "translation"),
+    ],
+)
+def test_georeference_rejects_invalid_parameters(kwargs: dict, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        Georeference(**kwargs)
+
+
+def test_describe_is_one_line_with_crs_rotation_and_origin() -> None:
+    geo = Georeference(rotation_deg=128.3, translation=SITE, crs="EPSG:25832")
+    assert geo.describe() == (
+        "EPSG:25832: rotation 128.3000 deg, scale 1, local origin at "
+        "E 456912.400 N 5428377.850 H 114.600"
+    )
+    local, world, names = _blunder_set()
+    line = _fit(local, world, names, crs="EPSG:25832").describe()
+    assert line.startswith("EPSG:25832 · 5 of 5 control points · rotation 63.7")
+    assert "mm horizontal" in line
+    assert "\n" not in line
