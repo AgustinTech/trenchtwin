@@ -8,6 +8,7 @@ Portfolio project for [sizeless.de](https://sizeless.de): smartphone-LiDAR trenc
 - **Geometry** — length, width, depth, volume, floor slope and roughness, wall angles, cross-sections and longitudinal profile.
 - **Utilities** — detects buried pipes (cylinder fit) and reports diameter, cover, station and crossing angle.
 - **QA** — configurable checks against depth, width, floor slope, pipe cover and shoring requirements; each check produces a PASS / WARN / FAIL result.
+- **Georeferencing** — places a local phone scan in a projected CRS from a few control points (CSV): 2D similarity fit with per-point residuals, leave-one-out check residuals and outlier detection; see [docs/GEOREFERENCING.md](docs/GEOREFERENCING.md).
 - **Exports** — self-contained HTML report, JSON, GeoJSON (WGS84 via pyproj), DXF R2000, CSV (sections, profile, utilities), classified LAS/LAZ/PLY.
 - **REST API** — FastAPI, background analysis, binary point buffer for the viewer, all exports as downloads.
 - **3D viewer** — three.js web viewer, points coloured by semantic label, live scan list, download panel.
@@ -20,6 +21,8 @@ pip install -e ".[dev]"          # or: uv pip install -e ".[dev]"
 
 trenchtwin demo --out out/        # synthetic scene → all exports in out/
 trenchtwin process scan.laz --out out/ --crs EPSG:25830
+trenchtwin process scan.ply --out out/ --crs EPSG:25832 \
+    --control-points marks.csv    # georeferenced, see docs/GEOREFERENCING.md
 trenchtwin serve                  # http://127.0.0.1:8000 (viewer + API)
 ```
 
@@ -31,7 +34,7 @@ Interactive docs at `/api/docs` after `trenchtwin serve`.
 |--------|------|-------------|
 | `GET`  | `/api/health` | `{"status":"ok","version":"..."}` |
 | `GET`  | `/api/config/defaults` | Default `AnalysisConfig` |
-| `POST` | `/api/scans` | Upload scan (multipart: `file`, `name`, `crs`, `config`) → 202 |
+| `POST` | `/api/scans` | Upload scan (multipart: `file`, `name`, `crs`, `config`, `control_points`) → 202 |
 | `POST` | `/api/scans/demo` | Create demo scan → 202 |
 | `GET`  | `/api/scans` | All scan summaries |
 | `GET`  | `/api/scans/{id}` | Scan detail + analysis when done |

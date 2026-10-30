@@ -6,8 +6,10 @@ coordinate reference system (CRS) from a few marks measured both in the scan and
 (RTK GNSS or a total station). After that, every world-coordinate output is in map coordinates:
 `analysis.json`, the DXF drawing, the GeoJSON (in WGS84), the classified clouds and the report.
 
-Every number on this page is produced by the code and checked by
-`tests/test_georef_integration.py::test_georeferencing_doc_example_is_reproduced_exactly`.
+Every number of the worked example below is produced by the code and checked by
+`tests/test_georef_integration.py::test_georeferencing_doc_example_is_reproduced_exactly`; the
+other figures (precision, residual statistics, invariance, limits) are checked by the tests in
+`tests/test_georef.py` and `tests/test_georef_integration.py`.
 
 ## The model
 
@@ -35,9 +37,21 @@ in both frames. All sums are formed relative to the first control point, so the 
 coordinates never enter a product: a noise-free transform is recovered to float64 precision
 (rotation and scale to 1e-9, translation to two units in the last place of the coordinate).
 
-The cloud is transformed *before* the analysis. The pipeline does not depend on heading or
-position, so the measurements do not change (tested: length, widths and depths within 2 mm,
-volume within 0.1 %, pipe diameters within 1 mm on the demo scene).
+The cloud is transformed *before* the analysis, so every output is in map coordinates without a
+second code path. What that does to the measurements is tested on the nine benchmark scenes
+(`python -m trenchtwin.bench`), each analysed locally and after georeferencing:
+
+- A **translation** to UTM magnitudes changes nothing: the cloud keeps small local coordinates
+  relative to a precision offset, so labels and measurements are identical
+  (`test_a_translation_to_utm_changes_nothing`, demo scene).
+- A **rotation** changes the result as much as scanning with a different phone heading would,
+  because the voxel grid of the downsampling is axis-aligned. Rotated by 37° and by 128.3°, no
+  scene changes its length, widths, depths or pipe covers by more than 2 mm, its volume by more
+  than 0.1 % or a pipe diameter by more than 1 mm, and every scene keeps its pipe count
+  (`test_rotation_changes_measurements_no_more_than_a_new_heading`, marked slow).
+- The direction of the trench axis is whatever the analysis finds in the cloud's frame; it is not
+  tied to the map. After georeferencing, stations can therefore run from the other end and
+  utility ids can swap. Measurements are not affected.
 
 ## Control-point file
 
@@ -56,10 +70,11 @@ or `h` cell means "height unknown": that point still fixes the plan position but
 any height pair, elevations stay in the scan's local frame and the QA check
 `georef.residual_vertical` says so. At most 100 points are accepted.
 
-Local coordinates are those of the cloud as TrenchTwin reads it (z up). For PLY, LAS/LAZ and XYZ
-files these are the file's own coordinates, so points picked in CloudCompare can be used as they
-are. OBJ files are y-up and are rotated on reading: a vertex `(x, y, z)` of the OBJ file is
-`(x, −z, y)` in TrenchTwin.
+Local coordinates are those of the cloud as TrenchTwin reads it (z up). For z-up files (LAS/LAZ,
+XYZ and most PLY) these are the file's own coordinates, so points picked in CloudCompare can be
+used as they are. A y-up file (OBJ, PLY from some phone apps) is rotated to z-up on reading, so a
+vertex `(x, y, z)` of the file is `(x, −z, y)` in TrenchTwin; pick control points in the
+`classified.ply` that `trenchtwin process` writes, which is z-up.
 
 ## Worked example: ETRS89 / UTM zone 32N (EPSG:25832)
 
@@ -135,7 +150,8 @@ The outputs in `out/georef/` are then:
 |---|---|
 | `analysis.json` | World values (`bounds_*`, `centerline`, `outline`, `axis_point`, `frame.origin`) in EPSG:25832; `*_local` values relative to `cloud.offset`. The fit is the `georef` member (below). |
 | `trench.geojson` | WGS84 longitude/latitude (RFC 7946), around 8.41° E, 49.007° N, plus one `control_point` feature per mark with its residual. |
-| `drawing.dxf` | EPSG:25832 easting/northing/height. |
+| `drawing.dxf` | EPSG:25832 easting/northing as drawing X/Y. |
+| `sections.csv`, `profile.csv` | Stations along the trench and map heights (the fitted `H0` applies). |
 | `classified.ply`, `.las`, `.laz` | EPSG:25832, CRS stored in the file. |
 | `report.html` | A *Georeferencing* section with the summary and residual table. |
 
