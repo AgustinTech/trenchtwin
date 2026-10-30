@@ -13,6 +13,9 @@ dependencies = [
   "uvicorn>=0.29",
   "python-multipart>=0.0.9",
   "pydantic>=2.6",
+  # Deliverables: DXF R2018 drawings and the PDF as-built report.
+  "ezdxf>=1.1",
+  "reportlab>=4.0",
 ]
 
 [project.optional-dependencies]
@@ -27,7 +30,6 @@ dev = [
   "hypothesis>=6.100",
   "ruff>=0.6",
   "mypy>=1.10",
-  "ezdxf>=1.1",
 ]
 
 [project.scripts]
@@ -78,7 +80,7 @@ no_implicit_optional = true
 strict_equality = true
 
 [[tool.mypy.overrides]]
-module = ["laspy.*", "pyproj.*", "scipy.*", "lazrs.*"]
+module = ["laspy.*", "pyproj.*", "scipy.*", "lazrs.*", "reportlab.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
