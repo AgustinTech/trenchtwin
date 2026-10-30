@@ -443,6 +443,9 @@ def detect_trench(cloud: PointCloud, ground_percentile: float = 40.0, seed: int 
     mask = np.zeros(len(pts), dtype=bool)
     mask[valid[keep]] = True
 
+    # plane in the input coordinates: z - oz = a (x - ox) + b (y - oy) + c
+    a_g, b_g, c_g = plane
+    c_in = c_g + float(origin[2]) - a_g * float(origin[0]) - b_g * float(origin[1])
     return Trench(
         ground_z=ground_z + float(origin[2]),
         floor_z=floor_z + float(origin[2]),
@@ -451,4 +454,8 @@ def detect_trench(cloud: PointCloud, ground_percentile: float = 40.0, seed: int 
         centre_line=centre_line,
         mask=mask,
         depth=ground_z - floor_z,
+        ground_plane=(float(a_g), float(b_g), float(c_in)),
+        ground_sigma=float(sigma),
+        wall_sigma=float(sig_wall),
+        floor_slope=float(f_slope),
     )
