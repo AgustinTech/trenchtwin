@@ -8,6 +8,8 @@ the pure geometry/upload helpers in ``viewer/js`` (run with Node when present).
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import shutil
 import subprocess
@@ -145,10 +147,39 @@ def test_index_declares_inline_favicon(client: TestClient) -> None:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js not installed")
-def test_viewer_js_unit_tests() -> None:
+def test_viewer_js_unit_tests(tmp_path: Path, sample_analysis_builder) -> None:
+    """Node unit tests, plus a contract test on analysis JSON exactly as the API serves it.
+
+    Two fixtures: the hand-built sample (frame origin at station 0) and a real
+    pipeline run (frame origin at the trench centre), so the viewer's station
+    mapping is checked against both conventions.
+    """
+    from trenchtwin.core import analyze
+    from trenchtwin.export import analysis_to_dict
+    from trenchtwin.synthetic import default_scene
+
+    fixtures = []
+    real_cloud, _ = default_scene()
+    for name, analysis in (
+        ("sample", sample_analysis_builder()),
+        ("pipeline", analyze(real_cloud)),
+    ):
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps(analysis_to_dict(analysis, include_labels=False)))
+        fixtures.append(str(path))
+
     files = sorted(str(p) for p in JS_TESTS.glob("*.test.mjs"))
     assert files, "no viewer JS tests found"
     proc = subprocess.run(
-        ["node", "--test", *files], capture_output=True, text=True, timeout=120, check=False
+        ["node", "--test", "--test-reporter=tap", *files],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        env={**os.environ, "TT_ANALYSIS_FIXTURES": os.pathsep.join(fixtures)},
     )
     assert proc.returncode == 0, proc.stdout[-4000:] + proc.stderr[-4000:]
+    # The contract test must have run, not been skipped.
+    result = [ln for ln in proc.stdout.splitlines() if ln.startswith("ok ") and "contract:" in ln]
+    assert len(result) == 1
+    assert "# SKIP" not in result[0]
