@@ -15,8 +15,15 @@ export const LABELS = Object.freeze([
   { id: 5, name: 'Noise', hex: '#FF453A' },
 ]);
 
-/** Distinct from the label palette so pipe overlays never blend into utility points. */
-export const PIPE_COLORS = Object.freeze(['#40C8E0', '#FF375F', '#30D158', '#BF5AF2', '#FFD60A', '#64D2FF']);
+/** Measuring tool colour (dark theme; scene.js and the CSS use the same value). */
+export const MEASURE_HEX = '#FFD60A';
+
+/**
+ * Pipe overlay colours: each differs from every point class colour and from
+ * the measuring colour by ΔE76 ≥ 35 (and from each other by ≥ 30), so a pipe
+ * never reads as Noise/Utility points or as a measurement (tests check it).
+ */
+export const PIPE_COLORS = Object.freeze(['#40C8E0', '#FF2D92', '#30D158', '#E879F9', '#B4F000', '#7CFFCB']);
 
 const MAGIC_TTP1 = 0x54545031;
 
@@ -394,12 +401,38 @@ export function fmtM(v, d = 2, unit = 'm') {
   return s.replace('-', '−') + (unit ? ` ${unit}` : '');
 }
 
+/** Centimetres with at most one decimal ('2.5 cm', '5 cm'); '—' for missing values. */
+export function fmtCm(m) {
+  if (!isNum(m)) return '—';
+  return `${String(Number((m * 100).toFixed(1)))}\u00A0cm`;
+}
+
 export function fmtBytes(b) {
   if (!isNum(b)) return '—';
   if (b < 1024) return `${b} B`;
   if (b < 1048576) return `${(b / 1024).toFixed(0)} KB`;
   if (b < 1073741824) return `${(b / 1048576).toFixed(1)} MB`;
   return `${(b / 1073741824).toFixed(2)} GB`;
+}
+
+/**
+ * Move overlapping text tags apart. Each tag is a box centred on (x, y) with
+ * size w × h (pixels). Tags are placed in the given order; one that overlaps
+ * an already placed tag moves up (never sideways, so it stays above what it
+ * labels) until it fits. Returns new objects; inputs are not changed.
+ */
+export function layoutTags(tags, gap = 2) {
+  const placed = [];
+  for (const t of tags) {
+    let y = t.y;
+    for (let guard = 0; guard < tags.length + 1; guard++) {
+      const hit = placed.find((p) => Math.abs(p.x - t.x) * 2 < p.w + t.w + 2 * gap && Math.abs(p.y - y) * 2 < p.h + t.h + 2 * gap);
+      if (!hit) break;
+      y = hit.y - (hit.h + t.h) / 2 - gap;
+    }
+    placed.push({ ...t, y });
+  }
+  return placed;
 }
 
 // ── QA ───────────────────────────────────────────────────────────────────────

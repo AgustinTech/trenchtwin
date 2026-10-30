@@ -1,7 +1,7 @@
 // TrenchTwin viewer: scan list, upload, analysis panels, 3D view, measuring
 // and cross-sections. Talks only to the local API (docs/api.md).
 import {
-  DEFAULT_LIMITS, LABELS, apiErrorMessage, classColors, fileSuffix, fmtBytes, fmtInt, fmtM, fmtQaValue,
+  DEFAULT_LIMITS, LABELS, apiErrorMessage, classColors, fileSuffix, fmtBytes, fmtCm, fmtInt, fmtM, fmtQaValue,
   groupByLabel, heightColors, isNum, measureBetween, parsePointBuffer, profileAt, qaSummary,
   robustRange, scanNameFromFile, stationOffsetArrays, stationRange, toStationOffset, trenchModel,
   validateUpload,
@@ -355,6 +355,11 @@ async function showAnalysed(meta, token, signal) {
   state.model = trenchModel(analysis);
   renderAnalysis(meta, analysis);
   setOverlay(null);
+  if (narrow.matches) {
+    // Phone: the sheet is short, so bring the results (not the scan list) into view.
+    const body = $('panel-body');
+    body.scrollTop += $('sec-analysis').getBoundingClientRect().top - body.getBoundingClientRect().top;
+  }
   if (!scene) { activity.hide(); return; }
   const t0 = performance.now();
   let pts;
@@ -608,9 +613,10 @@ function setTool(tool) {
 
 function updateHint() {
   const hint = $('tool-hint');
+  positionCrosshair(); // the hint mentions the crosshair: show both or neither
   if (state.tool !== 'measure') { hint.hidden = true; return; }
   hint.hidden = false;
-  const kb = document.activeElement === $('gl') ? 'Enter picks the point under the crosshair. ' : '';
+  const kb = !$('crosshair').hidden ? 'Enter picks the point under the crosshair. ' : '';
   hint.textContent = state.measure.pending
     ? `${kb}Pick the second point · Esc cancels`
     : `${kb}Pick a point on the cloud to start measuring`;
@@ -779,7 +785,7 @@ function drawSection() {
   $('sec-depth').textContent = fmtM(p.depth);
   $('sec-top').textContent = fmtM(p.widthTop);
   $('sec-bottom').textContent = fmtM(p.widthBottom);
-  $('sec-slice').textContent = `±${Math.round(info.halfThickness * 100)} cm · ${fmtInt(info.count)}`;
+  $('sec-slice').textContent = `±${fmtCm(info.halfThickness)} · ${fmtInt(info.count)}`;
   $('section-canvas').setAttribute('aria-label',
     `Cross-section at station ${p.station.toFixed(2)} m: depth ${fmtM(p.depth)}, top width ${fmtM(p.widthTop)}, bottom width ${fmtM(p.widthBottom)}` +
     (info.pipes.length ? `, pipes ${info.pipes.join(', ')}` : '') + '.');
@@ -840,7 +846,8 @@ function uploadFile(file) {
   const cancel = () => xhr.abort();
   activity.show({ title, detail: fmtBytes(file.size), progress: 0, onCancel: cancel });
   xhr.upload.addEventListener('progress', (e) => {
-    if (!e.lengthComputable) return;
+    // A late progress event must not bring back "Reading…" over the finished upload.
+    if (!e.lengthComputable || state.upload !== xhr) return;
     const done = e.loaded >= e.total;
     activity.show(done
       ? { title: `Reading “${file.name}”`, detail: 'Checking the point cloud…', progress: null }
@@ -988,6 +995,13 @@ async function boot() {
   if (pick) selectScan(pick.id);
   else setOverlay('Start with a scan', 'Drop a phone or TLS point cloud on this page, or create the synthetic demo trench from the panel.');
 }
+
+// A link to another scan (#<scan id>) opened in this tab switches to it; the
+// hash changes without a page load, so nothing else would notice.
+window.addEventListener('hashchange', () => {
+  const id = location.hash.slice(1);
+  if (ID_RE.test(id) && id !== state.currentId) selectScan(id);
+});
 
 // Test and debugging hook (no effect on normal use).
 window.__trenchtwin = {

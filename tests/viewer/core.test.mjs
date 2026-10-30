@@ -5,9 +5,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import {
-  adaptiveHalfThickness, apiErrorMessage, classColors, fileSuffix, fmtInt, fmtM, fmtQaValue,
-  fromStationOffset, groupByLabel, heightColors, interpProfile, measureBetween, niceStep,
-  parsePointBuffer, pipeSectionEllipse, profileAt, qaSummary, rampColor, robustRange,
+  LABELS, MEASURE_HEX, PIPE_COLORS,
+  adaptiveHalfThickness, apiErrorMessage, classColors, fileSuffix, fmtCm, fmtInt, fmtM, fmtQaValue,
+  fromStationOffset, groupByLabel, heightColors, hexToRgb, interpProfile, layoutTags, measureBetween,
+  niceStep, parsePointBuffer, pipeSectionEllipse, profileAt, qaSummary, rampColor, robustRange,
   scanNameFromFile, sliceIndices, stationOffsetArrays, stationRange, toStationOffset,
   trenchModel, validateUpload,
 } from '../../src/trenchtwin/viewer/js/core.js';
@@ -222,6 +223,54 @@ test('colour helpers: viridis ends, class LUT, height ramp clamps', () => {
   assert.deepEqual(Array.from(h), [68, 1, 84, 253, 231, 37]);
   const [lo, hi] = robustRange(new Float32Array([0, 0, 1, 0, 0, 2, 0, 0, 3]), 2, 0, 1);
   assert.deepEqual([lo, hi], [1, 3]);
+});
+
+/** CIE76 colour difference of two sRGB hex colours (D65). */
+function deltaE(a, b) {
+  const lab = (hex) => {
+    const [r, g, bl] = hexToRgb(hex).map((x) => { x /= 255; return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; });
+    const f = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+    const X = (r * 0.4124 + g * 0.3576 + bl * 0.1805) / 0.95047;
+    const Y = r * 0.2126 + g * 0.7152 + bl * 0.0722;
+    const Z = (r * 0.0193 + g * 0.1192 + bl * 0.9505) / 1.08883;
+    return [116 * f(Y) - 16, 500 * (f(X) - f(Y)), 200 * (f(Y) - f(Z))];
+  };
+  const p = lab(a), q = lab(b);
+  return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+}
+
+test('pipe overlay colours stay distinct from point classes, the measure colour and each other', () => {
+  // A pipe drawn in (almost) the colour of Noise or Utility points, or of the
+  // measuring tool, would be misread; ΔE76 ≥ 35 is a clearly visible difference.
+  const reserved = [...LABELS.map((l) => l.hex), MEASURE_HEX];
+  for (const c of PIPE_COLORS) {
+    for (const r of reserved) assert.ok(deltaE(c, r) >= 35, `${c} vs reserved ${r}: ΔE ${deltaE(c, r).toFixed(0)}`);
+  }
+  PIPE_COLORS.forEach((a, i) => PIPE_COLORS.slice(i + 1).forEach((b) => assert.ok(deltaE(a, b) >= 30, `${a} vs ${b}`)));
+});
+
+test('centimetre formatting keeps the half millimetre a slice thickness needs', () => {
+  assert.equal(fmtCm(0.025), '2.5 cm');
+  assert.equal(fmtCm(0.05), '5 cm');
+  assert.equal(fmtCm(0.2), '20 cm');
+  assert.equal(fmtCm(NaN), '—');
+});
+
+test('tag layout lifts overlapping labels until none overlap, leaves free ones alone', () => {
+  const overlaps = (a, b) => Math.abs(a.x - b.x) * 2 < a.w + b.w && Math.abs(a.y - b.y) * 2 < a.h + b.h;
+  // Two pipes 3 cm apart at the same height: their tags would print on top of each other.
+  const tags = [
+    { x: 100, y: 200, w: 70, h: 14 },
+    { x: 120, y: 202, w: 70, h: 14 },
+    { x: 125, y: 199, w: 70, h: 14 },
+    { x: 400, y: 200, w: 70, h: 14 },
+  ];
+  const out = layoutTags(tags, 2);
+  for (let i = 0; i < out.length; i++) for (let j = i + 1; j < out.length; j++) assert.ok(!overlaps(out[i], out[j]), `${i} overlaps ${j}`);
+  assert.equal(out[0].y, 200); // first placed tag keeps its spot
+  assert.equal(out[3].y, 200); // no neighbour, no move
+  assert.ok(out[1].y < 200 && out[2].y < out[1].y); // the others move up, never down
+  assert.deepEqual(out.map((t) => t.x), tags.map((t) => t.x));
 });
 
 // Contract with the Python side: real analysis JSON written by tests/test_viewer.py.

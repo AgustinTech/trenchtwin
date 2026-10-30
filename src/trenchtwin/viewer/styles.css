@@ -340,6 +340,7 @@ kbd{font:inherit;font-size:var(--fs-caption);font-weight:600;padding:1px 6px;bor
   #sheet-chev{transition:transform .3s var(--ease);margin-top:6px;color:var(--text-2)}
   #panel[data-sheet="full"] #sheet-chev{transform:rotate(180deg)}
   #panel[data-sheet="collapsed"] #panel-body,#panel[data-sheet="collapsed"] #panel-footer{display:none}
+  #panel[data-sheet="peek"] #panel-footer{display:none}
   #panel-footer{padding:10px 16px}
   .panel-section{padding:14px 16px}
   #section-card{left:8px;right:8px;width:auto;bottom:calc(54px + 16px);height:min(330px,52dvh)}

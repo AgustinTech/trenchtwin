@@ -16,7 +16,7 @@ THREE.ColorManagement.enabled = false;
 
 const THEMES = {
   dark: { bg: 0x1c1c1e, grid: 0xffffff, gridOpacity: 0.09, outline: 0x0a84ff, plane: 0x0a84ff, measure: 0xffd60a },
-  light: { bg: 0xfafafc, grid: 0x000000, gridOpacity: 0.08, outline: 0x007aff, plane: 0x007aff, measure: 0xc98a00 },
+  light: { bg: 0xfafafc, grid: 0x000000, gridOpacity: 0.08, outline: 0x007aff, plane: 0x007aff, measure: 0x9a6a00 },
 };
 
 /** Round, antialiased points instead of GL squares (fragment discard + soft edge). */

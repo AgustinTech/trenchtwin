@@ -3,10 +3,13 @@
 // relative to the ground at that station, with the fitted trench profile,
 // dimension lines and the pipes cut by the plane.
 import {
-  LABELS, adaptiveHalfThickness, fmtM, isNum, niceStep, pipeSectionEllipse, profileAt, sliceIndices,
+  LABELS, adaptiveHalfThickness, fmtM, isNum, layoutTags, niceStep, pipeSectionEllipse, profileAt,
+  sliceIndices,
 } from './core.js';
 
-const MARGIN = { left: 46, right: 14, top: 14, bottom: 26 };
+const MARGIN = { left: 46, right: 14, top: 14, bottom: 40 };
+const FONT = '11px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
+const FONT_BOLD = `600 ${FONT}`;
 
 export class SectionView {
   constructor(canvas) {
@@ -89,7 +92,7 @@ export class SectionView {
     // Grid and axis labels (same step on both axes: the plot is true scale).
     const step = niceStep(Math.max((x1 - x0) / k, (y1 - y0) / k) / 7);
     const dec = step >= 1 ? 0 : step >= 0.1 ? 1 : 2;
-    ctx.font = '11px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
+    ctx.font = FONT;
     ctx.lineWidth = 1;
     ctx.strokeStyle = this.colors.grid;
     ctx.fillStyle = this.colors.faint;
@@ -116,13 +119,29 @@ export class SectionView {
     ctx.fillText('height to ground (m)', 0, 0);
     ctx.restore();
     ctx.textAlign = 'right';
-    ctx.textBaseline = 'bottom';
-    ctx.fillText('offset across axis (m) →', x1, y1 - 3);
+    ctx.textBaseline = 'top';
+    ctx.fillText('offset across the axis (m) →', x1, y1 + 21);
 
     ctx.save();
     ctx.beginPath();
     ctx.rect(x0, y0, x1 - x0, y1 - y0);
     ctx.clip();
+
+    // Fitted trench profile (what the analysis reports at this station), drawn
+    // under the points so where scan and fit disagree, both stay visible.
+    ctx.strokeStyle = this.colors.trench;
+    ctx.globalAlpha = 0.75;
+    ctx.lineWidth = 2;
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(X(-xHalf * 2), Y(0));
+    ctx.lineTo(X(-halfTop), Y(0));
+    ctx.lineTo(X(-halfBottom), Y(-depth));
+    ctx.lineTo(X(halfBottom), Y(-depth));
+    ctx.lineTo(X(halfTop), Y(0));
+    ctx.lineTo(X(xHalf * 2), Y(0));
+    ctx.stroke();
+    ctx.globalAlpha = 1;
 
     // Points in the slice, coloured by class (runs are contiguous by label).
     const half = adaptiveHalfThickness(d.station, this.station);
@@ -139,19 +158,6 @@ export class SectionView {
       const zr = d.positions[i * 3 + 2] + d.centre[2] - ground;
       ctx.fillRect(X(d.offset[i]) - size / 2, Y(zr) - size / 2, size, size);
     }
-
-    // Fitted trench profile (what the analysis reports at this station).
-    ctx.strokeStyle = this.colors.trench;
-    ctx.lineWidth = 2;
-    ctx.lineJoin = 'round';
-    ctx.beginPath();
-    ctx.moveTo(X(-xHalf * 2), Y(0));
-    ctx.lineTo(X(-halfTop), Y(0));
-    ctx.lineTo(X(-halfBottom), Y(-depth));
-    ctx.lineTo(X(halfBottom), Y(-depth));
-    ctx.lineTo(X(halfTop), Y(0));
-    ctx.lineTo(X(xHalf * 2), Y(0));
-    ctx.stroke();
 
     // Pipes cut by the plane.
     const cuts = [];
@@ -173,7 +179,7 @@ export class SectionView {
     ctx.strokeStyle = this.colors.dim;
     ctx.fillStyle = this.colors.dim;
     ctx.lineWidth = 1;
-    ctx.font = '600 11px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
+    ctx.font = FONT_BOLD;
     const dimY = Y(Math.min(hTop * 0.55, 0.16));
     dimLine(ctx, X(-halfTop), dimY, X(halfTop), dimY);
     ctx.textAlign = 'center';
@@ -187,17 +193,39 @@ export class SectionView {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     ctx.fillStyle = this.colors.text;
-    ctx.font = '11px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
+    ctx.font = FONT;
     ctx.fillText(`bottom ${fmtM(2 * halfBottom)}`, X(0), Y(-depth) + 5);
 
-    // Pipe tags beside their cut.
-    ctx.font = '600 11px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
+    // Pipe tags above their cut: text in the UI colour (readable in both
+    // themes) after a dot in the pipe colour; lifted apart where they collide.
+    ctx.font = FONT_BOLD;
     ctx.textBaseline = 'middle';
-    for (const { pipe, e } of cuts) {
-      const tx = X(e.offset), ty = Y(e.z - ground) - e.rb * k - 9;
-      ctx.textAlign = 'center';
-      ctx.fillStyle = pipe.color;
-      ctx.fillText(`${pipe.id} DN ${Math.round(pipe.diameterMm)}`, tx, ty);
+    ctx.textAlign = 'left';
+    const dot = 9;
+    const tags = layoutTags(cuts.map(({ pipe, e }) => {
+      const text = `${pipe.id} · DN ${Math.round(pipe.diameterMm)}`;
+      return {
+        x: X(e.offset), y: Y(e.z - ground) - e.rb * k - 10, w: dot + ctx.measureText(text).width, h: 13,
+        text, color: pipe.color, anchorY: Y(e.z - ground) - e.rb * k,
+      };
+    }), 3);
+    for (const t of tags) {
+      const left = Math.min(Math.max(t.x - t.w / 2, x0 + 2), x1 - t.w - 2);
+      if (t.anchorY - t.y > 14) {
+        // Lifted clear of a neighbour: a leader line keeps it tied to its pipe.
+        ctx.strokeStyle = t.color;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(left + 3, t.y + 4);
+        ctx.lineTo(t.x, t.anchorY - 2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = t.color;
+      ctx.beginPath();
+      ctx.arc(left + 3, t.y, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = this.colors.dim;
+      ctx.fillText(t.text, left + dot, t.y);
     }
     return { halfThickness: half, count: idx.length, profile: p, pipes: cuts.map((c) => c.pipe.id) };
   }
