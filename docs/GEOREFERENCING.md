@@ -26,8 +26,12 @@ H = H0 + s · z
   scanning app put its origin, often outside the site, so it is not a measure of accuracy.
 - `s` (scale) is fixed at 1 by default: phone scans are metric, and with a handful of closely
   spaced points a free scale mostly absorbs noise. `--fit-scale` estimates it (then the analysis
-  measures in grid units). The UTM grid scale factor (0.9996 on the central meridian) would change
-  a 10 m trench by at most 4 mm, below scan noise, so it is not applied.
+  measures in grid units). The UTM grid scale factor is 0.9996 on the central meridian and grows
+  towards the zone edges (about 1.0002 at 49° N, 1.001 at the equator), so on the grid a 10 m
+  trench is 4 mm shorter to 10 mm longer than on the ground. It is not applied: with `s = 1` the
+  analysis keeps measuring ground lengths, at the price of a placement error that grows with the
+  distance from the control points (−0.38 mm per metre at the example site below, well below
+  the control-point residuals).
 - Only a rotation about z is modelled because phone scans are levelled by the device's IMU.
 
 `θ`, `E0`, `N0` (and `s`) are the least-squares fit of Umeyama (1991) restricted to proper

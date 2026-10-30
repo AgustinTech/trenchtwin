@@ -167,8 +167,9 @@ def test_geojson_is_wgs84_of_the_map_position(georef_analysis: Analysis) -> None
     to_utm = pyproj.Transformer.from_crs("EPSG:4326", "EPSG:25832", always_xy=True)
     line = next(f for f in gj["features"] if f["properties"]["type"] == "trench_centerline")
     lon, lat = np.array(line["geometry"]["coordinates"])[:, :2].T
-    assert 8.3 < lon.min() < 8.5
-    assert 48.9 < lat.min() < 49.1
+    # docs/GEOREFERENCING.md: "around 8.41° E, 49.007° N"
+    assert round(float(lon.mean()), 2) == 8.41
+    assert round(float(lat.mean()), 3) == 49.007
     e, n = to_utm.transform(lon, lat)
     centre = georef_analysis.geometry.centerline + georef_analysis.cloud.offset
     np.testing.assert_allclose(np.c_[e, n], centre[:, :2], atol=0.002)  # 1e-8 deg ~ 1 mm
@@ -417,6 +418,29 @@ def _fenced_block(markdown: str, marker: str) -> str:
     fence = markdown.index("```", start)
     body = markdown.index("\n", fence) + 1
     return markdown[body : markdown.index("```", body)]
+
+
+def test_georeferencing_doc_grid_scale_figures() -> None:
+    """The UTM scale factors quoted in docs/GEOREFERENCING.md (why s stays 1)."""
+    pyproj = pytest.importorskip("pyproj")
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "GEOREFERENCING.md").read_text()
+    utm32 = pyproj.Proj("+proj=utm +zone=32 +ellps=GRS80")
+
+    def k(lon: float, lat: float) -> float:
+        return float(utm32.get_factors(lon, lat).meridional_scale)
+
+    assert k(9.0, 49.0) == pytest.approx(0.9996, abs=1e-9)  # central meridian
+    assert round(k(12.0, 49.0), 4) == 1.0002  # zone edge at 49 N
+    assert round(k(12.0, 0.0), 3) == 1.001  # zone edge at the equator
+    lo_mm, hi_mm = (10_000 * (k(9.0, 0.0) - 1), 10_000 * (k(12.0, 0.0) - 1))
+    assert (round(lo_mm), round(hi_mm)) == (-4, 10)
+    assert "is 4 mm shorter to 10 mm longer than on the ground" in " ".join(doc.split())
+    lon, lat = pyproj.Transformer.from_crs("EPSG:25832", "EPSG:4326", always_xy=True).transform(
+        *SITE.translation[:2]
+    )
+    assert f"{1000 * (k(lon, lat) - 1):.2f} mm per metre at the example site".replace(
+        "-", "−"
+    ) in " ".join(doc.split())
 
 
 def test_georeferencing_doc_example_is_reproduced_exactly() -> None:
