@@ -1,4 +1,4 @@
-"""Self-contained HTML inspection report."""
+"""Reports: self-contained HTML inspection report and print-grade PDF as-built report."""
 
 from __future__ import annotations
 
@@ -559,4 +559,6 @@ def render_html(
     )
 
 
-__all__ = ["render_html"]
+from trenchtwin.report._pdf import render_pdf  # noqa: E402  (keeps render_html first)
+
+__all__ = ["render_html", "render_pdf"]
