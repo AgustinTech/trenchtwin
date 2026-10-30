@@ -103,6 +103,9 @@ def _cmd_process(args: argparse.Namespace) -> None:
     from trenchtwin.report import render_html
 
     path = Path(args.file)
+    if (args.fit_scale or args.exclude_outliers) and not args.control_points:
+        print("Error: --fit-scale and --exclude-outliers need --control-points", file=sys.stderr)
+        sys.exit(2)
     if not path.exists():
         print(f"Error: file not found: {path}", file=sys.stderr)
         sys.exit(1)
@@ -114,6 +117,25 @@ def _cmd_process(args: argparse.Namespace) -> None:
         print(f"Error reading cloud: {exc}", file=sys.stderr)
         sys.exit(1)
     print(f"  {len(cloud):,} points")
+
+    georef_fit = None
+    if args.control_points:
+        from trenchtwin.georef import fit_control_points, georeference_cloud, load_control_points
+
+        try:
+            georef_fit = fit_control_points(
+                load_control_points(args.control_points),
+                crs=cloud.crs if args.crs else None,  # the file's own CRS no longer applies
+                estimate_scale=args.fit_scale,
+                exclude_outliers=args.exclude_outliers,
+            )
+        except (OSError, ValueError) as exc:
+            print(f"Error in control points: {exc}", file=sys.stderr)
+            sys.exit(1)
+        cloud = georeference_cloud(cloud, georef_fit)
+        print("Georeferencing:")
+        for line in georef_fit.format_text().splitlines():
+            print(f"  {line}" if line else "")
 
     config_dict = json.loads(args.config) if args.config else None
     try:
@@ -128,6 +150,10 @@ def _cmd_process(args: argparse.Namespace) -> None:
     except AnalysisError as exc:
         print(f"Analysis failed: {exc}", file=sys.stderr)
         sys.exit(1)
+    if georef_fit is not None:
+        from trenchtwin.georef import attach_georef
+
+        result = attach_georef(result, georef_fit)
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -187,8 +213,29 @@ def main(argv: list[str] | None = None) -> None:
     p_proc = sub.add_parser("process", help="Process a point cloud file.")
     p_proc.add_argument("file", help="Input file (.xyz .ply .las .laz …)")
     p_proc.add_argument("--out", default="out", help="Output directory")
-    p_proc.add_argument("--crs", default=None, help="CRS string, e.g. EPSG:25830")
+    p_proc.add_argument(
+        "--crs",
+        default=None,
+        help="CRS string, e.g. EPSG:25830 (with --control-points: the CRS of the map coordinates)",
+    )
     p_proc.add_argument("--config", default=None, help="JSON string of AnalysisConfig overrides")
+    p_proc.add_argument(
+        "--control-points",
+        default=None,
+        metavar="CSV",
+        help="Georeference with control points: CSV with columns name,x,y,z,e,n,h "
+        "(see docs/GEOREFERENCING.md)",
+    )
+    p_proc.add_argument(
+        "--fit-scale",
+        action="store_true",
+        help="With --control-points: also fit a scale factor (default: fixed at 1)",
+    )
+    p_proc.add_argument(
+        "--exclude-outliers",
+        action="store_true",
+        help="With --control-points: refit without an identified outlier",
+    )
 
     # serve
     p_serve = sub.add_parser("serve", help="Start the API + 3D viewer.")

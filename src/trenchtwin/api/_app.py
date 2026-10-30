@@ -50,6 +50,10 @@ def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
         if cloud is None:
             raise RuntimeError("Cloud file missing.")
         result = analyze(cloud, config)
+        if meta.get("georef"):  # the stored cloud is already in map coordinates
+            from trenchtwin.georef import GeorefFit, attach_georef
+
+            result = attach_georef(result, GeorefFit.from_dict(meta["georef"]))
         store.save_labels(scan_id, result.labels)
         analysis_dict = analysis_to_dict(result, include_labels=False)
         store.save_analysis_json(scan_id, analysis_dict)
@@ -78,6 +82,32 @@ def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
 async def _analyze_async(scan_id: str, config: AnalysisConfig) -> None:
     loop = asyncio.get_event_loop()
     await loop.run_in_executor(_EXECUTOR, _run_analysis, scan_id, config)
+
+
+#: Largest accepted control-point CSV (a site has a handful of points).
+_MAX_CONTROL_POINTS_BYTES = 64 * 1024
+
+
+async def _control_points_field(field: object) -> str | None:
+    """Text of the optional ``control_points`` form field (an uploaded CSV file or a
+    plain text field), or ``None`` when it is absent or empty."""
+    if field is None:
+        return None
+    if isinstance(field, StarletteUploadFile):
+        raw = await field.read(_MAX_CONTROL_POINTS_BYTES + 1)
+    else:
+        raw = str(field).encode("utf-8")
+    if len(raw) > _MAX_CONTROL_POINTS_BYTES:
+        raise _err(
+            "invalid_control_points",
+            f"Control points exceed {_MAX_CONTROL_POINTS_BYTES // 1024} KB.",
+            413,
+        )
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise _err("invalid_control_points", "Control points must be UTF-8 text.", 422) from None
+    return text if text.strip() else None
 
 
 # ---------------------------------------------------------------------------
@@ -192,6 +222,7 @@ def create_app() -> FastAPI:
                 raise _err("upload_too_large", f"Upload exceeds {store._MAX_MB} MB.", 413)
             chunks.append(chunk)
         data = b"".join(chunks)
+        control_points_text = await _control_points_field(form.get("control_points"))
 
         scan_id = store.new_id()
         store.scan_dir(scan_id).mkdir(parents=True, exist_ok=True)
@@ -205,6 +236,24 @@ def create_app() -> FastAPI:
             cloud = read_cloud(source_path, crs=crs_str)
         except Exception:
             raise _err("unreadable_cloud", "Could not read the uploaded file.", 422) from None
+
+        georef_fit = None
+        if control_points_text is not None:
+            from trenchtwin.georef import (
+                fit_control_points,
+                georeference_cloud,
+                parse_control_points,
+            )
+
+            try:
+                georef_fit = fit_control_points(
+                    parse_control_points(control_points_text),
+                    crs=cloud.crs if crs_str else None,
+                )
+            except ValueError as exc:
+                store.delete_scan(scan_id)
+                raise _err("invalid_control_points", str(exc), 422) from None
+            cloud = georeference_cloud(cloud, georef_fit)
 
         store.save_cloud_npz(scan_id, cloud)
 
@@ -225,6 +274,8 @@ def create_app() -> FastAPI:
             "qa_status": None,
             "metrics": None,
         }
+        if georef_fit is not None:
+            meta["georef"] = georef_fit.to_dict()
         store.save_meta(scan_id, meta)
         meta["status"] = "processing"
         store.save_meta(scan_id, meta)
