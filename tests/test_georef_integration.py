@@ -77,6 +77,60 @@ def test_measurements_do_not_change_when_georeferenced(
     np.testing.assert_allclose(covers_b, covers_a, atol=0.002)
 
 
+def test_a_translation_to_utm_changes_nothing(scene: PointCloud, local_analysis: Analysis) -> None:
+    """Seven-digit coordinates cost no precision (the cloud keeps a precision offset):
+    a pure translation gives the same labels and the same measurements. Only a
+    rotation can change them, through the axis-aligned voxel grid (test above)."""
+    moved = georeference_cloud(scene, Georeference(translation=SITE.translation))
+    assert moved.offset[1] > 5_000_000
+    b = analyze(moved, AnalysisConfig())
+    np.testing.assert_array_equal(b.labels, local_analysis.labels)
+    for name in ("length", "width_top", "width_bottom", "depth_mean", "depth_max", "volume"):
+        assert getattr(b.geometry, name) == getattr(local_analysis.geometry, name), name
+    np.testing.assert_allclose(
+        [u.diameter_mm for u in b.utilities],
+        [u.diameter_mm for u in local_analysis.utilities],
+        rtol=0,
+        atol=1e-6,
+    )
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("scene_index", range(9))
+def test_rotation_changes_measurements_no_more_than_a_new_heading(scene_index: int) -> None:
+    """docs/GEOREFERENCING.md: georeferenced (rotated 37 and 128.3 deg and moved to
+    UTM), every benchmark scene keeps its pipe count and changes length, widths,
+    depths and covers by at most 2 mm, volume by 0.1 % and diameters by 1 mm."""
+    import inspect
+
+    from trenchtwin.bench import SCENES
+    from trenchtwin.synthetic import generate_trench
+
+    assert len(SCENES) == 9  # the document says "nine"
+    scene = SCENES[scene_index]
+    accepted = inspect.signature(generate_trench).parameters
+    cloud, _ = generate_trench(**{k: v for k, v in scene.items() if k in accepted})
+    base = analyze(cloud, AnalysisConfig())
+    for rotation in (37.0, 128.3):
+        placed = Georeference(rotation_deg=rotation, translation=SITE.translation)
+        moved = analyze(georeference_cloud(cloud, placed), AnalysisConfig())
+        for name in ("length", "width_top", "width_bottom", "depth_mean", "depth_max"):
+            a, b = getattr(base.geometry, name), getattr(moved.geometry, name)
+            assert b == pytest.approx(a, abs=0.002), (scene["name"], rotation, name)
+        assert moved.geometry.volume == pytest.approx(base.geometry.volume, rel=0.001)
+        assert len(moved.utilities) == len(base.utilities), (scene["name"], rotation)
+        np.testing.assert_allclose(
+            sorted(u.diameter_mm for u in moved.utilities),
+            sorted(u.diameter_mm for u in base.utilities),
+            atol=1.0,
+        )
+        np.testing.assert_allclose(
+            sorted(u.cover for u in moved.utilities),
+            sorted(u.cover for u in base.utilities),
+            atol=0.002,
+        )
+
+
 def test_world_outputs_are_map_coordinates(
     local_analysis: Analysis, georef_analysis: Analysis
 ) -> None:
@@ -90,15 +144,21 @@ def test_world_outputs_are_map_coordinates(
 
 
 def test_dxf_is_in_map_coordinates(local_analysis: Analysis, georef_analysis: Analysis) -> None:
+    """Layer-agnostic: the drawing's plan extents enclose the trench at its map
+    position and nothing is left at scan-local coordinates."""
     ezdxf = pytest.importorskip("ezdxf")
+    from ezdxf import bbox
+
     doc = ezdxf.read(io.StringIO(to_dxf(georef_analysis)))
-    outline = np.array(
-        [line.dxf.start for line in doc.modelspace().query('LINE[layer=="OUTLINE"]')]
-    )
-    expected = SITE.apply(local_analysis.geometry.outline + local_analysis.cloud.offset)
-    assert outline[:, 0].min() > 456_000
-    assert outline[:, 1].min() > 5_428_000
-    np.testing.assert_allclose(outline.mean(axis=0), expected[:-1].mean(axis=0), atol=0.02)
+    extents = bbox.extents(doc.modelspace())
+    assert extents.has_data
+    lo, hi = np.asarray(extents.extmin)[:2], np.asarray(extents.extmax)[:2]
+    outline = SITE.apply(local_analysis.geometry.outline + local_analysis.cloud.offset)[:, :2]
+    assert np.all(lo <= outline.min(axis=0) + 0.02)
+    assert np.all(hi >= outline.max(axis=0) - 0.02)
+    # Within 50 m of the trench: no entity at local (0, 0) or anywhere else off-site.
+    assert np.all(lo > outline.min(axis=0) - 50.0)
+    assert np.all(hi < outline.max(axis=0) + 50.0)
 
 
 def test_geojson_is_wgs84_of_the_map_position(georef_analysis: Analysis) -> None:
@@ -315,16 +375,28 @@ def test_api_control_points_as_text_field(client, tmp_path: Path, scene: PointCl
     assert r.json()["crs"] is None
 
 
-def test_api_rejects_invalid_control_points(client, tmp_path: Path, scene: PointCloud) -> None:
+@pytest.mark.parametrize(
+    ("csv_text", "message"),
+    [
+        ("x,y,e,n\n0,0,1,1\n5,0.0,6,1\n10,0,11,1\n", "collinear"),
+        ("x,y,e,n\n0,0,1,1\n5,0,6,1x\n", "data row 2, column n: '1x' is not a number"),
+    ],
+)
+def test_api_rejects_invalid_control_points_before_storing_anything(
+    client, tmp_path: Path, scene: PointCloud, monkeypatch: pytest.MonkeyPatch, csv_text, message
+) -> None:
     from trenchtwin.api import _store as store
 
-    r = _upload(client, tmp_path, scene, "x,y,e,n\n0,0,1,1\n5,0.0,6,1\n10,0,11,1\n")
+    stored: list[str] = []
+    monkeypatch.setattr(store, "save_source", lambda *args: stored.append("source"))
+    r = _upload(client, tmp_path, scene, csv_text)
     assert r.status_code == 422
     error = r.json()["detail"]["error"]
     assert error["code"] == "invalid_control_points"
-    assert "collinear" in error["message"]
+    assert message in error["message"]
     assert str(tmp_path) not in error["message"]
-    assert store.list_scans() == []  # nothing half-created is left behind
+    assert stored == []  # rejected before the upload is written
+    assert store.list_scans() == []
 
 
 def test_api_limits_control_point_size(client, tmp_path: Path, scene: PointCloud) -> None:

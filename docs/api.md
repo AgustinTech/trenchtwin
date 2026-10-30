@@ -14,9 +14,9 @@ Errors use one shape with a human-readable message that the viewer shows verbati
 | 400 | `invalid_config`, `invalid_crs`, `bad_request` |
 | 404 | `scan_not_found`, `export_not_found` |
 | 409 | `scan_not_ready` (export/points requested before analysis finished) |
-| 413 | `upload_too_large` |
+| 413 | `upload_too_large`, `invalid_control_points` (control-point file over 64 KB) |
 | 415 | `unsupported_format` |
-| 422 | `analysis_failed` (from `AnalysisError`), `unreadable_cloud` (from `CloudFormatError`) |
+| 422 | `analysis_failed` (from `AnalysisError`), `unreadable_cloud` (from `CloudFormatError`), `invalid_control_points` (control points that cannot be parsed or fitted; the message names the row and column or the geometric problem) |
 
 ## Scan lifecycle
 
@@ -42,6 +42,9 @@ viewer polls every 500 ms) until `done` or `failed` (`error` holds the message).
 ```
 
 `qa_status` and `metrics` are `null` until `status == "done"`.
+A scan uploaded with control points also has a `georef` member: the control-point fit, the
+same object as `analysis.georef` (see [GEOREFERENCING.md](GEOREFERENCING.md)). Scans without
+control points have no `georef` member in the summary and `"georef": null` in the analysis.
 
 ## Endpoints
 
@@ -50,12 +53,12 @@ viewer polls every 500 ms) until `done` or `failed` (`error` holds the message).
 | GET | `/api/health` | `{"status": "ok", "version": "0.2.0"}` |
 | GET | `/api/config/defaults` | Default `AnalysisConfig` as JSON (nested `qa`). |
 | GET | `/api/scenarios` | Synthetic demo scenarios: `[{"id": "basic", "title": "...", "description": "..."}]` |
-| POST | `/api/scans` | Multipart upload. Fields: `file` (required; `.xyz .txt .csv .pts .ply .las .laz`), `name` (optional), `crs` (optional, e.g. `EPSG:25830`), `config` (optional JSON string, partial `AnalysisConfig`). → `202` scan summary. |
+| POST | `/api/scans` | Multipart upload. Fields: `file` (required; `.xyz .txt .csv .pts .ply .las .laz`), `name` (optional), `crs` (optional, e.g. `EPSG:25830`), `config` (optional JSON string, partial `AnalysisConfig`), `control_points` (optional CSV file or text, UTF-8, at most 64 KB: georeferences the cloud on upload, `crs` then labels the map coordinates; format in [GEOREFERENCING.md](GEOREFERENCING.md)). → `202` scan summary. |
 | POST | `/api/scans/demo` | JSON body `{"scenario": "basic", "name": null}` → `202` scan summary. |
 | GET | `/api/scans` | Scan summaries, newest first. |
-| GET | `/api/scans/{id}` | Scan summary plus `"analysis"` (output of `analysis_to_dict`, without labels) when done. |
+| GET | `/api/scans/{id}` | Scan summary plus `"analysis"` (output of `analysis_to_dict`, without labels) when done. World coordinates in it are map coordinates when the scan was georeferenced. |
 | DELETE | `/api/scans/{id}` | `204`. |
-| POST | `/api/scans/{id}/analyze` | Re-run analysis with a new partial config (JSON body, same shape as `config`). → `202` summary. |
+| POST | `/api/scans/{id}/analyze` | Re-run analysis with a new partial config (JSON body, same shape as `config`); a georeference from the upload is kept. → `202` summary. |
 | GET | `/api/scans/{id}/points` | Binary point buffer for the viewer (see below). Query: `max_points` (default 1 000 000, max 5 000 000). |
 | GET | `/api/scans/{id}/section` | Cross-section at an arbitrary station. Query: `station` (m), `half_width` (m, default 0.05; currently accepted but not used by the handler). Returns the stored cross-section closest to `station` → `{"station", "points": [[offset, z], …], "ground_z", "floor_z", "top_width", "bottom_width", "depth", "utilities": [{"id", "offset", "z", "radius"}]}` in LOCAL coordinates (same as `CrossSection`), utilities with a station within 2 m of the requested one, with their circle centre in section coordinates. |
 | GET | `/api/scans/{id}/exports/{name}` | Downloads, `Content-Disposition: attachment` with a filename derived from the scan name. |

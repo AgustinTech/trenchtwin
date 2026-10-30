@@ -10,7 +10,7 @@ import struct
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
@@ -21,6 +21,9 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from trenchtwin import __version__
 from trenchtwin.api import _store as store
 from trenchtwin.config import AnalysisConfig
+
+if TYPE_CHECKING:
+    from trenchtwin.georef import GeorefFit
 
 _EXECUTOR = ThreadPoolExecutor(max_workers=4)
 
@@ -88,9 +91,14 @@ async def _analyze_async(scan_id: str, config: AnalysisConfig) -> None:
 _MAX_CONTROL_POINTS_BYTES = 64 * 1024
 
 
-async def _control_points_field(field: object) -> str | None:
-    """Text of the optional ``control_points`` form field (an uploaded CSV file or a
-    plain text field), or ``None`` when it is absent or empty."""
+async def _control_points_fit(field: object, crs: str | None) -> GeorefFit | None:
+    """Georeferencing fit of the optional ``control_points`` form field (an uploaded
+    CSV file or a plain text field), or ``None`` when it is absent or empty.
+
+    The fit needs only the control points, so a bad file is rejected (``413`` /
+    ``422 invalid_control_points``) before anything is stored. ``crs`` labels the
+    map coordinates; it is normalised like :func:`~trenchtwin.io.read_cloud` does.
+    """
     if field is None:
         return None
     if isinstance(field, StarletteUploadFile):
@@ -107,7 +115,16 @@ async def _control_points_field(field: object) -> str | None:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise _err("invalid_control_points", "Control points must be UTF-8 text.", 422) from None
-    return text if text.strip() else None
+    if not text.strip():
+        return None
+
+    from trenchtwin.georef import fit_control_points, parse_control_points
+    from trenchtwin.io._crs import normalize_crs
+
+    try:
+        return fit_control_points(parse_control_points(text), crs=normalize_crs(crs))
+    except ValueError as exc:  # messages name rows and columns, never paths
+        raise _err("invalid_control_points", str(exc), 422) from None
 
 
 # ---------------------------------------------------------------------------
@@ -222,14 +239,14 @@ def create_app() -> FastAPI:
                 raise _err("upload_too_large", f"Upload exceeds {store._MAX_MB} MB.", 413)
             chunks.append(chunk)
         data = b"".join(chunks)
-        control_points_text = await _control_points_field(form.get("control_points"))
+        crs_str = str(form.get("crs") or "") or None
+        georef_fit = await _control_points_fit(form.get("control_points"), crs_str)
 
         scan_id = store.new_id()
         store.scan_dir(scan_id).mkdir(parents=True, exist_ok=True)
         source_path = store.save_source(scan_id, data, suffix)
 
         name = str(form.get("name") or file.filename or scan_id)
-        crs_str = str(form.get("crs") or "") or None
         config_str = str(form.get("config") or "") or None
 
         try:
@@ -237,22 +254,9 @@ def create_app() -> FastAPI:
         except Exception:
             raise _err("unreadable_cloud", "Could not read the uploaded file.", 422) from None
 
-        georef_fit = None
-        if control_points_text is not None:
-            from trenchtwin.georef import (
-                fit_control_points,
-                georeference_cloud,
-                parse_control_points,
-            )
+        if georef_fit is not None:  # into map coordinates; the file's own CRS no longer applies
+            from trenchtwin.georef import georeference_cloud
 
-            try:
-                georef_fit = fit_control_points(
-                    parse_control_points(control_points_text),
-                    crs=cloud.crs if crs_str else None,
-                )
-            except ValueError as exc:
-                store.delete_scan(scan_id)
-                raise _err("invalid_control_points", str(exc), 422) from None
             cloud = georeference_cloud(cloud, georef_fit)
 
         store.save_cloud_npz(scan_id, cloud)
