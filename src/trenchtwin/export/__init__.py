@@ -1,4 +1,4 @@
-"""Analysis exports: JSON, GeoJSON, DXF (R2000 with ezdxf, R12 fallback), CSV."""
+"""Analysis exports: JSON, GeoJSON, as-built DXF (R2018 via ezdxf), CSV."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 
+from trenchtwin.export._dxf import to_dxf
 from trenchtwin.model import (
     Analysis,
     CloudSummary,
@@ -422,134 +423,6 @@ def to_geojson(analysis: Analysis) -> dict[str, Any]:
             "crs": crs,
         },
     }
-
-
-# ---------------------------------------------------------------------------
-# DXF (R2000 via ezdxf, R12 fallback)
-# ---------------------------------------------------------------------------
-
-
-def to_dxf(analysis: Analysis) -> str:
-    """AutoCAD DXF ASCII drawing in world coordinates.
-
-    Uses DXF R2000 via ezdxf when available, otherwise falls back to a minimal
-    DXF R12 ASCII writer.
-    """
-    try:
-        import ezdxf  # noqa: F401
-
-        return _to_dxf_ezdxf(analysis)
-    except ImportError:
-        return _to_dxf_raw(analysis)
-
-
-def _to_dxf_ezdxf(analysis: Analysis) -> str:
-    import ezdxf
-
-    doc = ezdxf.new("R2000")
-    msp = doc.modelspace()
-    offset = np.asarray(analysis.cloud.offset)
-
-    for layer in ("OUTLINE", "CENTERLINE", "UTILITIES"):
-        doc.layers.add(layer)
-
-    g = analysis.geometry
-
-    # Outline
-    outline_world = g.outline + offset
-    pts = [(float(p[0]), float(p[1]), float(p[2])) for p in outline_world]
-    for i in range(len(pts) - 1):
-        msp.add_line(pts[i], pts[i + 1], dxfattribs={"layer": "OUTLINE"})
-
-    # Centerline
-    cl_world = g.centerline + offset
-    for i in range(len(cl_world) - 1):
-        p1 = tuple(float(x) for x in cl_world[i])
-        p2 = tuple(float(x) for x in cl_world[i + 1])
-        msp.add_line(p1, p2, dxfattribs={"layer": "CENTERLINE"})
-
-    # Utilities
-    for u in analysis.utilities:
-        ap = u.axis_point + offset
-        msp.add_circle(
-            center=(float(ap[0]), float(ap[1]), float(ap[2])),
-            radius=float(u.radius),
-            dxfattribs={"layer": "UTILITIES"},
-        )
-
-    buf = io.StringIO()
-    doc.write(buf)
-    return buf.getvalue()
-
-
-def _to_dxf_raw(analysis: Analysis) -> str:
-    """Minimal DXF R12 ASCII without ezdxf."""
-    lines: list[str] = []
-    offset = np.asarray(analysis.cloud.offset)
-    g = analysis.geometry
-
-    def ln(code: int, value: object) -> None:
-        lines.append(f"{code:3d}\n{value}")
-
-    # Header
-    ln(0, "SECTION")
-    ln(2, "HEADER")
-    ln(0, "ENDSEC")
-    ln(0, "SECTION")
-    ln(2, "TABLES")
-    ln(0, "TABLE")
-    ln(2, "LAYER")
-    ln(70, 3)
-    for lyr in ("OUTLINE", "CENTERLINE", "UTILITIES"):
-        ln(0, "LAYER")
-        ln(2, lyr)
-        ln(70, 0)
-        ln(62, 7)
-        ln(6, "CONTINUOUS")
-    ln(0, "ENDTAB")
-    ln(0, "ENDSEC")
-    ln(0, "SECTION")
-    ln(2, "ENTITIES")
-
-    # Outline as polyline
-    outline_w = g.outline + offset
-    ln(0, "POLYLINE")
-    ln(8, "OUTLINE")
-    ln(66, 1)
-    ln(70, 1)
-    for pt in outline_w:
-        ln(0, "VERTEX")
-        ln(8, "OUTLINE")
-        ln(10, f"{pt[0]:.4f}")
-        ln(20, f"{pt[1]:.4f}")
-        ln(30, f"{pt[2]:.4f}")
-    ln(0, "SEQEND")
-
-    # Centerline as lines
-    cl_w = g.centerline + offset
-    for i in range(len(cl_w) - 1):
-        ln(0, "LINE")
-        ln(8, "CENTERLINE")
-        ln(10, f"{cl_w[i, 0]:.4f}")
-        ln(20, f"{cl_w[i, 1]:.4f}")
-        ln(30, f"{cl_w[i, 2]:.4f}")
-        ln(11, f"{cl_w[i + 1, 0]:.4f}")
-        ln(21, f"{cl_w[i + 1, 1]:.4f}")
-        ln(31, f"{cl_w[i + 1, 2]:.4f}")
-
-    # Utilities as circles
-    for u in analysis.utilities:
-        ap = u.axis_point + offset
-        ln(0, "CIRCLE")
-        ln(8, "UTILITIES")
-        ln(10, f"{ap[0]:.4f}")
-        ln(20, f"{ap[1]:.4f}")
-        ln(30, f"{ap[2]:.4f}")
-        ln(40, f"{u.radius:.4f}")
-
-    ln(0, "ENDSEC")
-    ln(0, "EOF")
-    return "\n".join(lines) + "\n"
 
 
 # ---------------------------------------------------------------------------

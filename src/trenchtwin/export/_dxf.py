@@ -1,0 +1,629 @@
+"""As-built DXF drawing (AutoCAD R2018, metres, world coordinates) via ezdxf.
+
+Modelspace holds a 2-D plan of the trench at elevation 0 (top edge, floor
+edge, axis with stations, pipes, section cut line, dimensions, labels and a
+north arrow), the cross-section A-A as a block reference beside the plan, a
+title block with the measurements and the QA result, and the true 3-D geometry
+(top edge, invert line, pipe axes at their measured elevations) on separate
+``TT_3D_*`` layers, so the file serves both drafting and 3-D/BIM use.
+"""
+
+from __future__ import annotations
+
+import io
+import math
+import re
+from collections.abc import Iterable, Sequence
+from typing import Any
+
+import ezdxf
+import numpy as np
+from ezdxf import bbox, zoom
+from ezdxf.document import Drawing
+from ezdxf.enums import TextEntityAlignment
+from ezdxf.layouts import BaseLayout
+
+from trenchtwin.asbuilt import PipeView, SectionView, TrenchView, build_view, format_station
+from trenchtwin.model import Analysis, FloatArray, Status
+
+__all__ = ["DXF_LAYERS", "SECTION_BLOCK", "station_step", "to_dxf"]
+
+#: Layer name -> (ACI colour, linetype, lineweight in 1/100 mm, description).
+DXF_LAYERS: dict[str, tuple[int, str, int, str]] = {
+    "TT_TRENCH_TOP": (7, "Continuous", 50, "Trench top edge (plan)"),
+    "TT_TRENCH_FLOOR": (8, "DASHED", 25, "Trench floor edge (plan, hidden)"),
+    "TT_AXIS": (1, "CENTER", 18, "Trench axis"),
+    "TT_STATIONS": (7, "Continuous", 18, "Station ticks and labels"),
+    "TT_PIPE": (5, "Continuous", 35, "Pipe outlines (plan and section)"),
+    "TT_PIPE_AXIS": (5, "CENTER", 18, "Pipe axes (plan)"),
+    "TT_PIPE_HATCH": (5, "Continuous", 13, "Pipes cut by the section"),
+    "TT_SECTION": (7, "Continuous", 50, "Cross-section profile"),
+    "TT_SECTION_POINTS": (8, "Continuous", 13, "Scanned points in the section slice"),
+    "TT_SECTION_MARK": (1, "DASHDOT", 35, "Section cut line in plan"),
+    "TT_DIMENSIONS": (3, "Continuous", 18, "Dimensions"),
+    "TT_TEXT": (7, "Continuous", 18, "Labels"),
+    "TT_TITLE": (7, "Continuous", 25, "Title block and north arrow"),
+    "TT_3D_TRENCH": (6, "Continuous", 18, "3-D top edge and invert line, true elevations"),
+    "TT_3D_PIPES": (5, "Continuous", 18, "3-D pipe axes, true elevations"),
+}
+SECTION_BLOCK = "TT_SECTION_A"
+_DIMSTYLE = "TT"
+_MAX_QA_LINES = 12
+_STATUS_ORDER = {Status.FAIL: 0, Status.WARN: 1, Status.PASS: 2}
+
+
+# ---------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------
+
+
+def _clean(text: object, limit: int = 160) -> str:
+    """Single-line printable TEXT content (no control characters)."""
+    out = re.sub(r"[\x00-\x1f\x7f]", " ", str(text))
+    out = " ".join(out.split())
+    return out if len(out) <= limit else out[: limit - 3] + "..."
+
+
+def _readable_deg(dx: float, dy: float) -> float:
+    """Rotation (degrees) along (dx, dy) that never reads upside down."""
+    ang = math.degrees(math.atan2(dy, dx))
+    if ang > 90.0 + 1e-9:
+        ang -= 180.0
+    elif ang <= -90.0 + 1e-9:
+        ang += 180.0
+    return ang
+
+
+def _xy(p: FloatArray) -> tuple[float, float]:
+    return float(p[0]), float(p[1])
+
+
+class _Sheet:
+    """Thin wrapper that tags every entity with a layer and keeps text sizes in one place."""
+
+    def __init__(self, layout: BaseLayout, th: float) -> None:
+        self.layout = layout
+        self.th = th
+
+    def text(
+        self,
+        text: str,
+        xy: tuple[float, float],
+        *,
+        layer: str = "TT_TEXT",
+        height: float | None = None,
+        rotation: float = 0.0,
+        align: TextEntityAlignment = TextEntityAlignment.LEFT,
+    ) -> None:
+        entity = self.layout.add_text(
+            _clean(text),
+            height=height or self.th,
+            rotation=rotation,
+            dxfattribs={"layer": layer},
+        )
+        entity.set_placement(xy, align=align)
+
+    def line(self, a: Sequence[float], b: Sequence[float], layer: str) -> None:
+        self.layout.add_line(tuple(a), tuple(b), dxfattribs={"layer": layer})
+
+    def poly(self, pts: Iterable[Sequence[float]], layer: str, *, close: bool = False) -> None:
+        self.layout.add_lwpolyline(
+            [(float(p[0]), float(p[1])) for p in pts],
+            format="xy",
+            close=close,
+            dxfattribs={"layer": layer},
+        )
+
+
+def _dim_override(th: float) -> dict[str, Any]:
+    return {"dimtxt": th, "dimasz": 0.8 * th, "dimexe": 0.6 * th, "dimexo": 0.4 * th}
+
+
+def _setup_document(th: float) -> Drawing:
+    doc = ezdxf.new("R2018", setup=True, units=6)  # 6 = metres
+    doc.header["$MEASUREMENT"] = 1  # metric
+    doc.header["$LUNITS"] = 2  # decimal
+    doc.header["$LUPREC"] = 3
+    # setup=True linetype patterns are ~5 units long; scale them to the drawing.
+    doc.header["$LTSCALE"] = round(4.0 * th / 5.08, 4)
+    for name, (color, linetype, lineweight, description) in DXF_LAYERS.items():
+        layer = doc.layers.add(name, color=color, linetype=linetype, lineweight=lineweight)
+        layer.description = description
+        if name.startswith("TT_3D_"):
+            layer.off()  # coincides with the plan in top view; switch on for 3-D use
+    style = doc.dimstyles.duplicate_entry("EZDXF", _DIMSTYLE)
+    style.dxf.dimlfac = 1.0  # EZDXF measures metres in centimetres; we label metres
+    style.dxf.dimdec = 2
+    style.dxf.dimzin = 0  # keep trailing zeros: 1.20 m, not 1.2 m
+    style.dxf.dimtad = 1  # text above the dimension line
+    style.dxf.dimblk = ""  # closed filled arrows
+    style.dxf.dimtxt = th
+    style.dxf.dimasz = 0.8 * th
+    style.dxf.dimgap = 0.25 * th
+    style.dxf.dimexe = 0.6 * th
+    style.dxf.dimexo = 0.4 * th
+    style.dxf.dimtxsty = "OpenSans"
+    return doc
+
+
+def _capsule(a: FloatArray, b: FloatArray, r: float) -> list[tuple[float, float, float]] | None:
+    """Closed outline (x, y, bulge) of a 2-D capsule around segment a-b; None if a == b."""
+    d = b - a
+    n = float(np.linalg.norm(d))
+    if n < 1e-6:
+        return None
+    d /= n
+    nrm = np.array([-d[1], d[0]]) * r
+    # Clockwise ring: straight top, semicircle round b, straight bottom, semicircle round a.
+    return [
+        (*_xy(a + nrm), 0.0),
+        (*_xy(b + nrm), -1.0),
+        (*_xy(b - nrm), 0.0),
+        (*_xy(a - nrm), -1.0),
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Plan
+# ---------------------------------------------------------------------------
+
+
+def _plan(sheet: _Sheet, view: TrenchView) -> None:
+    th, L = sheet.th, view.length
+    wt2, wb2 = 0.5 * view.width_top, 0.5 * view.width_bottom
+
+    def w(s: float, o: float) -> tuple[float, float]:
+        return _xy(view.world_xy(s, o))
+
+    def rect(half: float) -> list[tuple[float, float]]:
+        return [w(0.0, -half), w(L, -half), w(L, half), w(0.0, half)]
+
+    sheet.poly(rect(wt2), "TT_TRENCH_TOP", close=True)
+    if abs(wt2 - wb2) > 0.0025:
+        sheet.poly(rect(wb2), "TT_TRENCH_FLOOR", close=True)
+    sheet.line(w(-2.0 * th, 0.0), w(L + 2.0 * th, 0.0), "TT_AXIS")
+
+    # Stations: ticks on the axis, labels along the axis on the right (-v) side.
+    rot = _readable_deg(float(view.u[0]), float(view.u[1]))
+    step, decimals = station_step(L, 0.8 * th)
+    label_o = -(view.half_lateral + 1.8 * th)
+    for s in np.arange(0.0, L + 1e-6, step):
+        sheet.line(w(s, -0.6 * th), w(s, 0.6 * th), "TT_STATIONS")
+        sheet.text(
+            format_station(float(s), decimals),
+            w(s, label_o),
+            layer="TT_STATIONS",
+            height=0.8 * th,
+            rotation=rot,
+            align=TextEntityAlignment.MIDDLE_CENTER,
+        )
+    if L > 0 and (L % step) > 1e-6:  # always mark the end station
+        sheet.line(w(L, -0.6 * th), w(L, 0.6 * th), "TT_STATIONS")
+
+    for p in view.pipes:
+        _plan_pipe(sheet, view, p, avoid_station=view.section.station)
+
+    # Section cut line A-A with its letters outside the trench.
+    # The letters sit beyond the station labels (-v) and the length dimension (+v).
+    sa = view.section.station
+    hl = view.half_lateral
+    sheet.line(w(sa, -(hl + 3.3 * th)), w(sa, hl + 4.9 * th), "TT_SECTION_MARK")
+    for o in (-(hl + 4.3 * th), hl + 5.8 * th):
+        sheet.text(
+            "A",
+            w(sa, o),
+            layer="TT_SECTION_MARK",
+            height=1.4 * th,
+            rotation=rot,
+            align=TextEntityAlignment.MIDDLE_CENTER,
+        )
+
+    # Dimensions: length along the left (+v) side, top width before station 0.
+    lo, _ = view.station_range
+    if L > 1e-3:
+        sheet.layout.add_aligned_dim(
+            p1=w(0.0, wt2),
+            p2=w(L, wt2),
+            distance=view.half_lateral - wt2 + 3.0 * th,
+            text="<> m",
+            dimstyle=_DIMSTYLE,
+            override=_dim_override(th),
+            dxfattribs={"layer": "TT_DIMENSIONS"},
+        ).render()
+    if wt2 > 1e-3:
+        sheet.layout.add_aligned_dim(
+            p1=w(0.0, -wt2),
+            p2=w(0.0, wt2),
+            distance=(0.0 - lo) + 3.0 * th,
+            text="<> m",
+            dimstyle=_DIMSTYLE,
+            override=_dim_override(th),
+            dxfattribs={"layer": "TT_DIMENSIONS"},
+        ).render()
+
+
+def station_step(length: float, text_height: float) -> tuple[float, int]:
+    """Station label spacing and decimals so that ``0+000`` labels never touch.
+
+    A label is about ``0.7 * height`` per character (the CAD fonts are wider
+    than that only for capitals); one and a half label widths are kept free.
+    """
+    for step in (0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0):
+        decimals = 0 if step >= 1 else 1
+        chars = 5 + (decimals + 1 if decimals else 0)
+        if step >= 1.5 * 0.7 * text_height * chars and length / step <= 10:
+            return step, decimals
+    return 100.0, 0
+
+
+def _plan_pipe(sheet: _Sheet, view: TrenchView, p: PipeView, avoid_station: float) -> None:
+    th = sheet.th
+    a = view.world_xy(p.s0, p.o0)
+    b = view.world_xy(p.s1, p.o1)
+    sheet.line(_xy(a), _xy(b), "TT_PIPE_AXIS")
+    ring = _capsule(a, b, p.radius)
+    if ring is None:
+        sheet.layout.add_circle(_xy(a), p.radius, dxfattribs={"layer": "TT_PIPE"})
+        d = np.asarray(view.u)
+    else:
+        sheet.layout.add_lwpolyline(ring, format="xyb", close=True, dxfattribs={"layer": "TT_PIPE"})
+        d = (b - a) / float(np.linalg.norm(b - a))
+    label = f"{p.id} %%c{p.diameter_mm:.0f} mm  cover {p.cover:.2f} m"
+    if p.is_longitudinal:
+        # Beside the pipe, away from the trench axis, at the quarter point farther
+        # from the section cut line so that label and cut line never cross.
+        nrm = np.array([-d[1], d[0]])
+        s_q1, s_q3 = (p.s0 + t * (p.s1 - p.s0) for t in (0.25, 0.75))
+        t = 0.25 if abs(s_q1 - avoid_station) >= abs(s_q3 - avoid_station) else 0.75
+        side = 1.0 if float(nrm @ view.v) * (1.0 if p.o_mid >= 0 else -1.0) >= 0 else -1.0
+        sheet.text(
+            label,
+            _xy(a + t * (b - a) + side * nrm * (p.radius + 0.75 * th)),
+            height=0.8 * th,
+            rotation=_readable_deg(float(d[0]), float(d[1])),
+            align=TextEntityAlignment.MIDDLE_CENTER,
+        )
+        return
+    # Transverse pipes are short in plan: write the label along the trench axis,
+    # starting just up-station of the pipe, halfway between axis and left edge.
+    rot = _readable_deg(float(view.u[0]), float(view.u[1]))
+    reads_up_station = (
+        math.cos(math.radians(rot)) * view.u[0] + math.sin(math.radians(rot)) * view.u[1] > 0
+    )
+    gap = p.radius / max(math.sin(math.radians(p.crossing_angle_deg)), 0.5) + 0.6 * th
+    sheet.text(
+        label,
+        _xy(view.world_xy(p.s_mid + gap, 0.25 * view.width_top)),
+        height=0.8 * th,
+        rotation=rot,
+        align=TextEntityAlignment.MIDDLE_LEFT
+        if reads_up_station
+        else TextEntityAlignment.MIDDLE_RIGHT,
+    )
+
+
+def _north_arrow(sheet: _Sheet, at: tuple[float, float], georeferenced: bool) -> None:
+    th = sheet.th
+    x, y = at
+    size = 3.0 * th
+    sheet.poly(
+        [
+            (x - 0.4 * size, y - 0.5 * size),
+            (x, y + 0.5 * size),
+            (x + 0.4 * size, y - 0.5 * size),
+            (x, y - 0.2 * size),
+        ],
+        "TT_TITLE",
+        close=True,
+    )
+    sheet.layout.add_solid(
+        [(x, y + 0.5 * size), (x + 0.4 * size, y - 0.5 * size), (x, y - 0.2 * size)],
+        dxfattribs={"layer": "TT_TITLE"},
+    )
+    sheet.text(
+        "N" if georeferenced else "+Y",
+        (x, y + 0.5 * size + 0.4 * th),
+        layer="TT_TITLE",
+        height=1.2 * th,
+        align=TextEntityAlignment.BOTTOM_CENTER,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Cross-section block
+# ---------------------------------------------------------------------------
+
+
+def _section_block(doc: Drawing, view: TrenchView, th: float) -> None:
+    """Block in section coordinates: x = -offset (looking up-station), y = z - ground on axis."""
+    blk = doc.blocks.new(name=SECTION_BLOCK)
+    sheet = _Sheet(blk, th)
+    sec: SectionView = view.section
+    wt2, wb2, d = 0.5 * view.width_top, 0.5 * view.width_bottom, sec.depth
+    ext = max(0.6, 0.6 * view.width_top)
+    x_reach = max(wt2, view.half_lateral) + ext
+
+    profile = [(-x_reach, 0.0), (-wt2, 0.0), (-wb2, -d), (wb2, -d), (wt2, 0.0), (x_reach, 0.0)]
+    sheet.poly(profile, "TT_SECTION")
+    keep = np.abs(sec.points[:, 0]) <= x_reach if len(sec.points) else np.zeros(0, bool)
+    for x, y in sec.points[keep]:
+        blk.add_point((float(x), float(y)), dxfattribs={"layer": "TT_SECTION_POINTS"})
+
+    for p in view.pipes:
+        if p.spans_station(sec.station):
+            _section_pipe(sheet, sec, p)
+
+    over = _dim_override(th)
+    if wt2 > 1e-3:
+        blk.add_linear_dim(
+            base=(0.0, 2.5 * th),
+            p1=(-wt2, 0.0),
+            p2=(wt2, 0.0),
+            text="<> m",
+            dimstyle=_DIMSTYLE,
+            override=over,
+            dxfattribs={"layer": "TT_DIMENSIONS"},
+        ).render()
+    if wb2 > 1e-3 and abs(wt2 - wb2) > 0.0025 and d > 1e-3:
+        blk.add_linear_dim(
+            base=(0.0, -d - 2.5 * th),
+            p1=(-wb2, -d),
+            p2=(wb2, -d),
+            text="<> m",
+            dimstyle=_DIMSTYLE,
+            override=over,
+            dxfattribs={"layer": "TT_DIMENSIONS"},
+        ).render()
+    if d > 1e-3:
+        blk.add_linear_dim(
+            base=(max(wt2, wb2) + 3.0 * th, -0.5 * d),
+            p1=(wt2, 0.0),
+            p2=(wb2, -d),
+            angle=90,
+            text="<> m",
+            dimstyle=_DIMSTYLE,
+            override=over,
+            dxfattribs={"layer": "TT_DIMENSIONS"},
+        ).render()
+
+    title_y = 2.5 * th + 2.5 * th
+    sheet.text(
+        f"SECTION A-A  station {format_station(sec.station)}",
+        (-x_reach, title_y + 1.6 * th),
+        height=1.3 * th,
+    )
+    sheet.text(
+        "Looking in the direction of increasing station"
+        + ("; dots: scanned points" if sec.measured else ""),
+        (-x_reach, title_y),
+        height=0.75 * th,
+    )
+    y = -max(d, 0.0) - 5.0 * th
+    gz = sec.ground_z
+    sheet.text(
+        f"Ground {gz + float(view.offset[2]):.3f}  floor {sec.floor_z + float(view.offset[2]):.3f}"
+        f"  depth {d:.2f} m",
+        (-x_reach, y),
+        height=0.75 * th,
+    )
+    for p in view.pipes:
+        y -= 1.3 * th
+        if p.spans_station(sec.station):
+            o, _ = p.at_station(sec.station)
+            where = f"offset {o:+.2f} m, cut by A-A"
+        else:
+            where = f"at {format_station(p.s_mid)}, not cut by A-A"
+        sheet.text(
+            f"{p.id}  %%c{p.diameter_mm:.0f} mm  cover {p.cover:.2f} m  ({where})",
+            (-x_reach, y),
+            height=0.75 * th,
+        )
+
+
+def _section_pipe(sheet: _Sheet, sec: SectionView, p: PipeView) -> None:
+    """A pipe cut by the section: hatched circle, or a hatched band when it lies in the plane.
+
+    A pipe crossing the section obliquely is drawn with its true radius at the cut
+    point; one lying in the section plane (perpendicular crossing) as the band it
+    projects to.
+    """
+    blk, th = sheet.layout, sheet.th
+    o, z = p.at_station(sec.station)
+    centre = np.array([-o, z - sec.ground_z])
+    ring = None
+    if abs(p.s1 - p.s0) < p.radius:  # lies in the section plane
+        a = np.array([-p.o0, p.z0 - sec.ground_z])
+        b = np.array([-p.o1, p.z1 - sec.ground_z])
+        ring = _capsule(a, b, p.radius)
+    hatch = blk.add_hatch(color=256, dxfattribs={"layer": "TT_PIPE_HATCH"})
+    hatch.set_pattern_fill("ANSI31", scale=max(p.radius / 3.0, 0.004) / 3.175)
+    if ring is None:
+        blk.add_circle(_xy(centre), p.radius, dxfattribs={"layer": "TT_PIPE"})
+        hatch.paths.add_edge_path().add_arc(_xy(centre), p.radius, 0.0, 360.0)
+        right = float(centre[0]) + p.radius
+    else:
+        blk.add_lwpolyline(ring, format="xyb", close=True, dxfattribs={"layer": "TT_PIPE"})
+        hatch.paths.add_polyline_path(ring, is_closed=True)
+        right = max(r[0] for r in ring) + p.radius
+    sheet.text(
+        p.id,
+        (right + 0.3 * th, float(centre[1])),
+        height=0.75 * th,
+        align=TextEntityAlignment.MIDDLE_LEFT,
+    )
+    crown = float(centre[1]) + p.radius
+    if crown < -1e-3:
+        blk.add_linear_dim(
+            base=(float(centre[0]), 0.5 * crown),
+            p1=(float(centre[0]), crown),
+            p2=(float(centre[0]), 0.0),
+            angle=90,
+            text=f"{p.cover:.2f} m",
+            dimstyle=_DIMSTYLE,
+            override=_dim_override(0.75 * th),
+            dxfattribs={"layer": "TT_DIMENSIONS"},
+        ).render()
+
+
+# ---------------------------------------------------------------------------
+# 3-D layers and title block
+# ---------------------------------------------------------------------------
+
+
+def _three_d(msp: BaseLayout, analysis: Analysis, view: TrenchView) -> None:
+    off = view.offset
+    outline = np.asarray(analysis.geometry.outline, dtype=np.float64)
+    outline = outline[np.isfinite(outline).all(axis=1)] if outline.ndim == 2 else outline
+    if outline.ndim == 2 and len(outline) >= 3:
+        pts = outline + off
+        closed = bool(np.allclose(pts[0], pts[-1]))
+        msp.add_polyline3d(
+            [tuple(map(float, q)) for q in (pts[:-1] if closed else pts)],
+            close=True,
+            dxfattribs={"layer": "TT_3D_TRENCH"},
+        )
+    cl = np.asarray(analysis.geometry.centerline, dtype=np.float64)
+    if cl.ndim == 2 and len(cl) >= 2:
+        cl = cl[np.isfinite(cl).all(axis=1)] + off
+        if len(cl) >= 2:
+            msp.add_polyline3d(
+                [tuple(map(float, q)) for q in cl], dxfattribs={"layer": "TT_3D_TRENCH"}
+            )
+    for p in view.pipes:
+        a = np.r_[view.world_xy(p.s0, p.o0), p.z0 + off[2]]
+        b = np.r_[view.world_xy(p.s1, p.o1), p.z1 + off[2]]
+        msp.add_line(
+            tuple(map(float, a)), tuple(map(float, b)), dxfattribs={"layer": "TT_3D_PIPES"}
+        )
+
+
+def _title_lines(analysis: Analysis, view: TrenchView, title: str | None) -> list[str]:
+    g = analysis.geometry
+    zoff = float(view.offset[2])
+    crs = analysis.cloud.crs
+    coords = (
+        f"World coordinates {crs}, metres; elevations in the cloud's vertical datum"
+        if crs
+        else "Local scan coordinates, metres (not georeferenced)"
+    )
+    lines = [
+        f"Trench: length {g.length:.2f} m | top width {g.width_top:.2f} m | "
+        f"bottom width {g.width_bottom:.2f} m",
+        f"Depth: mean {g.depth_mean:.2f} m (min {g.depth_min:.2f}, max {g.depth_max:.2f}) | "
+        f"excavated volume {g.volume:.2f} m³ | floor slope {g.floor_slope_pct:+.2f} %",
+    ]
+    ps, pg, pf = view.profile_s, view.profile_ground, view.profile_floor
+    ok = np.isfinite(ps) & np.isfinite(pg) & np.isfinite(pf)
+    if ok.any():
+        i0, i1 = np.flatnonzero(ok)[[0, -1]]
+        lines.append(
+            f"Elevations: {format_station(float(ps[i0]))} ground {pg[i0] + zoff:.3f} / floor "
+            f"{pf[i0] + zoff:.3f} | {format_station(float(ps[i1]))} ground {pg[i1] + zoff:.3f} / "
+            f"floor {pf[i1] + zoff:.3f}"
+        )
+    if analysis.utilities:
+        lines.append(
+            "Utilities: "
+            + "; ".join(
+                f"{u.id} %%c{u.diameter_mm:.0f} mm at {format_station(u.station)}, "
+                f"cover {u.cover:.2f} m"
+                for u in analysis.utilities
+            )
+        )
+    else:
+        lines.append("Utilities: none detected")
+    counts = {s: sum(q.status is s for q in analysis.qa) for s in Status}
+    lines.append(
+        f"QA {analysis.status.value.upper()}: {counts[Status.PASS]} pass, "
+        f"{counts[Status.WARN]} warn, {counts[Status.FAIL]} fail"
+    )
+    issues = sorted(
+        (q for q in analysis.qa if q.status is not Status.PASS),
+        key=lambda q: _STATUS_ORDER[q.status],
+    )
+    for q in issues[:_MAX_QA_LINES]:
+        lines.append(f"   [{q.status.value.upper()}] {q.id}: {q.message}")
+    if len(issues) > _MAX_QA_LINES:
+        lines.append(f"   ... {len(issues) - _MAX_QA_LINES} more")
+    lines += [
+        coords,
+        f"Bearing of axis {view.bearing_deg:.1f} deg (clockwise from grid +Y) | "
+        f"{analysis.cloud.n_points:,} points | TrenchTwin {analysis.version}",
+        "True 3-D geometry on layers TT_3D_* (off by default).",
+        "Measured from a point cloud; accuracy validated on synthetic scenes only.",
+    ]
+    head = "TRENCHTWIN AS-BUILT" + (f" - {title}" if title else "")
+    return [head, *lines]
+
+
+def _title_block(sheet: _Sheet, lines: list[str], top_left: tuple[float, float]) -> None:
+    th = sheet.th
+    x, y = top_left
+    pad = 0.8 * th
+    cursor = y - pad - 1.4 * th
+    sheet.text(lines[0], (x + pad, cursor), layer="TT_TITLE", height=1.4 * th)
+    cursor -= 1.2 * th
+    for line in lines[1:]:
+        cursor -= 1.6 * th
+        sheet.text(line, (x + pad, cursor), layer="TT_TITLE")
+    longest = max(len(s) for s in lines)
+    width = max(longest * 0.68 * th + 2 * pad, 30 * th)
+    bottom = cursor - pad
+    sheet.poly([(x, y), (x + width, y), (x + width, bottom), (x, bottom)], "TT_TITLE", close=True)
+    sheet.line(
+        (x, y - pad - 1.4 * th - 0.8 * th), (x + width, y - pad - 1.4 * th - 0.8 * th), "TT_TITLE"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Public entry point
+# ---------------------------------------------------------------------------
+
+
+def to_dxf(analysis: Analysis, *, title: str | None = None) -> str:
+    """Return the as-built drawing as DXF R2018 text (UTF-8 content, metres, world XY).
+
+    Layers are listed in :data:`DXF_LAYERS`. The plan lies at elevation 0; true
+    elevations are on the ``TT_3D_*`` layers and in the title block. The section
+    block :data:`SECTION_BLOCK` is inserted at 1:1 to the right of the plan.
+    """
+    view = build_view(analysis)
+    lo, hi = view.station_range
+    extent = max(hi - lo, 2.0 * view.half_lateral, 1.0)
+    th = float(np.clip(0.012 * extent, 0.05, 0.5))
+
+    doc = _setup_document(th)
+    doc.header.custom_vars.append("Generator", f"TrenchTwin {analysis.version}")
+    doc.header.custom_vars.append("CRS", analysis.cloud.crs or "local")
+    doc.header.custom_vars.append("QA", analysis.status.value)
+    msp = doc.modelspace()
+    sheet = _Sheet(msp, th)
+
+    _plan(sheet, view)
+    plan_box = bbox.extents(msp)
+    _section_block(doc, view, th)
+    blk_box = bbox.extents(doc.blocks.get(SECTION_BLOCK))
+    margin = 6.0 * th
+    if plan_box.has_data and blk_box.has_data:
+        insert = (
+            plan_box.extmax.x + margin - blk_box.extmin.x,
+            0.5 * (plan_box.extmin.y + plan_box.extmax.y)
+            - 0.5 * (blk_box.extmin.y + blk_box.extmax.y),
+        )
+        msp.add_blockref(SECTION_BLOCK, insert, dxfattribs={"layer": "TT_SECTION"})
+        _north_arrow(
+            sheet,
+            (plan_box.extmin.x - 4.0 * th, plan_box.extmax.y - 2.0 * th),
+            georeferenced=bool(analysis.cloud.crs),
+        )
+        _title_block(
+            sheet,
+            _title_lines(analysis, view, title),
+            (plan_box.extmin.x, plan_box.extmin.y - margin),
+        )
+    _three_d(msp, analysis, view)
+    zoom.extents(msp, factor=1.05)
+
+    buf = io.StringIO()
+    doc.write(buf)
+    return buf.getvalue()
