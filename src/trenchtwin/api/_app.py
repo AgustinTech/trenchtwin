@@ -21,6 +21,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from trenchtwin import __version__
 from trenchtwin.api import _store as store
 from trenchtwin.config import AnalysisConfig
+from trenchtwin.io import READ_SUFFIXES
 
 _EXECUTOR = ThreadPoolExecutor(max_workers=4)
 
@@ -148,6 +149,11 @@ def create_app() -> FastAPI:
     async def health() -> dict:
         return {"status": "ok", "version": __version__}
 
+    @app.get("/api/limits")
+    async def limits() -> dict:
+        """Upload constraints, so clients can validate a file before sending it."""
+        return {"formats": list(READ_SUFFIXES), "max_upload_mb": store.max_upload_bytes() >> 20}
+
     @app.get("/api/config/defaults")
     async def config_defaults() -> dict:
         return AnalysisConfig().to_dict()
@@ -177,8 +183,12 @@ def create_app() -> FastAPI:
         if not isinstance(file, StarletteUploadFile):
             raise _err("bad_request", "Field 'file' is required.", 400)
         suffix = Path(file.filename or "").suffix.lower()
-        if suffix not in {".xyz", ".txt", ".csv", ".pts", ".ply", ".las", ".laz"}:
-            raise _err("unsupported_format", f"Format '{suffix}' is not supported.", 415)
+        if suffix not in READ_SUFFIXES:
+            raise _err(
+                "unsupported_format",
+                f"Format '{suffix}' is not supported. Use one of: {', '.join(READ_SUFFIXES)}.",
+                415,
+            )
 
         max_bytes = store.max_upload_bytes()
         chunks: list[bytes] = []

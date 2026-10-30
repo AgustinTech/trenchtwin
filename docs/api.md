@@ -48,9 +48,10 @@ viewer polls every 500 ms) until `done` or `failed` (`error` holds the message).
 | Method | Path | Description |
 | ------ | ---- | ----------- |
 | GET | `/api/health` | `{"status": "ok", "version": "0.2.0"}` |
+| GET | `/api/limits` | Upload constraints for client-side validation: `{"formats": [".xyz", …, ".obj"], "max_upload_mb": 2048}` (`formats` is `trenchtwin.io.READ_SUFFIXES`). |
 | GET | `/api/config/defaults` | Default `AnalysisConfig` as JSON (nested `qa`). |
 | GET | `/api/scenarios` | Synthetic demo scenarios: `[{"id": "basic", "title": "...", "description": "..."}]` |
-| POST | `/api/scans` | Multipart upload. Fields: `file` (required; `.xyz .txt .csv .pts .ply .las .laz`), `name` (optional), `crs` (optional, e.g. `EPSG:25830`), `config` (optional JSON string, partial `AnalysisConfig`). → `202` scan summary. |
+| POST | `/api/scans` | Multipart upload. Fields: `file` (required; `.xyz .txt .csv .pts .ply .las .laz .obj`, OBJ read as y-up), `name` (optional), `crs` (optional, e.g. `EPSG:25830`), `config` (optional JSON string, partial `AnalysisConfig`). → `202` scan summary. |
 | POST | `/api/scans/demo` | JSON body `{"scenario": "basic", "name": null}` → `202` scan summary. |
 | GET | `/api/scans` | Scan summaries, newest first. |
 | GET | `/api/scans/{id}` | Scan summary plus `"analysis"` (output of `analysis_to_dict`, without labels) when done. |
