@@ -168,7 +168,7 @@ def _capsule(a: FloatArray, b: FloatArray, r: float) -> list[tuple[float, float,
 # ---------------------------------------------------------------------------
 
 
-def _plan(sheet: _Sheet, view: TrenchView) -> None:
+def _plan(sheet: _Sheet, view: TrenchView, outline: FloatArray) -> None:
     th, L = sheet.th, view.length
     wt2, wb2 = 0.5 * view.width_top, 0.5 * view.width_bottom
 
@@ -178,7 +178,14 @@ def _plan(sheet: _Sheet, view: TrenchView) -> None:
     def rect(half: float) -> list[tuple[float, float]]:
         return [w(0.0, -half), w(L, -half), w(L, half), w(0.0, half)]
 
-    sheet.poly(rect(wt2), "TT_TRENCH_TOP", close=True)
+    # The top edge is the analysis outline itself (same polygon as the GeoJSON).
+    ring = outline[:, :2] if outline.ndim == 2 and len(outline) >= 4 else None
+    if ring is not None and np.isfinite(ring).all():
+        if np.allclose(ring[0], ring[-1]):
+            ring = ring[:-1]
+        sheet.poly(ring + view.offset[:2], "TT_TRENCH_TOP", close=True)
+    else:
+        sheet.poly(rect(wt2), "TT_TRENCH_TOP", close=True)
     if abs(wt2 - wb2) > 0.0025:
         sheet.poly(rect(wb2), "TT_TRENCH_FLOOR", close=True)
     sheet.line(w(-2.0 * th, 0.0), w(L + 2.0 * th, 0.0), "TT_AXIS")
@@ -599,7 +606,7 @@ def to_dxf(analysis: Analysis, *, title: str | None = None) -> str:
     msp = doc.modelspace()
     sheet = _Sheet(msp, th)
 
-    _plan(sheet, view)
+    _plan(sheet, view, np.asarray(analysis.geometry.outline, dtype=np.float64))
     plan_box = bbox.extents(msp)
     _section_block(doc, view, th)
     blk_box = bbox.extents(doc.blocks.get(SECTION_BLOCK))

@@ -1,0 +1,137 @@
+"""Tests for the trench-aligned drawing geometry shared by the DXF and the PDF report."""
+
+from __future__ import annotations
+
+import dataclasses
+
+import numpy as np
+import pytest
+
+from trenchtwin.asbuilt import build_view, format_station, nice_step
+from trenchtwin.core import analyze
+from trenchtwin.model import Analysis, TrenchFrame
+from trenchtwin.synthetic import generate_trench
+
+
+@pytest.fixture(scope="module")
+def yawed() -> tuple[Analysis, dict]:
+    """A real analysis of a trench heading 137 deg with two longitudinal pipes."""
+    pipes = [
+        {"radius": 0.055, "offset": -0.28, "z": -1.5 + 0.055},
+        {"radius": 0.080, "offset": 0.25, "z": -1.5 + 0.080},
+    ]
+    cloud, truth = generate_trench(
+        length=8.0, width=1.2, depth=1.5, pipes=pipes, yaw_deg=137.0, density=900, seed=4
+    )
+    return analyze(cloud), truth
+
+
+def test_station_zero_and_axis_of_hand_built_analysis(sample_analysis) -> None:
+    view = build_view(sample_analysis)
+    np.testing.assert_allclose(view.origin_xy, [0.0, 0.0], atol=1e-12)
+    np.testing.assert_allclose(view.u, [1.0, 0.0])
+    np.testing.assert_allclose(view.v, [0.0, 1.0])
+    assert view.bearing_deg == pytest.approx(90.0)
+    assert view.length == pytest.approx(20.0)
+
+
+def test_transverse_pipe_in_trench_frame(sample_analysis) -> None:
+    u1 = build_view(sample_analysis).pipes[0]
+    assert (u1.s_mid, u1.o_mid, u1.z_mid) == pytest.approx((6.0, 0.0, -1.1))
+    # Perpendicular crossing: constant station, oriented towards +offset.
+    assert u1.s0 == pytest.approx(6.0)
+    assert u1.s1 == pytest.approx(6.0)
+    assert (u1.o0, u1.o1) == pytest.approx((-0.6, 0.6))
+    assert not u1.is_longitudinal
+    assert u1.spans_station(6.0)
+    assert not u1.spans_station(7.0)
+
+
+def test_station_zero_does_not_depend_on_frame_origin(sample_analysis) -> None:
+    """The pipeline puts the frame origin at mid-length, the model docs at station 0."""
+    ref = build_view(sample_analysis)
+    moved = dataclasses.replace(
+        sample_analysis,
+        frame=TrenchFrame(
+            origin=np.array([10.0, 0.0, 0.0]),
+            u=sample_analysis.frame.u,
+            v=sample_analysis.frame.v,
+            w=sample_analysis.frame.w,
+        ),
+    )
+    reversed_cl = dataclasses.replace(
+        sample_analysis.geometry, centerline=sample_analysis.geometry.centerline[::-1]
+    )
+    for variant in (moved, dataclasses.replace(sample_analysis, geometry=reversed_cl)):
+        view = build_view(variant)
+        np.testing.assert_allclose(view.origin_xy, ref.origin_xy, atol=1e-9)
+        assert [p.s_mid for p in view.pipes] == pytest.approx([p.s_mid for p in ref.pipes])
+
+
+def test_any_heading_recovers_stations_and_signed_offsets(yawed) -> None:
+    analysis, truth = yawed
+    view = build_view(analysis)
+    # The axis sign is the analysis' choice; offsets are signed relative to it.
+    sign = float(np.sign(view.u @ truth["axis"][:2]))
+    np.testing.assert_allclose(view.u, sign * truth["axis"][:2], atol=1e-3)
+    assert view.bearing_deg % 180.0 == pytest.approx((90.0 - 137.0) % 180.0, abs=0.5)
+    # Truth offsets are positive to the left of the truth axis: DN110 at -0.28, DN160 at +0.25.
+    expected = {110: -0.28 * sign, 160: 0.25 * sign}
+    for p in view.pipes:
+        assert p.o_mid == pytest.approx(expected[round(p.diameter_mm, -1)], abs=0.02)
+        assert p.is_longitudinal
+        station = next(u.station for u in analysis.utilities if u.id == p.id)
+        assert p.s_mid == pytest.approx(station, abs=1e-6)
+        assert min(p.s0, p.s1) >= -0.2
+        assert max(p.s0, p.s1) <= view.length + 0.2
+    assert len(view.pipes) == 2
+
+
+def test_section_cuts_pipes_and_points_are_relative_to_ground(yawed) -> None:
+    analysis, _ = yawed
+    view = build_view(analysis)
+    sec = view.section
+    assert sec.measured
+    assert all(p.spans_station(sec.station) for p in view.pipes)
+    assert abs(sec.station - 0.5 * view.length) <= 1.0  # nearest to mid-length among ties
+    assert sec.depth == pytest.approx(1.5, abs=0.05)
+    # Ground points sit at y ~ 0; the floor at y ~ -depth; x spans both sides.
+    y = sec.points[:, 1]
+    assert np.median(y[y > -0.2]) == pytest.approx(0.0, abs=0.02)
+    assert y.min() == pytest.approx(-sec.depth, abs=0.05)
+    assert sec.points[:, 0].min() < -0.6 < 0.6 < sec.points[:, 0].max()
+    assert len(sec.points) <= 1500
+
+
+def test_longitudinal_pipe_at_station_interpolates(yawed) -> None:
+    analysis, _ = yawed
+    p = build_view(analysis).pipes[0]
+    o, z = p.at_station(0.5 * (p.s0 + p.s1))
+    assert o == pytest.approx(0.5 * (p.o0 + p.o1))
+    assert z == pytest.approx(0.5 * (p.z0 + p.z1))
+    # Clamped to the visible segment outside it.
+    assert p.at_station(p.s1 + 100.0) == pytest.approx((p.o1, p.z1))
+
+
+def test_without_sections_a_section_is_synthesised(sample_analysis) -> None:
+    geometry = dataclasses.replace(sample_analysis.geometry, sections=[])
+    view = build_view(dataclasses.replace(sample_analysis, geometry=geometry))
+    assert not view.section.measured
+    assert view.section.station == pytest.approx(10.0)
+    assert view.section.depth == pytest.approx(1.5)
+    assert view.section.points.shape == (0, 2)
+
+
+@pytest.mark.parametrize(
+    ("s", "decimals", "text"),
+    [(0.0, 2, "0+000.00"), (12.5, 2, "0+012.50"), (1234.567, 2, "1+234.57"), (7.0, 0, "0+007")],
+)
+def test_format_station(s: float, decimals: int, text: str) -> None:
+    assert format_station(s, decimals) == text
+
+
+@pytest.mark.parametrize(
+    ("span", "steps", "step"), [(10.0, 10, 1.0), (10.0, 4, 5.0), (0.9, 5, 0.2), (0.0, 5, 1.0)]
+)
+def test_nice_step(span: float, steps: int, step: float) -> None:
+    assert nice_step(span, steps) == pytest.approx(step)

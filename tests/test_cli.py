@@ -84,7 +84,7 @@ def test_geojson_feature_collection(demo_out: object) -> None:
 def test_dxf_parses(demo_out: object) -> None:
     ezdxf = pytest.importorskip("ezdxf")
     doc = ezdxf.readfile(str(demo_out / "drawing.dxf"))  # type: ignore[attr-defined]
-    assert doc.dxfversion == "AC1015"  # R2000
+    assert doc.dxfversion == "AC1032"  # R2018
     types = {e.dxftype() for e in doc.modelspace()}
     assert "LINE" in types
 
