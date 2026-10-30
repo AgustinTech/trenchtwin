@@ -99,7 +99,7 @@ def _cmd_process(args: argparse.Namespace) -> None:
         to_geojson,
         utilities_csv,
     )
-    from trenchtwin.io import CloudFormatError, read_cloud, write_cloud
+    from trenchtwin.io import CloudFormatError, load_scan, write_cloud
     from trenchtwin.report import render_html
 
     path = Path(args.file)
@@ -109,11 +109,17 @@ def _cmd_process(args: argparse.Namespace) -> None:
 
     print(f"Reading {path}…")
     try:
-        cloud = read_cloud(path, crs=args.crs or None)
+        scan = load_scan(path, crs=args.crs or None, up_axis=args.up_axis, units=args.units)
     except CloudFormatError as exc:
         print(f"Error reading cloud: {exc}", file=sys.stderr)
         sys.exit(1)
-    print(f"  {len(cloud):,} points")
+    except OSError as exc:
+        print(f"Error: cannot read {path}: {exc.strerror or exc}", file=sys.stderr)
+        sys.exit(1)
+    cloud = scan.cloud
+    print(f"  {len(cloud):,} points; {scan.describe()}")
+    for warning in scan.warnings:
+        print(f"  Warning: {warning}", file=sys.stderr)
 
     config_dict = json.loads(args.config) if args.config else None
     try:
@@ -128,6 +134,7 @@ def _cmd_process(args: argparse.Namespace) -> None:
     except AnalysisError as exc:
         print(f"Analysis failed: {exc}", file=sys.stderr)
         sys.exit(1)
+    result.warnings.extend(scan.warnings)  # the result depends on these automatic choices
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -172,6 +179,8 @@ def _cmd_serve(args: argparse.Namespace) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+    from trenchtwin.io import UNITS, UP_AXES
+
     parser = argparse.ArgumentParser(
         prog="trenchtwin",
         description="TrenchTwin — trench point cloud processing.",
@@ -189,6 +198,20 @@ def main(argv: list[str] | None = None) -> None:
     p_proc.add_argument("--out", default="out", help="Output directory")
     p_proc.add_argument("--crs", default=None, help="CRS string, e.g. EPSG:25830")
     p_proc.add_argument("--config", default=None, help="JSON string of AnalysisConfig overrides")
+    p_proc.add_argument(
+        "--up-axis",
+        default="auto",
+        choices=UP_AXES,
+        metavar="{" + ",".join(UP_AXES) + "}",
+        help="Vertical axis of the file (default: auto, detected from the trench's shape). "
+        "Write negative axes as --up-axis=-y. Phone apps (ARKit) export y-up.",
+    )
+    p_proc.add_argument(
+        "--units",
+        default="auto",
+        choices=UNITS,
+        help="Length unit of the file (default: auto, detected from point spacing and size).",
+    )
 
     # serve
     p_serve = sub.add_parser("serve", help="Start the API + 3D viewer.")

@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import re
 import struct
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
@@ -23,6 +24,7 @@ from trenchtwin.api import _store as store
 from trenchtwin.config import AnalysisConfig
 
 _EXECUTOR = ThreadPoolExecutor(max_workers=4)
+_LOG = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Error helpers
@@ -39,7 +41,7 @@ def _err(code: str, msg: str, status: int = 400) -> HTTPException:
 
 
 def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
-    from trenchtwin.core import analyze
+    from trenchtwin.core import AnalysisError, analyze
     from trenchtwin.export import analysis_to_dict
 
     meta = store.load_meta(scan_id)
@@ -48,8 +50,10 @@ def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
     try:
         cloud = store.load_cloud_npz(scan_id)
         if cloud is None:
-            raise RuntimeError("Cloud file missing.")
+            raise AnalysisError("The stored point cloud is missing; upload the scan again.")
         result = analyze(cloud, config)
+        # The result depends on how the upload was read (up axis, units): say so.
+        result.warnings.extend(str(w) for w in (meta.get("input") or {}).get("warnings", []))
         store.save_labels(scan_id, result.labels)
         analysis_dict = analysis_to_dict(result, include_labels=False)
         store.save_analysis_json(scan_id, analysis_dict)
@@ -70,8 +74,18 @@ def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
                 },
             }
         )
-    except Exception as exc:
+    except AnalysisError as exc:  # messages written for end users
         meta.update({"status": "failed", "error": str(exc), "metrics": None, "qa_status": None})
+    except Exception:  # anything else may carry paths or internals: log it, show a summary
+        _LOG.exception("Analysis of scan %s failed", scan_id)
+        meta.update(
+            {
+                "status": "failed",
+                "error": "The analysis failed because of an internal error.",
+                "metrics": None,
+                "qa_status": None,
+            }
+        )
     store.save_meta(scan_id, meta)
 
 
@@ -170,15 +184,47 @@ def create_app() -> FastAPI:
         background_tasks: BackgroundTasks,
         request: Request,
     ) -> dict:
-        from trenchtwin.io import read_cloud
+        from trenchtwin.io import (
+            READ_SUFFIXES,
+            UNITS,
+            UP_AXES,
+            CloudFormatError,
+            Units,
+            UpAxis,
+            load_scan,
+        )
+        from trenchtwin.io._crs import normalize_crs
 
         form = await request.form()
         file = form.get("file")
         if not isinstance(file, StarletteUploadFile):
             raise _err("bad_request", "Field 'file' is required.", 400)
         suffix = Path(file.filename or "").suffix.lower()
-        if suffix not in {".xyz", ".txt", ".csv", ".pts", ".ply", ".las", ".laz"}:
-            raise _err("unsupported_format", f"Format '{suffix}' is not supported.", 415)
+        if suffix not in READ_SUFFIXES:
+            found = f"Files of type '{suffix}' are" if suffix else "Files without an extension are"
+            raise _err(
+                "unsupported_format",
+                f"{found} not supported. Supported types: {', '.join(READ_SUFFIXES)}.",
+                415,
+            )
+
+        # Validate every parameter before anything is stored.
+        up_axis = str(form.get("up_axis") or "auto").strip()
+        units = str(form.get("units") or "auto").strip()
+        if up_axis not in UP_AXES:
+            raise _err("bad_request", f"Field 'up_axis' must be one of: {', '.join(UP_AXES)}.")
+        if units not in UNITS:
+            raise _err("bad_request", f"Field 'units' must be one of: {', '.join(UNITS)}.")
+        crs_str = str(form.get("crs") or "").strip() or None
+        try:
+            normalize_crs(crs_str, strict=True)
+        except CloudFormatError as exc:
+            raise _err("invalid_crs", str(exc), 400) from None
+        config_str = str(form.get("config") or "") or None
+        try:
+            config = AnalysisConfig.from_dict(json.loads(config_str) if config_str else None)
+        except (ValueError, TypeError) as exc:
+            raise _err("invalid_config", str(exc), 400) from exc
 
         max_bytes = store.max_upload_bytes()
         chunks: list[bytes] = []
@@ -198,20 +244,27 @@ def create_app() -> FastAPI:
         source_path = store.save_source(scan_id, data, suffix)
 
         name = str(form.get("name") or file.filename or scan_id)
-        crs_str = str(form.get("crs") or "") or None
-        config_str = str(form.get("config") or "") or None
 
         try:
-            cloud = read_cloud(source_path, crs=crs_str)
-        except Exception:
-            raise _err("unreadable_cloud", "Could not read the uploaded file.", 422) from None
+            scan = load_scan(
+                source_path,
+                crs=crs_str,
+                up_axis=cast("UpAxis", up_axis),
+                units=cast("Units", units),
+            )
+        except Exception as exc:
+            store.delete_scan(scan_id)  # nothing usable was stored
+            if isinstance(exc, CloudFormatError):  # written for end users, never holds paths
+                message = f"The uploaded file could not be read: {exc}"
+            else:
+                message = (
+                    f"The uploaded file could not be read as a '{suffix}' point cloud; "
+                    "it may be damaged or truncated."
+                )
+            raise _err("unreadable_cloud", message, 422) from None
+        cloud = scan.cloud
 
         store.save_cloud_npz(scan_id, cloud)
-
-        try:
-            config = AnalysisConfig.from_dict(json.loads(config_str) if config_str else None)
-        except (ValueError, TypeError) as exc:
-            raise _err("invalid_config", str(exc), 400) from exc
 
         meta: dict[str, Any] = {
             "id": scan_id,
@@ -224,6 +277,7 @@ def create_app() -> FastAPI:
             "crs": cloud.crs,
             "qa_status": None,
             "metrics": None,
+            "input": scan.to_dict(),
         }
         store.save_meta(scan_id, meta)
         meta["status"] = "processing"

@@ -15,7 +15,7 @@ import numpy as np
 _ID_RE = re.compile(r"^[0-9a-f]{10}$")
 _DATA_DIR = Path(os.environ.get("TRENCHTWIN_DATA_DIR", "./data"))
 _MAX_MB = int(os.environ.get("TRENCHTWIN_MAX_UPLOAD_MB", "2048"))
-_ALLOWED_SUFFIXES = {".xyz", ".txt", ".csv", ".pts", ".ply", ".las", ".laz"}
+_ALLOWED_SUFFIXES = {".xyz", ".txt", ".csv", ".pts", ".ply", ".las", ".laz", ".obj"}
 
 
 def _scans_dir() -> Path:
