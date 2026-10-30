@@ -1,7 +1,7 @@
 """Point cloud file I/O.
 
-Public API: :func:`read_cloud`, :func:`write_cloud`, :func:`read_labels` and
-:class:`CloudFormatError`.
+Public API: :func:`read_cloud`, :func:`load_scan`, :func:`write_cloud`,
+:func:`read_labels` and :class:`CloudFormatError`.
 
 ======================  ======  =====  =========================================
 Format                  Read    Write  Notes
@@ -13,15 +13,23 @@ Format                  Read    Write  Notes
 ``.obj``                yes     no     vertices of phone LiDAR meshes, y-up
 ======================  ======  =====  =========================================
 
+:func:`read_cloud` converts exactly as told. :func:`load_scan` is the entry
+point for scans of unknown provenance (the CLI and the API use it): it detects
+the up axis and the length unit from the geometry (see ``_orient``) and
+reports what it found and how sure it is.
+
 Conventions
 -----------
 * Files hold *world* coordinates. :func:`read_cloud` builds clouds with
   :meth:`PointCloud.from_world`, so projected (UTM-size) coordinates get an
   offset; :func:`write_cloud` writes ``cloud.world`` in double precision
   (LAS: 0.001 m resolution).
-* Clouds are z-up. ``up_axis="y"`` converts y-up scans (ARKit and most phone
-  apps) with the rotation :data:`Y_UP_TO_Z_UP`; ``"auto"`` does so for OBJ
-  files only, the usual export of mobile scanning apps.
+* Clouds are z-up and in metres. ``up_axis`` names the file's vertical axis
+  (``"x"``, ``"y"``, ``"z"``, ``"-x"``, ``"-y"``, ``"-z"``) and a proper
+  rotation turns it into +z (:func:`rotation_to_z`; ``"y"``, the ARKit
+  convention of phone apps, is :data:`Y_UP_TO_Z_UP`). In :func:`read_cloud`
+  ``"auto"`` is the format's convention: y for OBJ files, z otherwise.
+  ``units`` (``"m"``, ``"cm"``, ``"mm"``) scales coordinates to metres.
 * Colours are 8-bit RGB; 16-bit and 0–1 colours are converted on reading.
 * Intensities keep the values stored in the file, except Leica PTS
   (−2048…2047), which is mapped to the 16-bit LAS scale.
@@ -37,8 +45,9 @@ Conventions
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Literal, TypeAlias, get_args
+from typing import Final
 
 import numpy as np
 from numpy.typing import NDArray
@@ -53,6 +62,19 @@ from trenchtwin.io._common import (
 from trenchtwin.io._crs import normalize_crs
 from trenchtwin.io._las import ASPRS_TO_LABEL, LABEL_TO_ASPRS, read_las, write_las
 from trenchtwin.io._obj import read_obj
+from trenchtwin.io._orient import (
+    UNIT_SCALE,
+    UNITS,
+    UP_AXES,
+    Units,
+    UnitsEstimate,
+    UpAxis,
+    UpEstimate,
+    axis_vector,
+    estimate_units,
+    estimate_up,
+    rotation_to_z,
+)
 from trenchtwin.io._ply import read_ply, write_ply
 from trenchtwin.io._text import read_text, write_xyz
 from trenchtwin.model import FloatArray, PointCloud
@@ -62,19 +84,27 @@ READ_SUFFIXES: tuple[str, ...] = (".xyz", ".txt", ".csv", ".pts", ".ply", ".las"
 #: Lower-case suffixes accepted by :func:`write_cloud`.
 WRITE_SUFFIXES: tuple[str, ...] = (".xyz", ".ply", ".las", ".laz")
 
-#: Vertical axis of the coordinates in a file: ``"auto"`` (``"y"`` for OBJ, else ``"z"``).
-UpAxis: TypeAlias = Literal["auto", "z", "y"]
-
 #: Rotation from y-up to z-up coordinates: +90° about x, ``(x, y, z) -> (x, -z, y)``.
 #: Proper (determinant +1), so handedness is kept: an ARKit scan's forward
 #: direction (−z) becomes +y and its up direction (+y) becomes +z.
-Y_UP_TO_Z_UP: Final[FloatArray] = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]])
+Y_UP_TO_Z_UP: Final[FloatArray] = rotation_to_z(axis_vector("y"))
 Y_UP_TO_Z_UP.setflags(write=False)
+
+#: Confidence below which an automatic up-axis choice is reported as a warning.
+LOW_CONFIDENCE: Final = 0.5
+#: Confidence below which an automatic unit choice is reported as a warning.
+LOW_UNIT_CONFIDENCE: Final = 0.9
 
 _Reader = Callable[[Path], CloudData]
 
 
-def read_cloud(path: str | Path, *, crs: str | None = None, up_axis: UpAxis = "auto") -> PointCloud:
+def read_cloud(
+    path: str | Path,
+    *,
+    crs: str | None = None,
+    up_axis: UpAxis = "auto",
+    units: Units = "m",
+) -> PointCloud:
     """Read a point cloud; the format follows from the suffix (or the PLY/LAS signature).
 
     Args:
@@ -83,31 +113,187 @@ def read_cloud(path: str | Path, *, crs: str | None = None, up_axis: UpAxis = "a
             in the file (blank strings are ignored). ``"EPSG:25830"``, ``"25830"``
             and, with pyproj, names or WKT are accepted; codes are normalised to
             ``"EPSG:<code>"``.
-        up_axis: Vertical axis of the file's coordinates. ``"y"`` rotates y-up
-            data to z-up (:data:`Y_UP_TO_Z_UP`); ``"auto"`` means ``"y"`` for
-            ``.obj`` files (the convention of mobile scanning apps) and ``"z"``
-            for every other format.
+        up_axis: Vertical axis of the file's coordinates, rotated to +z
+            (:func:`rotation_to_z`). ``"auto"`` means ``"y"`` for ``.obj`` files
+            (the convention of mobile scanning apps) and ``"z"`` for every other
+            format; :func:`load_scan` detects it from the geometry instead.
+        units: Length unit of the file's coordinates, ``"m"``, ``"cm"`` or
+            ``"mm"``, converted to metres; :func:`load_scan` detects it.
 
     Returns:
-        The cloud, with an offset when its coordinates are georeferenced.
+        The cloud, z-up and in metres, with an offset when its coordinates are
+        georeferenced.
 
     Raises:
-        CloudFormatError: unsupported suffix, unknown ``crs`` or ``up_axis``, or a
-            file that is empty, damaged or lacks x/y/z coordinates.
+        CloudFormatError: unsupported suffix, unknown ``crs``, ``up_axis`` or
+            ``units``, or a file that is empty, damaged or lacks x/y/z coordinates.
         OSError: the file cannot be opened.
     """
-    if up_axis not in get_args(UpAxis):
-        raise CloudFormatError(f"Unknown up axis {up_axis!r}; use 'auto', 'z' or 'y'.")
+    _check_choice("up axis", up_axis, UP_AXES)
+    _check_choice("units", units, tuple(UNIT_SCALE))
     override = normalize_crs(crs, strict=True)
     path = Path(path)
     reader = _reader_for(path)
     data = reader(path)
     world = finite_world(data.world)
-    if up_axis == "y" or (up_axis == "auto" and reader is read_obj):
-        world = world @ Y_UP_TO_Z_UP.T
+    axis = _convention(reader) if up_axis == "auto" else up_axis
+    world = _to_metres_z_up(world, UNIT_SCALE[units], axis_vector(axis))
     return PointCloud.from_world(
         world, crs=override or data.crs, intensity=data.intensity, rgb=data.rgb
     )
+
+
+@dataclass(frozen=True, slots=True)
+class Scan:
+    """A cloud read by :func:`load_scan`, with how its orientation and units were found."""
+
+    #: The cloud: z-up, metres.
+    cloud: PointCloud
+    #: The file's up direction (``up.label`` is ``"+y"``, ``"-z"`` …) and how it was found.
+    up: UpEstimate
+    #: The file's length unit and how it was found.
+    units: UnitsEstimate
+
+    def describe(self) -> str:
+        """One line for people, e.g. ``up +y (detected, confidence 0.99); units mm (…)``."""
+        return (
+            f"up {self.up.label} ({_how(self.up.method, self.up.confidence)}); "
+            f"units {self.units.unit} ({_how(self.units.method, self.units.confidence)})"
+        )
+
+    def to_dict(self) -> dict[str, object]:
+        """JSON-ready summary of the estimates (for API metadata and logs)."""
+        return {
+            "up_axis": self.up.label,
+            "up_vector": [round(float(c), 6) for c in self.up.up],
+            "up_method": self.up.method,
+            "up_confidence": round(self.up.confidence, 3),
+            "units": self.units.unit,
+            "units_method": self.units.method,
+            "units_confidence": round(self.units.confidence, 3),
+            "warnings": self.warnings,
+        }
+
+    @property
+    def warnings(self) -> list[str]:
+        """Automatic choices the result depends on that may be wrong, worded for end users."""
+        out: list[str] = []
+        up, units = self.up, self.units
+        if up.method == "convention":
+            out.append(
+                "The shape of the scan did not show which way is up, so the file format's "
+                f"convention ({up.label}) was used. If depths or the trench look wrong, set "
+                "the up axis explicitly."
+            )
+        elif up.method == "geometry" and up.confidence < LOW_CONFIDENCE:
+            out.append(
+                f"The up axis was detected as {up.label} with low confidence "
+                f"({up.confidence:.2f}). If depths or the trench look wrong, set the up "
+                "axis explicitly."
+            )
+        if up.method == "geometry" and np.count_nonzero(up.up) != 1:
+            out.append(
+                f"The scan is not aligned with a coordinate axis, so up was taken as the "
+                f"{up.label}. Depths are measured perpendicular to the surrounding ground."
+            )
+        if units.method == "convention":
+            out.append(
+                "The point spacing and size of the scan fit none of m, cm or mm, so metres "
+                "were assumed. Set the units explicitly if sizes look wrong."
+            )
+        elif units.method == "geometry" and units.confidence < LOW_UNIT_CONFIDENCE:
+            out.append(
+                f"The coordinates were read as {_UNIT_NAMES[units.unit]} (detected with "
+                f"confidence {units.confidence:.2f}). Set the units explicitly if sizes "
+                "look wrong."
+            )
+        return out
+
+
+def load_scan(
+    path: str | Path,
+    *,
+    crs: str | None = None,
+    up_axis: UpAxis = "auto",
+    units: Units = "auto",
+) -> Scan:
+    """Read a scan of unknown provenance, detecting its length unit and up axis.
+
+    ``"auto"`` estimates the unit from point spacing and extent
+    (:func:`estimate_units`), then the up axis from the shape of the trench
+    (:func:`estimate_up`; the format's convention breaks ties). Explicit values
+    are applied as given. Georeferenced data (a CRS in the file or in ``crs``)
+    are z-up metres by definition and are not re-estimated.
+
+    Args:
+        path: The file to read; see :data:`READ_SUFFIXES`.
+        crs: As for :func:`read_cloud`.
+        up_axis: ``"auto"`` or the file's vertical axis (``"y"``, ``"-z"`` …).
+        units: ``"auto"``, ``"m"``, ``"cm"`` or ``"mm"``.
+
+    Returns:
+        The z-up metre cloud and the estimates that produced it.
+
+    Raises:
+        CloudFormatError: as :func:`read_cloud`.
+        OSError: the file cannot be opened.
+    """
+    _check_choice("up axis", up_axis, UP_AXES)
+    _check_choice("units", units, UNITS)
+    override = normalize_crs(crs, strict=True)
+    path = Path(path)
+    reader = _reader_for(path)
+    data = reader(path)
+    world = finite_world(data.world)
+    georeferenced = bool(override or data.crs)
+    if units != "auto":
+        unit_estimate = UnitsEstimate(units, "explicit", 1.0)
+    elif georeferenced:
+        unit_estimate = UnitsEstimate("m", "crs", 1.0)
+    else:
+        unit_estimate = estimate_units(world)
+    world = _to_metres_z_up(world, unit_estimate.scale, axis_vector("z"))
+    if up_axis != "auto":
+        up_estimate = UpEstimate(axis_vector(up_axis), "explicit", 1.0)
+    elif georeferenced:
+        up_estimate = UpEstimate(axis_vector("z"), "crs", 1.0)
+    else:
+        up_estimate = estimate_up(world, convention=_convention(reader))
+    world = _to_metres_z_up(world, 1.0, up_estimate.up)
+    cloud = PointCloud.from_world(
+        world, crs=override or data.crs, intensity=data.intensity, rgb=data.rgb
+    )
+    return Scan(cloud, up_estimate, unit_estimate)
+
+
+_UNIT_NAMES: Final = {"m": "metres", "cm": "centimetres", "mm": "millimetres"}
+
+
+def _how(method: str, confidence: float) -> str:
+    """How an estimate came about, for :meth:`Scan.describe`."""
+    if method == "geometry":
+        return f"detected, confidence {confidence:.2f}"
+    return {"explicit": "as given", "crs": "georeferenced"}.get(method, "format convention")
+
+
+def _check_choice(what: str, value: object, allowed: tuple[str, ...]) -> None:
+    if value not in allowed:
+        raise CloudFormatError(f"Unknown {what} {value!r}; use one of: {', '.join(allowed)}.")
+
+
+def _convention(reader: _Reader) -> str:
+    """The up axis of a format by convention: y for (phone) OBJ exports, z otherwise."""
+    return "y" if reader is read_obj else "z"
+
+
+def _to_metres_z_up(world: FloatArray, scale: float, up: FloatArray) -> FloatArray:
+    """Scale to metres and rotate ``up`` to +z; no arithmetic at all when nothing changes."""
+    if scale != 1.0:
+        world = world * scale
+    rotation = rotation_to_z(up)
+    if np.array_equal(rotation, np.eye(3)):
+        return world
+    return world @ rotation.T
 
 
 def read_labels(path: str | Path) -> NDArray[np.uint8] | None:
@@ -210,11 +396,21 @@ __all__ = [
     "ASPRS_TO_LABEL",
     "LABEL_TO_ASPRS",
     "READ_SUFFIXES",
+    "UNITS",
+    "UP_AXES",
     "WRITE_SUFFIXES",
     "Y_UP_TO_Z_UP",
     "CloudFormatError",
+    "Scan",
+    "Units",
+    "UnitsEstimate",
     "UpAxis",
+    "UpEstimate",
+    "estimate_units",
+    "estimate_up",
+    "load_scan",
     "read_cloud",
     "read_labels",
+    "rotation_to_z",
     "write_cloud",
 ]
