@@ -182,25 +182,26 @@ def _floor_ref(u: np.ndarray, h0: float, slope: float) -> np.ndarray:
 
 
 def _wall_band(
-    suv: np.ndarray, ground: GroundModel, floor_h0: float, floor_slope: float
+    suv: np.ndarray,
+    ground: GroundModel,
+    floor_h0: float,
+    floor_slope: float,
+    frac: tuple[float, float] = _WALL_FRAC,
+    clear: float = _WALL_CLEAR,
 ) -> np.ndarray:
-    """(N,) bool: points at mid height of the trench (15-85 % of the local depth).
+    """(N,) bool: points between the floor and the ground at ``frac`` of the local depth.
 
     Inside an open trench, only the walls (and the odd raised pipe or clutter) have points at
-    mid height, so this band isolates wall points without knowing where the walls are.
+    mid height, so the default 15-85 % band isolates wall points without knowing where the walls
+    are. ``clear`` keeps the band that far (m) from the floor and from the ground.
     """
     u, v, h = suv[:, 0], suv[:, 1], suv[:, 2]
     hf = _floor_ref(u, floor_h0, floor_slope)
     hg = ground.at(u, v)
     local_depth = hg - hf
     with np.errstate(divide="ignore", invalid="ignore"):
-        frac = (h - hf) / np.where(local_depth > 0.05, local_depth, np.inf)
-    return np.asarray(
-        (frac >= _WALL_FRAC[0])
-        & (frac <= _WALL_FRAC[1])
-        & (h - hf > _WALL_CLEAR)
-        & (hg - h > _WALL_CLEAR)
-    )
+        rel = (h - hf) / np.where(local_depth > 0.05, local_depth, np.inf)
+    return np.asarray((rel >= frac[0]) & (rel <= frac[1]) & (h - hf > clear) & (hg - h > clear))
 
 
 def _densest(x: np.ndarray, lo: float, hi: float, bin_w: float) -> float | None:
@@ -215,17 +216,25 @@ def _densest(x: np.ndarray, lo: float, hi: float, bin_w: float) -> float | None:
 
 
 def _fit_plane_wall(
-    x: np.ndarray, h: np.ndarray, band: np.ndarray, centre: float, half_window: float
+    x: np.ndarray,
+    h: np.ndarray,
+    seed: np.ndarray,
+    full: np.ndarray,
+    centre: float,
+    half_window: float,
 ) -> WallLine | None:
-    """Robust ``x = a + b h`` through the band points near ``centre``, then re-gated."""
-    line = _fit_one_wall(
-        x[band & (np.abs(x - centre) < half_window)], h[band & (np.abs(x - centre) < half_window)]
-    )
+    """Robust ``x = a + b h``: seeded on the ``seed`` points near ``centre``, then refitted on
+    the ``full`` points within the noise gate of the seed line.
+
+    The second pass recovers the parts of the wall the seed missed (a battered wall spreads
+    over more than the window across its height) and lengthens the lever arm of the slope, so
+    the wall position extrapolates better to the floor and to the rim.
+    """
+    near = seed & (np.abs(x - centre) < half_window)
+    line = _fit_one_wall(x[near], h[near])
     if line is None:
         return None
-    # second pass over the whole band, gated on the first line: recovers wall points the
-    # window cut off (a battered wall spreads over more than the window across its height)
-    sel = band & (np.abs(x - line.at(h)) < max(0.04, 4.0 * line.sigma))
+    sel = full & (np.abs(x - line.at(h)) < max(0.04, 4.0 * line.sigma))
     return _fit_one_wall(x[sel], h[sel]) or line
 
 
@@ -257,7 +266,10 @@ def fit_walls(
     """
     u, v, h = suv[:, 0], suv[:, 1], suv[:, 2]
     corner = min(0.25, 0.2 * length)
-    band = _wall_band(suv, ground, floor_h0, floor_slope) & (np.abs(u) < length / 2 - corner)
+    core = np.abs(u) < length / 2 - corner
+    band = _wall_band(suv, ground, floor_h0, floor_slope) & core
+    clear = max(0.03, 4.0 * ground.sigma)
+    full = _wall_band(suv, ground, floor_h0, floor_slope, (0.0, 1.0), clear) & core
     bin_w = max(0.01, 2.0 * ground.sigma)
     out: list[WallLine] = []
     for side in (1.0, -1.0):
@@ -268,7 +280,7 @@ def fit_walls(
             out.append(fallback)
             continue
         hw = float(np.clip(0.4 * min(width, 2.0 * abs(peak)), 0.05, 0.30))
-        line = _fit_plane_wall(v, h, band, peak, hw)
+        line = _fit_plane_wall(v, h, band, full, peak, hw)
         ok = line is not None and abs(line.b) <= _MAX_WALL_BATTER and side * line.a > 0.0
         out.append(line if ok and line is not None else fallback)
     return out[0], out[1]
@@ -292,11 +304,10 @@ def fit_end_walls(
     u, v, h = suv[:, 0], suv[:, 1], suv[:, 2]
     inset_l = max(0.03, 3.0 * left.sigma)
     inset_r = max(0.03, 3.0 * right.sigma)
-    band = (
-        _wall_band(suv, ground, floor_h0, floor_slope)
-        & (v < left.at(h) - inset_l)
-        & (v > right.at(h) + inset_r)
-    )
+    between = (v < left.at(h) - inset_l) & (v > right.at(h) + inset_r)
+    band = _wall_band(suv, ground, floor_h0, floor_slope) & between
+    clear = max(0.03, 4.0 * ground.sigma)
+    full = _wall_band(suv, ground, floor_h0, floor_slope, (0.0, 1.0), clear) & between
     bin_w = max(0.01, 2.0 * ground.sigma)
     reach = length / 2 + 0.5
     ends: list[float] = []
@@ -304,7 +315,7 @@ def fit_end_walls(
         peak = _densest(u[band], 0.0 if side > 0 else -reach, reach if side > 0 else 0.0, bin_w)
         if peak is None:
             return None
-        line = _fit_plane_wall(u, h, band, peak, 0.15)
+        line = _fit_plane_wall(u, h, band, full, peak, 0.15)
         if line is None or abs(line.b) > _MAX_WALL_BATTER:
             return None
         h_mid = 0.5 * (
@@ -328,7 +339,7 @@ def _fit_one_wall(v: np.ndarray, h: np.ndarray) -> WallLine | None:
 
 def fit_floor(
     suv: np.ndarray,
-    usable: np.ndarray,
+    pipes: list[tuple[np.ndarray, np.ndarray, float]],
     left: WallLine,
     right: WallLine,
     floor_h0: float,
@@ -342,7 +353,8 @@ def fit_floor(
 
     Args:
         suv: (N, 3) points in the trench frame.
-        usable: (N,) bool, points allowed on the floor (e.g. not near a detected pipe).
+        pipes: detected pipes ``(axis point, unit direction, radius)`` in frame coordinates;
+            their surface layers are excluded from the floor.
         left, right: fitted side walls; the floor is inset from each by its own noise.
         floor_h0, floor_slope: detector floor line, the reference for the search window.
         length: trench length (the floor is inset from the end walls as well).
@@ -357,12 +369,14 @@ def fit_floor(
     inset_e = max(0.02, 3.0 * max(left.sigma, right.sigma))
     win = max(0.10, 6.0 * ground_sigma)
     cand = (
-        usable
-        & (np.abs(h - hf) < win)
+        (np.abs(h - hf) < win)
         & (v < left.at(hf) - inset_l)
         & (v > right.at(hf) + inset_r)
         & (np.abs(u) < length / 2 - inset_e)
     )
+    if pipes:
+        idx = np.flatnonzero(cand)
+        cand[idx[near_pipes(suv[idx], pipes, ground_sigma)]] = False
     n_st = len(stations_u)
     h_st = np.full(n_st, np.nan)
     sigma = max(ground_sigma, 1e-3)
@@ -481,7 +495,9 @@ def classify(
         | (np.abs(np.abs(u) - length / 2) < end_band)
     )
     labels[in_trench & ~is_floor & near_wall] = Label.WALL
-    labels[near_pipes(suv, pipes, floor.sigma) & in_plan & below] = Label.UTILITY
+    if pipes:
+        idx = np.flatnonzero(in_plan & below)
+        labels[idx[near_pipes(suv[idx], pipes, floor.sigma)]] = Label.UTILITY
     return labels
 
 

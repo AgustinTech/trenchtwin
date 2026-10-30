@@ -20,7 +20,6 @@ from trenchtwin.core._geometry import (
     fit_floor,
     fit_walls,
     local_wall_offsets,
-    near_pipes,
 )
 from trenchtwin.core._legacy.models import PointCloud as LegacyCloud
 from trenchtwin.core._legacy.models import Trench as LegacyTrench
@@ -61,8 +60,8 @@ def _voxel_downsample(xyz: np.ndarray, voxel: float) -> tuple[np.ndarray, np.nda
     point, the position (in ``representatives``) of the representative of its voxel, so results
     computed on the downsampled cloud can be mapped back to every input point.
 
-    Vectorised: integer voxel keys are sorted once with a single-key stable
-    argsort, each voxel group is contiguous, and its first member is kept.
+    Vectorised: integer voxel keys are sorted once (stable order), each voxel group is
+    contiguous, and its first member is kept.
 
     The representative is deliberately *unbiased* in z: picking the highest point
     of each voxel shifts every surface up by the expected maximum of the
@@ -86,8 +85,18 @@ def _voxel_downsample(xyz: np.ndarray, voxel: float) -> tuple[np.ndarray, np.nda
         np.any(ijk_s[1:] != ijk_s[:-1], axis=1, out=newseg[1:])
     else:
         key = (ijk[:, 0] * ny + ijk[:, 1]) * nz + ijk[:, 2]
-        order = np.argsort(key, kind="stable")
-        key_s = key[order]
+        n = len(key)
+        bits = max(int(n - 1).bit_length(), 1)
+        if nxyz * ny * nz < 2 ** (63 - bits):
+            # Stable argsort without a stable sort: with the point index packed into the low
+            # bits every packed key is unique, so a plain (SIMD) value sort orders the points
+            # exactly as a stable argsort of ``key`` would, about 3x faster.
+            packed = np.sort((key << bits) | np.arange(n, dtype=np.int64))
+            order = (packed & ((1 << bits) - 1)).astype(np.intp)
+            key_s = packed >> bits
+        else:
+            order = np.argsort(key, kind="stable")
+            key_s = key[order]
         newseg = np.empty(len(order), dtype=bool)
         newseg[0] = True
         np.not_equal(key_s[1:], key_s[:-1], out=newseg[1:])
@@ -171,8 +180,9 @@ def _refine_frame(
     The detector's footprint comes from a density grid refined by the walls; when the walls
     are sparse (low density, very narrow trenches) its length and centre keep the grid's
     resolution. The side walls (fitted independently) give the lateral centre and the end
-    walls the length and the longitudinal centre; the walls are then refitted in the
-    re-centred frame. Returns ``(detection, ground model, frame coords, left, right)``.
+    walls the length and the longitudinal centre. Re-centring only translates the frame, so
+    the wall lines are carried over exactly (no refit). Returns ``(detection, ground model,
+    frame coords, left, right)``.
     """
     frame = det.frame
     gm = GroundModel.from_plane(det.ground, frame, det.ground_sigma)
@@ -189,6 +199,7 @@ def _refine_frame(
     c_v = 0.5 * float(left.at(h_mid) + right.at(h_mid))
     xy = frame.origin[:2] + c_u * frame.u[:2] + c_v * frame.v[:2]
     gz = float(det.ground.z_at(xy[0], xy[1]))
+    dz = gz - float(frame.origin[2])
     frame = TrenchFrame.from_axis(np.array([xy[0], xy[1], gz]), frame.u[:2])
     det = replace(
         det,
@@ -199,9 +210,10 @@ def _refine_frame(
         floor_z=det.floor_z + det.floor_slope * c_u,
     )
     gm = GroundModel.from_plane(det.ground, frame, det.ground_sigma)
-    suv = frame.to_frame(xyz)
-    floor_h0 = det.floor_z - gz
-    left, right = fit_walls(suv, gm, floor_h0, det.floor_slope, det.width, det.length)
+    suv = suv - np.array([c_u, c_v, dz])
+    # v = a + b h in the old frame -> v' = (a + b dz - c_v) + b h' in the translated one
+    left = replace(left, a=left.a + left.b * dz - c_v)
+    right = replace(right, a=right.a + right.b * dz - c_v)
     return det, gm, suv, left, right
 
 
@@ -226,8 +238,8 @@ def _detect_utilities(
     h = suv[:, 2]
     in_trench = (
         (np.abs(suv[:, 0]) <= length / 2 - max(0.05, 3.0 * max(left.sigma, right.sigma)))
-        & (suv[:, 1] < left.at(h) - max(0.05, 3.0 * left.sigma))
-        & (suv[:, 1] > right.at(h) + max(0.05, 3.0 * right.sigma))
+        & (suv[:, 1] < left.at(h) - max(0.025, 4.0 * left.sigma))
+        & (suv[:, 1] > right.at(h) + max(0.025, 4.0 * right.sigma))
         & (xyz[:, 2] > floor_z - 0.05)
         & (xyz[:, 2] < ground_z_centre - 0.02)
     )
@@ -390,14 +402,17 @@ def _measure_geometry(
     s_rim_l = gm.rim_height(sec_u, s_off_l, left.b)
     s_rim_r = gm.rim_height(sec_u, s_off_r, right.b)
     shown = (labels != Label.NOISE) & (labels != Label.UNCLASSIFIED)
-    order = np.argsort(suv[:, 0], kind="stable")
+    # Only the points inside some slab are sorted (a few percent of the cloud).
+    spacing = length / n_sec
+    nearest = np.clip(np.rint((suv[:, 0] - sec_u[0]) / spacing), 0, n_sec - 1).astype(np.intp)
+    in_slab = np.flatnonzero(shown & (np.abs(suv[:, 0] - sec_u[nearest]) <= hw_sec))
+    order = in_slab[np.argsort(suv[in_slab, 0], kind="stable")]
     u_sorted = suv[order, 0]
     lo = np.searchsorted(u_sorted, sec_u - hw_sec, side="left")
     hi = np.searchsorted(u_sorted, sec_u + hw_sec, side="right")
     sections: list[CrossSection] = []
     for i, s in enumerate(sec_stations):
         idx = order[lo[i] : hi[i]]
-        idx = idx[shown[idx]]
         if idx.size < 4:
             continue
         tw = float((s_off_l[i] + left.b * s_rim_l[i]) - (s_off_r[i] + right.b * s_rim_r[i]))
@@ -750,7 +765,7 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     stations_u = np.linspace(-length / 2, length / 2, n_st)
     floor = fit_floor(
         suv,
-        ~near_pipes(suv, pipes_f, det.ground_sigma),
+        pipes_f,
         left,
         right,
         floor_h0,
