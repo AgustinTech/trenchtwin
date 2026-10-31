@@ -3,10 +3,10 @@
 ## What this project is
 TrenchTwin turns a point cloud of an open utility trench (typically a smartphone-LiDAR scan) into a
 measured, QA-checked digital twin: trench geometry, detected pipes, per-point classification, QA
-checks, CAD/GIS exports (DXF, GeoJSON, CSV, classified LAS/PLY), a self-contained HTML report, a
-REST API and a 3D web viewer. It is a portfolio project for a civil-engineering software startup
-that builds smartphone-LiDAR trench digital twins (sizeless.de). The audience is a technical hiring
-manager: quality and honesty matter more than feature count.
+checks, CAD/GIS exports (DXF, GeoJSON, CSV, classified LAS/PLY), a print-grade PDF as-built report,
+a self-contained HTML report, a REST API and a 3D web viewer. It is a portfolio project for a
+civil-engineering software startup that builds smartphone-LiDAR trench digital twins (sizeless.de).
+The audience is a technical hiring manager: quality and honesty matter more than feature count.
 
 ## Source of truth
 - `src/trenchtwin/model.py`: the shared data contract (`PointCloud`, `TrenchFrame`, `Plane`,
@@ -21,8 +21,10 @@ manager: quality and honesty matter more than feature count.
 |---|---|
 | `src/trenchtwin/core/` | Analysis pipeline: `analyze(cloud, config) -> Analysis` (preprocess, normals, trench frame, segmentation, utilities, geometry, QA) |
 | `src/trenchtwin/io/` | `read_cloud` / `write_cloud`: XYZ/TXT/CSV/PTS, PLY, LAS/LAZ, OBJ (phone scans, y-up aware) |
-| `src/trenchtwin/export/` | `analysis_to_dict` / `analysis_from_dict`, GeoJSON (WGS84 via pyproj), DXF R2000 (ezdxf; R12 fallback without it), CSV |
-| `src/trenchtwin/report/` | `render_html`: self-contained, printable HTML report |
+| `src/trenchtwin/export/` | `analysis_to_dict` / `analysis_from_dict`, GeoJSON (WGS84 via pyproj), CSV, `to_dxf` (`_dxf.py`): as-built DXF R2018 via ezdxf (layers, plan, dimensions, section block, title block, 3-D layers) |
+| `src/trenchtwin/report/` | `render_html`: self-contained HTML report; `render_pdf` (`_pdf.py`): A4 PDF as-built report via reportlab |
+| `src/trenchtwin/asbuilt.py` | `build_view`: trench-aligned plan/section/profile geometry shared by the DXF and the PDF |
+| `src/trenchtwin/truth.py` | Measured-vs-truth table printed by `trenchtwin demo` (scores synthetic scenes only) |
 | `src/trenchtwin/georef.py` | Control-point georeferencing of local scans into a projected CRS |
 | `src/trenchtwin/synthetic.py`, `bench.py` | Synthetic scenes with exact ground truth; accuracy benchmark (`python -m trenchtwin.bench`) |
 | `src/trenchtwin/api/`, `cli.py`, `viewer/` | REST API + scan store, command line, 3D web viewer (three.js vendored, works offline) |
