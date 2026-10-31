@@ -27,9 +27,13 @@ test needs no ground plane, so it also holds for phone scans that show little
 or no ground beside the trench, where the floor is the largest flat level.
 Ground beside a trench sees a step on one side only, and spoil heaps are too
 steep to count as flat. Flat-topped things beside the trench (a parked van)
-count against it, and the confidence says so. When the evidence is below
-:data:`MIN_SIGN_EVIDENCE` the positive axis is taken: scanning apps write
-y-up or z-up, never a negative up axis.
+count against it, and the confidence says so. Scanning apps write y-up or
+z-up, never a negative up axis, so the positive end of the axis is the prior:
+evidence of :data:`MIN_SIGN_EVIDENCE` confirms it, only evidence of
+:data:`MIN_FLIP_EVIDENCE` against it turns the scan over, and anything in
+between keeps the positive axis with confidence 0 (method ``"axis"``). A van
+or a flat-topped spoil heap as large as the trench floor is such a case: the
+scene upside down looks the same, and only the prior can decide.
 
 Units
 -----
@@ -64,8 +68,10 @@ UNIT_SCALE: Final[dict[str, float]] = {"m": 1.0, "cm": 0.01, "mm": 0.001}
 
 #: A detected direction within this angle of a coordinate axis snaps to it.
 SNAP_DEG: Final = 12.0
-#: Sign evidence below this (in [0, 1]) leaves the sign to the convention (the positive axis).
+#: Sign evidence (in [0, 1]) needed to confirm the positive axis, and to overturn it: weaker
+#: evidence leaves the positive axis, which every scanning app writes, with confidence 0.
 MIN_SIGN_EVIDENCE: Final = 0.3
+MIN_FLIP_EVIDENCE: Final = 0.5
 #: Single-layer score below this (or an axis margin below MIN_AXIS_MARGIN) is inconclusive.
 MIN_LAYER_SCORE: Final = 0.6
 MIN_AXIS_MARGIN: Final = 0.25
@@ -79,7 +85,7 @@ _RELIEF_STEP_M: Final = 0.20  # a step higher than this beside a floor is a wall
 _RELIEF_RADIUS_M: Final = 2.0  # how far a floor cell looks for the walls on either side
 _FLAT_SLOPE: Final = math.tan(math.radians(15.0))  # floors are flatter, spoil heaps are not
 _FLAT_MIN_TOL_M: Final = 0.02  # ... but cell medians may always differ by noise up to this
-_FLAT_NEIGHBOURS: Final = 4  # of 8 neighbours at the same level: a floor edge has 5, a crest 2
+_FLAT_NEIGHBOURS: Final = 4  # of 8 neighbours at the same level: a floor edge has 5
 _FULL_SUPPORT_CELLS: Final = 50  # valley + ridge cells needed for full sign evidence
 _MAX_GROUND_SLOPE: Final = math.tan(math.radians(30.0))  # the dominant plane is ground or floor
 _PLANE_TOL_M: Final = 0.05  # cell medians within this of the dominant plane lie on it
@@ -155,10 +161,12 @@ class UpEstimate:
 
     #: Unit vector, in file coordinates, that points up.
     up: FloatArray
-    #: ``"explicit"`` (given by the caller), ``"geometry"`` (detected) or
-    #: ``"convention"`` (the format's default, used when geometry is inconclusive).
+    #: ``"explicit"`` (given by the caller), ``"crs"`` (georeferenced: +z),
+    #: ``"geometry"`` (axis and sign detected), ``"axis"`` (axis detected, the
+    #: sign is the positive end by convention) or ``"convention"`` (the
+    #: format's default, used when the geometry shows no vertical axis).
     method: str
-    #: Heuristic confidence in [0, 1]: 1 for explicit choices, 0 for a bare convention.
+    #: Heuristic confidence in [0, 1]: 1 for explicit choices, 0 for conventions.
     confidence: float
     #: Evidence for the axis (single-layer margin) and for its sign, each in [0, 1].
     axis_evidence: float = 0.0
@@ -283,7 +291,13 @@ def estimate_units(world: FloatArray) -> UnitsEstimate:
 
 
 def _basis(d: FloatArray) -> FloatArray:
-    """Two unit vectors completing ``d`` to an orthonormal basis, as rows."""
+    """Two unit vectors spanning the plane across ``d``, as rows; the same for ``d`` and ``-d``.
+
+    Sharing the basis makes the grids of ``d`` and ``-d`` identical, so what
+    one sees from above the other sees, exactly mirrored, from below.
+    """
+    i = int(np.argmax(np.abs(d)))
+    d = d if d[i] > 0 else -d
     helper = np.eye(3)[int(np.argmin(np.abs(d)))]
     e1 = np.cross(d, helper)
     e1 /= np.linalg.norm(e1)
@@ -325,8 +339,9 @@ class _Grid:
         return float(np.mean(spread[occupied] <= _THIN_M)) if occupied.any() else 0.0
 
     def medians(self) -> FloatArray:
-        """Median height of every cell."""
-        return self.heights[self.starts + self.counts // 2]
+        """Median height of every cell (the mean of the middle two for even counts)."""
+        lower = self.heights[self.starts + (self.counts - 1) // 2]
+        return 0.5 * (lower + self.heights[self.starts + self.counts // 2])
 
     def robust_range(self) -> tuple[FloatArray, FloatArray]:
         """Lowest and highest height of every cell, ignoring one stray point.
@@ -334,12 +349,13 @@ class _Grid:
         Cells with ≥ 4 points drop their lowest and highest point; smaller
         cells, where one stray point could be either, report their median.
         """
-        last = self.starts + self.counts - 1
         few = self.counts < 4
-        middle = self.starts + self.counts // 2
-        low = np.where(few, middle, self.starts + 1)
-        high = np.where(few, middle, last - 1)
-        return self.heights[low], self.heights[high]
+        median = self.medians()
+        low = np.where(
+            few, median, self.heights[np.minimum(self.starts + 1, len(self.heights) - 1)]
+        )
+        high = np.where(few, median, self.heights[self.starts + self.counts - 2])
+        return low, high
 
     def raster(self, values: FloatArray, fill: float) -> FloatArray:
         """Per-cell ``values`` as a dense (rows, columns) array; empty cells hold ``fill``."""
@@ -474,7 +490,8 @@ def sign_cues(points: FloatArray, d: FloatArray, cell: float) -> SignCues:
     A cell is flat when its points form one layer and at least 4 of its 8
     neighbours lie at its height (within a 15° slope, at least 2 cm). A floor
     cell beside a wall or a pipe still has 5 such neighbours; the crest of a
-    spoil heap, level only along its length, has 2. A flat cell
+    steep spoil heap, level only along its length, mostly has 2 or 3 (where it
+    straddles two cells, it can have 5: heaps weaken the evidence). A flat cell
     is a valley when some grid direction shows a step of more than 0.2 m *up*
     on both sides within 2 m, a ridge when it shows a step *down* on both
     sides. Only the floor of an excavation (a pit, a trench, any ground cut)
@@ -482,6 +499,14 @@ def sign_cues(points: FloatArray, d: FloatArray, cell: float) -> SignCues:
     needs no ground plane, so scans that hold little or no ground around the
     trench (the floor then is the largest flat level) are judged like any other.
     """
+    valley, ridge = _cue_masks(points, d, cell)
+    return SignCues(int(np.sum(valley & ~ridge)), int(np.sum(ridge & ~valley)))
+
+
+def _cue_masks(
+    points: FloatArray, d: FloatArray, cell: float
+) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
+    """Valley and ridge cells of :func:`sign_cues`, as rasters of the grid across ``d``."""
     grid = _Grid.build(points, d, cell)
     if grid.shape[0] * grid.shape[1] > _MAX_GRID_CELLS:  # sparse giant scan: coarser cells
         cell *= math.sqrt(grid.shape[0] * grid.shape[1] / _MAX_GRID_CELLS) * 1.01
@@ -489,7 +514,7 @@ def sign_cues(points: FloatArray, d: FloatArray, cell: float) -> SignCues:
     # Heights above the dominant gentle plane (ground, or floor when little ground was
     # scanned), so that a sloping street does not look like a step down behind the trench.
     median = grid.medians()
-    trend = _dominant_plane((grid.ij + 0.5) * cell, median)
+    trend = _dominant_plane(np.asarray((grid.ij + 0.5) * cell, dtype=np.float64), median)
     low, high = (h - trend for h in grid.robust_range())
     level = grid.raster(median - trend, np.nan)
     thin = grid.raster((high - low <= _THIN_M).astype(np.float64), 0.0) > 0
@@ -503,7 +528,7 @@ def sign_cues(points: FloatArray, d: FloatArray, cell: float) -> SignCues:
     flat = thin & (level_neighbours >= _FLAT_NEIGHBOURS)
     valley = flat & _two_sided(level, grid.raster(high, -np.inf), cell, higher=True)
     ridge = flat & _two_sided(level, grid.raster(low, np.inf), cell, higher=False)
-    return SignCues(int(np.sum(valley & ~ridge)), int(np.sum(ridge & ~valley)))
+    return valley, ridge
 
 
 def estimate_up(world: FloatArray, *, convention: str = "z") -> UpEstimate:
@@ -564,28 +589,22 @@ def estimate_up(world: FloatArray, *, convention: str = "z") -> UpEstimate:
     if s1 < MIN_LAYER_SCORE or axis_evidence < MIN_AXIS_MARGIN:
         return UpEstimate(fallback.up, "convention", 0.0, round(axis_evidence, 3), 0.0)
 
-    sign = sign_cues(sample, direction, cell).combined()
-    if abs(sign) < MIN_SIGN_EVIDENCE:
-        # The axis is clear, its sign is not: take the direction closest to the
-        # convention, i.e. the positive axis (no scanning app writes a negative up axis).
-        prior = axis_vector(convention)
-        flip = float(direction @ prior) < 0 or (
-            abs(float(direction @ prior)) < 1e-9 and float(direction.sum()) < 0
-        )
-        up = -direction if flip else direction
-        return UpEstimate(up + 0.0, "axis", 0.0, round(axis_evidence, 3), round(abs(sign), 3))
-    up = direction if sign > 0 else -direction
-    return UpEstimate(
-        up + 0.0,
-        "geometry",
-        round(min(axis_evidence, abs(sign)), 3),
-        round(axis_evidence, 3),
-        round(abs(sign), 3),
-    )
+    # Scanning apps write a positive up axis (ARKit +y, or +z): that end of the axis is
+    # the prior. Geometry confirms it with modest evidence, overturns it only with strong.
+    positive = direction if direction[int(np.argmax(np.abs(direction)))] > 0 else -direction
+    sign = sign_cues(sample, positive, cell).combined()
+    axis_evidence = round(axis_evidence, 3)
+    if sign >= MIN_SIGN_EVIDENCE or sign <= -MIN_FLIP_EVIDENCE:
+        up = positive if sign > 0 else -positive
+        confidence = round(min(axis_evidence, abs(sign)), 3)
+        return UpEstimate(up + 0.0, "geometry", confidence, axis_evidence, round(abs(sign), 3))
+    return UpEstimate(positive + 0.0, "axis", 0.0, axis_evidence, round(abs(sign), 3))
 
 
 __all__ = [
+    "MIN_FLIP_EVIDENCE",
     "MIN_POINTS",
+    "MIN_SIGN_EVIDENCE",
     "SNAP_DEG",
     "UNITS",
     "UNIT_SCALE",

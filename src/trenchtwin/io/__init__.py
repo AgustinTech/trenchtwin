@@ -185,13 +185,27 @@ class Scan:
                 f"convention ({up.label}) was used. If depths or the trench look wrong, set "
                 "the up axis explicitly."
             )
+        elif up.method == "axis":
+            axis = up.label[1:] if np.count_nonzero(up.up) == 1 else None
+            out.append(
+                (
+                    f"The scan showed that {axis} is the vertical axis but not which way is "
+                    f"up, so {up.label} was taken, as scanning apps write it. If depths or the "
+                    f"trench look upside down, set the up axis to -{axis}."
+                )
+                if axis
+                else (
+                    "The scan showed its vertical direction but not which way is up. If "
+                    "depths or the trench look upside down, set the up axis explicitly."
+                )
+            )
         elif up.method == "geometry" and up.confidence < LOW_CONFIDENCE:
             out.append(
                 f"The up axis was detected as {up.label} with low confidence "
                 f"({up.confidence:.2f}). If depths or the trench look wrong, set the up "
                 "axis explicitly."
             )
-        if up.method == "geometry" and np.count_nonzero(up.up) != 1:
+        if up.method in ("geometry", "axis") and np.count_nonzero(up.up) != 1:
             out.append(
                 f"The scan is not aligned with a coordinate axis, so up was taken as the "
                 f"{up.label}. Depths are measured perpendicular to the surrounding ground."
@@ -273,6 +287,8 @@ def _how(method: str, confidence: float) -> str:
     """How an estimate came about, for :meth:`Scan.describe`."""
     if method == "geometry":
         return f"detected, confidence {confidence:.2f}"
+    if method == "axis":
+        return "axis detected, sign by convention"
     return {"explicit": "as given", "crs": "georeferenced"}.get(method, "format convention")
 
 

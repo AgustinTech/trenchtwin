@@ -113,14 +113,14 @@ class TestEstimateUp:
         assert (estimate.label, estimate.method, estimate.confidence) == ("+z", "convention", 0.0)
 
     def test_flat_ground_alone_has_an_axis_but_no_sign(self) -> None:
-        # Without a trench nothing tells up from down: the convention decides, with 0 confidence.
+        # Without a trench nothing tells up from down: the positive axis, with 0 confidence.
         rng = np.random.default_rng(1)
         ground = np.column_stack([rng.uniform(0, 6, 30_000), rng.uniform(0, 4, 30_000)])
         world = np.column_stack([ground, rng.normal(0, 0.003, len(ground))])
         estimate = estimate_up(_as_file(world, "-y"), convention="z")
-        assert estimate.method == "convention"
-        assert estimate.confidence == 0.0
-        assert abs(estimate.up[1]) == 1.0  # the axis is right; only the sign is a guess
+        assert (estimate.label, estimate.method, estimate.confidence) == ("+y", "axis", 0.0)
+        assert estimate.axis_evidence > 0.9  # the axis is clear; only its sign is a guess
+        assert estimate.sign_evidence == 0.0
 
     @pytest.mark.parametrize(
         ("name", "params"),
@@ -144,31 +144,38 @@ class TestEstimateUp:
         assert estimate.confidence >= 0.8, name
 
     def test_spoil_heap_does_not_flip_the_scan(self) -> None:
-        # A heap four times the excavated volume, beside the trench: its crest is no flat
-        # level, so it neither looks like a trench floor nor like one seen from below.
+        # A steep heap four times the excavated volume, beside a narrow trench: its crest
+        # weakens the evidence (cells straddling it look level), but never turns the scan.
         world = _trench_with_heap(height=1.5, base=4.0)
         for axis in ("y", "-y"):
             estimate = estimate_up(_as_file(world, axis), convention="y")
             np.testing.assert_array_equal(estimate.up, axis_vector(axis))
-            assert estimate.method == "geometry"
-            assert estimate.confidence >= 0.8
+            assert estimate.method in ("geometry", "axis")
 
-    def test_flat_topped_box_beside_the_trench_lowers_confidence(self) -> None:
-        # A parked van (flat roof, 2 m x 5 m, 2 m high) looks like a floor seen from below:
-        # the trench still wins, and the confidence says that something disagreed.
+    def test_van_beside_the_trench_is_ambiguous_and_says_so(self) -> None:
+        # A parked van (flat roof 2 m x 5 m, 2 m high, hiding the ground below) looks like a
+        # trench floor seen from below: upside down, the scene looks the same. The positive
+        # axis, which apps write, is kept; whatever is chosen comes with a low confidence.
         cloud, _, truth = generate_trench_labeled(
             length=8.0, width=1.0, depth=1.3, ground_extent=4.0, density=900.0, seed=12
         )
         centre, axis, lateral = (np.asarray(truth[k]) for k in ("centre", "axis", "lateral"))
+        rel = cloud.world - centre
+        under = (np.abs(rel @ lateral - 2.5) < 1.0) & (np.abs(rel @ axis) < 2.5)
         rng = np.random.default_rng(4)
         s, t = rng.uniform(-2.5, 2.5, 9000), rng.uniform(-1.0, 1.0, 9000)
         roof = centre + s[:, None] * axis + (2.5 + t)[:, None] * lateral
         roof[:, 2] = truth["ground_z"] + 2.0
-        world = np.vstack([cloud.world, roof])
+        world = np.vstack([cloud.world[~under], roof])
+        upright = estimate_up(_as_file(world, "y"), convention="y")
+        assert upright.label == "+y"
         for file_axis in ("y", "-y"):
             estimate = estimate_up(_as_file(world, file_axis), convention="y")
-            np.testing.assert_array_equal(estimate.up, axis_vector(file_axis))
-            assert 0.0 < estimate.sign_evidence < 0.9
+            assert estimate.confidence < 0.5  # Scan.warnings asks for an explicit up axis
+            # Without the van the same scan is unambiguous.
+            clean = estimate_up(_as_file(cloud.world, file_axis), convention="y")
+            assert (clean.label, clean.method) == (_label(file_axis), "geometry")
+            assert clean.confidence >= 0.8
 
     def test_sign_cues_count_valleys_and_ridges(self, trench) -> None:
         centred = trench - np.median(trench, axis=0)
@@ -253,6 +260,7 @@ class TestScanReport:
         ("up", "units", "needle"),
         [
             (UpEstimate(axis_vector("y"), "convention", 0.0), None, "did not show which way"),
+            (UpEstimate(axis_vector("y"), "axis", 0.0), None, "set the up axis to -y"),
             (UpEstimate(axis_vector("y"), "geometry", 0.3), None, "low confidence (0.30)"),
             (UpEstimate(np.array([0.0, 0.6, 0.8]), "geometry", 0.9), None, "not aligned"),
             (None, UnitsEstimate("m", "convention", 0.0), "fit none of m, cm or mm"),
