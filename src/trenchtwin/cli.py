@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -103,6 +104,19 @@ def _cmd_process(args: argparse.Namespace) -> None:
     from trenchtwin.report import render_html
 
     path = Path(args.file)
+    georef_options = (
+        args.fit_scale,
+        args.exclude_outliers,
+        args.georef_tolerance is not None,
+        args.georef_vertical_tolerance is not None,
+    )
+    if any(georef_options) and not args.control_points:
+        print(
+            "Error: --fit-scale, --exclude-outliers, --georef-tolerance and "
+            "--georef-vertical-tolerance need --control-points",
+            file=sys.stderr,
+        )
+        sys.exit(2)
     if not path.exists():
         print(f"Error: file not found: {path}", file=sys.stderr)
         sys.exit(1)
@@ -114,6 +128,33 @@ def _cmd_process(args: argparse.Namespace) -> None:
         print(f"Error reading cloud: {exc}", file=sys.stderr)
         sys.exit(1)
     print(f"  {len(cloud):,} points")
+
+    georef_fit = None
+    if args.control_points:
+        from trenchtwin.georef import (
+            DEFAULT_TOLERANCE_M,
+            DEFAULT_VERTICAL_TOLERANCE_M,
+            fit_control_points,
+            georeference_cloud,
+            load_control_points,
+        )
+
+        try:
+            georef_fit = fit_control_points(
+                load_control_points(args.control_points),
+                crs=cloud.crs if args.crs else None,  # the file's own CRS no longer applies
+                estimate_scale=args.fit_scale,
+                tolerance_m=args.georef_tolerance or DEFAULT_TOLERANCE_M,
+                vertical_tolerance_m=args.georef_vertical_tolerance or DEFAULT_VERTICAL_TOLERANCE_M,
+                exclude_outliers=args.exclude_outliers,
+            )
+        except (OSError, ValueError) as exc:
+            print(f"Error in control points: {exc}", file=sys.stderr)
+            sys.exit(1)
+        cloud = georeference_cloud(cloud, georef_fit)
+        print("Georeferencing:")
+        for line in georef_fit.format_text().splitlines():
+            print(f"  {line}" if line else "")
 
     config_dict = json.loads(args.config) if args.config else None
     try:
@@ -128,6 +169,10 @@ def _cmd_process(args: argparse.Namespace) -> None:
     except AnalysisError as exc:
         print(f"Analysis failed: {exc}", file=sys.stderr)
         sys.exit(1)
+    if georef_fit is not None:
+        from trenchtwin.georef import attach_georef
+
+        result = attach_georef(result, georef_fit)
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -171,6 +216,17 @@ def _cmd_serve(args: argparse.Namespace) -> None:
     uvicorn.run(app, host=args.host, port=args.port)
 
 
+def _positive_metres(text: str) -> float:
+    """argparse type: a positive, finite length in metres."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number of metres") from None
+    if not (math.isfinite(value) and value > 0):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a positive length in metres")
+    return value
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="trenchtwin",
@@ -187,8 +243,43 @@ def main(argv: list[str] | None = None) -> None:
     p_proc = sub.add_parser("process", help="Process a point cloud file.")
     p_proc.add_argument("file", help="Input file (.xyz .ply .las .laz …)")
     p_proc.add_argument("--out", default="out", help="Output directory")
-    p_proc.add_argument("--crs", default=None, help="CRS string, e.g. EPSG:25830")
+    p_proc.add_argument(
+        "--crs",
+        default=None,
+        help="CRS string, e.g. EPSG:25830 (with --control-points: the CRS of the map coordinates)",
+    )
     p_proc.add_argument("--config", default=None, help="JSON string of AnalysisConfig overrides")
+    p_proc.add_argument(
+        "--control-points",
+        default=None,
+        metavar="CSV",
+        help="Georeference with control points: CSV with columns name,x,y,z,e,n,h "
+        "(see docs/GEOREFERENCING.md)",
+    )
+    p_proc.add_argument(
+        "--fit-scale",
+        action="store_true",
+        help="With --control-points: also fit a scale factor (default: fixed at 1)",
+    )
+    p_proc.add_argument(
+        "--exclude-outliers",
+        action="store_true",
+        help="With --control-points: refit without an identified outlier",
+    )
+    p_proc.add_argument(
+        "--georef-tolerance",
+        type=_positive_metres,
+        default=None,
+        metavar="M",
+        help="With --control-points: horizontal residual tolerance in metres (default 0.05)",
+    )
+    p_proc.add_argument(
+        "--georef-vertical-tolerance",
+        type=_positive_metres,
+        default=None,
+        metavar="M",
+        help="With --control-points: vertical residual tolerance in metres (default 0.10)",
+    )
 
     # serve
     p_serve = sub.add_parser("serve", help="Start the API + 3D viewer.")

@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 import html
 
-from trenchtwin.model import Analysis, QACheck, Status, Utility
+from trenchtwin.model import STATUS_RANK, Analysis, QACheck, Status, Utility
 
 # ── colour constants ────────────────────────────────────────────────────────
 _STATUS_BG: dict[Status, str] = {
@@ -310,6 +310,46 @@ def _build_summary_table(analysis: Analysis) -> str:
     return f'<div class="table-wrap"><table class="data-table"><tbody>{rows}</tbody></table></div>'
 
 
+def _build_georef_section(analysis: Analysis) -> str:
+    """Georeferencing section (empty when the scan was not georeferenced).
+
+    Renders :meth:`GeorefFit.summary_rows` and :meth:`GeorefFit.residual_rows`, the
+    same plain-text rows any other report format can use.
+    """
+    fit = analysis.georef
+    if fit is None:
+        return ""
+    summary = "".join(
+        f"<tr>"
+        f'<td style="color:#3A3A3C;font-weight:500;white-space:nowrap;">{_esc(label)}</td>'
+        f'<td class="num">{_esc(value)}</td>'
+        f"</tr>"
+        for label, value in fit.summary_rows()
+    )
+    last = len(fit.RESIDUAL_COLUMNS) - 1
+    head = "".join(
+        f"<th>{_esc(col)}</th>" if i in (0, last) else f'<th class="num">{_esc(col)}</th>'
+        for i, col in enumerate(fit.RESIDUAL_COLUMNS)
+    )
+    body = ""
+    for row in fit.residual_rows():
+        tint = f' style="background:{_STATUS_ROW_BG[Status.WARN]};"' if row[-1] != "ok" else ""
+        cells = f"<td><strong>{_esc(row[0])}</strong></td>"
+        cells += "".join(f'<td class="num">{_esc(cell)}</td>' for cell in row[1:-1])
+        cells += f"<td>{_esc(row[-1])}</td>"
+        body += f"<tr{tint}>{cells}</tr>"
+    status = max((c.status for c in fit.qa_checks()), key=STATUS_RANK.__getitem__)
+    content = (
+        f'<div class="table-wrap"><table class="data-table"><tbody>{summary}</tbody></table></div>'
+        '<div class="table-wrap" style="margin-top:16px;"><table class="data-table">'
+        f"<thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>"
+        '<p style="color:#8E8E93;font-size:12px;margin-top:8px;">'
+        "Residual = map position minus transformed scan position. Check = horizontal residual "
+        "of the point when the transform is fitted without it (leave-one-out).</p>"
+    )
+    return _section("Coordinates", "Georeferencing", content, _status_badge(status))
+
+
 # ── CSS ─────────────────────────────────────────────────────────────────────
 
 _CSS = """\
@@ -499,6 +539,7 @@ def render_html(
     )
 
     summary_section = _section("Geometry &amp; Scan", "Summary", _build_summary_table(analysis))
+    summary_section += _build_georef_section(analysis)
     qa_section = _section("Quality Assurance", "QA Checks", _build_qa_table(analysis.qa))
     utilities_section = _section(
         "Subsurface", "Detected Utilities", _build_utilities_table(analysis.utilities)
