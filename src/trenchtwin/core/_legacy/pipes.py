@@ -454,10 +454,21 @@ def _best_cylinder(
                 qs, rng, lim.r_lo, lim.r_hi, lim.tol_score, bottom_min, lim.half_width + 0.05
             )
         ]
+    u_mid = float(np.median(u[fit_idx])) if len(fit_idx) else 0.0
+    refined: list[np.ndarray] = []
     for circle, shear in circles:
+        # a hypothesis that already sits on a refined cylinder converges to it again: skip it
+        cv, cw = circle[0] + shear * u_mid, circle[1]
+        if any(
+            math.hypot(cv - y[0] - y[3] * u_mid, cw - y[1] - y[4] * u_mid) < lim.tol
+            and abs(circle[2] - y[2]) < lim.tol
+            for y in refined
+        ):
+            continue
         x = _refine_cylinder(q[fit_idx], u[fit_idx], circle, lim.tol, r_bounds, shear)
         if x is None:
             continue
+        refined.append(x)
         x = _prefer_resting(x, q[fit_idx], u[fit_idx], lim, r_bounds)
         # the subsample found the shape; the final inlier set uses every point
         inl = np.abs(_residuals(x, q, u)) < lim.tol

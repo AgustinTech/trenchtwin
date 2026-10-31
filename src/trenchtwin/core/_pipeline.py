@@ -53,6 +53,21 @@ class AnalysisError(ValueError):
 # ---------------------------------------------------------------------------
 
 
+def _col_min(a: np.ndarray) -> np.ndarray:
+    """Column minima of an ``(N, k)`` array.
+
+    Same values as ``a.min(axis=0)``, ~10x faster for ``k = 3``: numpy reduces a C-ordered
+    array across rows with a slow strided inner loop, while a single column is a fast 1-D
+    reduction.
+    """
+    return np.array([a[:, i].min() for i in range(a.shape[1])], dtype=a.dtype)
+
+
+def _col_max(a: np.ndarray) -> np.ndarray:
+    """Column maxima of an ``(N, k)`` array (see :func:`_col_min`)."""
+    return np.array([a[:, i].max() for i in range(a.shape[1])], dtype=a.dtype)
+
+
 def _voxel_downsample(xyz: np.ndarray, voxel: float) -> tuple[np.ndarray, np.ndarray]:
     """One representative point per voxel (first point in array order wins).
 
@@ -71,9 +86,9 @@ def _voxel_downsample(xyz: np.ndarray, voxel: float) -> tuple[np.ndarray, np.nda
     unbiased draw, so surface levels stay consistent; isolated stray points that
     could be picked this way are removed by the subsequent outlier filter.
     """
-    lo = xyz.min(axis=0)
+    lo = _col_min(xyz)
+    # every column of ``xyz - lo`` has its minimum at exactly 0, so the voxel indices start at 0
     ijk = np.floor((xyz - lo) / voxel).astype(np.int64)
-    ijk -= ijk.min(axis=0)
     ny = int(ijk[:, 1].max()) + 1
     nz = int(ijk[:, 2].max()) + 1
     nxyz = int(ijk[:, 0].max()) + 1
@@ -706,9 +721,9 @@ def _run_qa(
 
 
 def _cloud_summary(cloud: PointCloud, n_used: int) -> CloudSummary:
-    world = cloud.world
-    bounds_min = world.min(axis=0)
-    bounds_max = world.max(axis=0)
+    # min(x) + o == min(x + o) exactly (rounding is monotonic); no world copy of the cloud
+    bounds_min = _col_min(cloud.xyz) + cloud.offset
+    bounds_max = _col_max(cloud.xyz) + cloud.offset
     plan_area = max(float((bounds_max[0] - bounds_min[0]) * (bounds_max[1] - bounds_min[1])), 1e-6)
     density = float(len(cloud)) / plan_area
     rng2 = np.random.default_rng(0)
