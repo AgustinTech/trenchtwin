@@ -1,10 +1,18 @@
 """Utility (pipe) detection regressions on noisy scans."""
 
+import math
+
 import numpy as np
 import pytest
 
 from trenchtwin.core import analyze
-from trenchtwin.core._legacy.pipes import _floor_layer
+from trenchtwin.core._legacy.models import PointCloud, Trench
+from trenchtwin.core._legacy.pipes import (
+    _drop_interpenetrating,
+    _floor_layer,
+    _residuals,
+    detect_pipes,
+)
 from trenchtwin.synthetic import generate_trench
 
 DN110, DN160 = 0.055, 0.080
@@ -19,7 +27,7 @@ def _match(result, truth):
     return out
 
 
-@pytest.mark.parametrize("seed", [3, 8])
+@pytest.mark.parametrize("seed", [0, 3, 4, 8])
 def test_small_pipe_next_to_larger_one_is_found_and_sized_at_20mm_noise(seed):
     """Regression: at 20 mm noise the floor-layer noise was inflated by the pipes lying on it
     (a window growing with its own sigma), so the candidate cut rose until a DN110 was seen by
@@ -55,3 +63,101 @@ def test_floor_layer_noise_is_not_inflated_by_pipes_on_the_floor():
     level, noise = _floor_layer(np.concatenate([floor, pipes]))
     assert level == pytest.approx(0.0, abs=0.006)
     assert noise == pytest.approx(sigma, rel=0.15)
+
+
+def _oblique_pipe_scene(angle_deg, radius=DN110, noise=0.004, seed=0):
+    """A 4 m x 0.6 m floor with one pipe resting on it at ``angle_deg`` to the trench axis."""
+    rng = np.random.default_rng(seed)
+    half_w, half_l = 0.3, 2.0
+    a = math.radians(angle_deg)
+    d = np.array([math.cos(a), math.sin(a), 0.0])
+    n_dir = np.array([-math.sin(a), math.cos(a), 0.0])
+    n = 40_000
+    floor = np.column_stack(
+        [rng.uniform(-half_l, half_l, n), rng.uniform(-half_w, half_w, n), np.zeros(n)]
+    )
+    floor = floor[np.abs(floor @ n_dir) > radius]  # the pipe hides the floor under it
+    t = rng.uniform(-3.0, 3.0, 60_000)
+    phi = rng.uniform(0.0, math.pi, 60_000)  # upper half, seen from above
+    pipe = (
+        t[:, None] * d
+        + (radius * np.cos(phi))[:, None] * n_dir
+        + (radius + radius * np.sin(phi))[:, None] * np.array([0.0, 0.0, 1.0])
+    )
+    pipe = pipe[(np.abs(pipe[:, 0]) < half_l) & (np.abs(pipe[:, 1]) < half_w)]
+    pts = np.vstack([floor, pipe])
+    pts = pts + rng.normal(0.0, noise, pts.shape)
+    trench = Trench(
+        ground_z=1.0,
+        floor_z=0.0,
+        width=2 * half_w,
+        length=2 * half_l,
+        centre_line=np.array([[-half_l, 0.0, 0.0], [half_l, 0.0, 0.0]]),
+        mask=np.ones(len(pts), dtype=bool),
+        depth=1.0,
+    )
+    return PointCloud(pts), trench
+
+
+@pytest.mark.parametrize("angle", [0.0, 10.0, -13.0])
+def test_oblique_house_connection_is_one_pipe_with_its_true_size_and_angle(angle):
+    """Regression: a pipe at 10 degrees to the axis (beyond the 5 degree drift that was fitted)
+    came out as four short, mis-sized fragments (48-90 mm) instead of one DN110."""
+    cloud, trench = _oblique_pipe_scene(angle)
+    pipes = detect_pipes(cloud, trench)
+    assert len(pipes) == 1
+    angle_found = math.degrees(math.atan2(pipes[0].direction[1], pipes[0].direction[0]))
+    assert angle_found == pytest.approx(angle, abs=1.0)
+    assert 2000 * pipes[0].radius == pytest.approx(110.0, abs=3.0)
+
+
+def test_cylinder_residual_is_perpendicular_to_an_oblique_axis():
+    rng = np.random.default_rng(1)
+    a, r = math.tan(math.radians(14.0)), 0.08
+    t = rng.uniform(-1, 1, 500)
+    phi = rng.uniform(0, math.pi, 500)
+    # points exactly on the cylinder: circles in the planes normal to the axis (1, a, 0)
+    n_lat = np.array([-a, 1.0]) / math.hypot(1.0, a)  # (u, v) of the horizontal axis normal
+    s = r * np.cos(phi)
+    u = t + s * n_lat[0]
+    v = 0.1 + a * t + s * n_lat[1]
+    w = 0.3 + r * np.sin(phi)
+    res = _residuals(np.array([0.1, 0.3, r, a, 0.0]), np.column_stack([v, w]), u)
+    assert np.abs(res).max() < 1e-9
+
+
+def test_interpenetrating_fragment_is_dropped_but_touching_pipes_are_kept():
+    rng = np.random.default_rng(2)
+    u = rng.uniform(-2, 2, 4000)
+    phi = rng.uniform(0, math.pi, 4000)
+
+    def surface(x):
+        return np.column_stack([x[0] + x[3] * u + x[2] * np.cos(phi), x[1] + x[2] * np.sin(phi)])
+
+    pipe_a = np.array([0.0, 0.08, 0.08, 0.0, 0.0])
+    pipe_b = np.array([0.165, 0.055, 0.055, 0.0, 0.0])  # 3 cm clear of pipe_a
+    fragment = np.array([0.02, 0.06, 0.05, 0.05, 0.0])  # cuts through pipe_a
+    q = np.vstack([surface(pipe_a), surface(pipe_b)])
+    uu = np.concatenate([u, u])
+    fits = [(fragment, np.arange(100)), (pipe_a, np.arange(4000)), (pipe_b, 4000 + np.arange(4000))]
+    kept = _drop_interpenetrating(fits, q, uu, 0.005)
+    assert [float(x[0]) for x, _ in kept] == [0.0, 0.165]
+
+
+def test_hanging_pipe_at_20mm_noise_is_not_pulled_onto_the_floor():
+    """The resting-on-the-floor model is for crowns seen at high noise, not for hanging pipes."""
+    depth = 1.4
+    cloud, truth = generate_trench(
+        length=6.0,
+        width=1.0,
+        depth=depth,
+        pipes=[{"radius": DN160, "offset": 0.0, "z": -depth + 0.35}],
+        density=1500.0,
+        noise_std=0.02,
+        yaw_deg=-40.0,
+        seed=5,
+    )
+    result = analyze(cloud)
+    (pipe,) = _match(result, truth)
+    assert pipe is not None
+    assert pipe.diameter_mm == pytest.approx(160.0, abs=20.0)
