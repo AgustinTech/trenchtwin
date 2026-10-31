@@ -1,7 +1,7 @@
 // TrenchTwin viewer: scan list, upload, analysis panels, 3D view, measuring
 // and cross-sections. Talks only to the local API (docs/api.md).
 import {
-  DEFAULT_LIMITS, LABELS, apiErrorMessage, classColors, fileSuffix, fmtBytes, fmtCm, fmtInt, fmtM, fmtQaValue,
+  DEFAULT_LIMITS, LABELS, apiErrorMessage, classColors, crosshairVisible, fileSuffix, fmtBytes, fmtCm, fmtInt, fmtM, fmtQaValue,
   groupByLabel, heightColors, isNum, measureBetween, parsePointBuffer, profileAt, qaSummary,
   robustRange, scanNameFromFile, stationOffsetArrays, stationRange, toStationOffset, trenchModel,
   validateUpload,
@@ -13,6 +13,7 @@ const ID_RE = /^[0-9a-f]{10}$/;
 const MAX_POINTS = 1_000_000;
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const narrow = window.matchMedia('(max-width: 760px)');
+let keyboardModality = false; // last input was a key, not a pointer (see positionCrosshair)
 
 /** Element builder: text always goes through textContent (scan names are user data). */
 function h(tag, attrs = {}, ...children) {
@@ -715,10 +716,21 @@ const endPointer = (e, cancelled) => {
 canvas.addEventListener('pointerup', (e) => endPointer(e, false));
 canvas.addEventListener('pointercancel', (e) => endPointer(e, true));
 
-// Keyboard measuring: a crosshair in the middle of the visible canvas.
+// Keyboard measuring: a crosshair in the middle of the visible canvas. It is shown only
+// while the canvas has keyboard focus: after a mouse or touch pick it would sit on top
+// of the measurement just made.
+function setModality(keyboard) {
+  if (keyboard === keyboardModality) return;
+  keyboardModality = keyboard;
+  updateHint();
+}
+window.addEventListener('keydown', (e) => { if (!['Shift', 'Meta', 'Control', 'Alt'].includes(e.key)) setModality(true); }, true);
+window.addEventListener('pointerdown', () => setModality(false), true);
 function positionCrosshair() {
   const ch = $('crosshair');
-  const show = state.tool === 'measure' && document.activeElement === canvas && !!scene;
+  const show = crosshairVisible({
+    tool: state.tool, keyboard: keyboardModality, focused: document.activeElement === canvas, ready: !!scene,
+  });
   ch.hidden = !show;
   if (!show) return;
   const c = scene.visibleCentreClient();

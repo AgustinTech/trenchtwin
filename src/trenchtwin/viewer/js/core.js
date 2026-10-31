@@ -535,3 +535,11 @@ export function apiErrorMessage(status, body) {
   if (status >= 500) return `The server hit an error (HTTP ${status}). Try again; if it persists, check the server log.`;
   return `Request failed (HTTP ${status}).`;
 }
+
+/**
+ * Whether the keyboard-measuring crosshair is shown: measure tool on, canvas focused and
+ * the last input a key. After a mouse or touch pick it would sit on the new measurement.
+ */
+export function crosshairVisible({ tool, keyboard, focused, ready }) {
+  return tool === 'measure' && keyboard && focused && ready;
+}

@@ -209,20 +209,24 @@ export class SectionView {
         text, color: pipe.color, anchorY: Y(e.z - ground) - e.rb * k,
       };
     }), 3);
-    for (const t of tags) {
-      const left = Math.min(Math.max(t.x - t.w / 2, x0 + 2), x1 - t.w - 2);
-      if (t.anchorY - t.y > 14) {
-        // Lifted clear of a neighbour: a leader line keeps it tied to its pipe.
-        ctx.strokeStyle = t.color;
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(left + 3, t.y + 4);
-        ctx.lineTo(t.x, t.anchorY - 2);
-        ctx.stroke();
-      }
-      // A pill behind the text keeps it legible where it crosses a wall or points.
+    const lefts = tags.map((t) => Math.min(Math.max(t.x - t.w / 2, x0 + 2), x1 - t.w - 2));
+    // Leaders first, every pill after: a leader then runs under a neighbouring tag
+    // instead of striking through its text.
+    tags.forEach((t, i) => {
+      if (t.anchorY - t.y <= 14) return;
+      // Lifted clear of a neighbour: a leader line keeps it tied to its pipe.
+      ctx.strokeStyle = t.color;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(lefts[i] + 3, t.y + 4);
+      ctx.lineTo(t.x, t.anchorY - 2);
+      ctx.stroke();
+    });
+    tags.forEach((t, i) => {
+      const left = lefts[i];
+      // A pill behind the text keeps it legible where it crosses a wall, points or a leader.
       ctx.fillStyle = this.colors.tagBg;
-      ctx.globalAlpha = 0.88;
+      ctx.globalAlpha = 0.92;
       ctx.beginPath();
       ctx.roundRect(left - 4, t.y - t.h / 2 - 1, t.w + 8, t.h + 2, (t.h + 2) / 2);
       ctx.fill();
@@ -233,7 +237,7 @@ export class SectionView {
       ctx.fill();
       ctx.fillStyle = this.colors.dim;
       ctx.fillText(t.text, left + dot, t.y);
-    }
+    });
     return { halfThickness: half, count: idx.length, profile: p, pipes: cuts.map((c) => c.pipe.id) };
   }
 }

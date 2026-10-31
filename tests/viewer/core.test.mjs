@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 
 import {
   LABELS, MEASURE_HEX, PIPE_COLORS,
-  adaptiveHalfThickness, apiErrorMessage, classColors, fileSuffix, fmtCm, fmtInt, fmtM, fmtQaValue,
+  adaptiveHalfThickness, apiErrorMessage, classColors, crosshairVisible, fileSuffix, fmtCm, fmtInt, fmtM, fmtQaValue,
   fromStationOffset, groupByLabel, heightColors, hexToRgb, interpProfile, layoutTags, measureBetween,
   niceStep, parsePointBuffer, pipeSectionEllipse, profileAt, qaSummary, rampColor, robustRange,
   scanNameFromFile, sliceIndices, stationOffsetArrays, stationRange, toStationOffset,
@@ -295,4 +295,14 @@ test('contract: trenchModel on real analysis JSON matches the reported stations'
     // The fitted top outline sits at ±width_top/2 across the axis.
     for (const q of m.outline) close(Math.abs(toStationOffset(m, q).offset), a.geometry.width_top / 2, 0.02, `${path} outline`);
   }
+});
+
+test('keyboard crosshair: only for the measure tool on a focused canvas after a key press', () => {
+  const on = { tool: 'measure', keyboard: true, focused: true, ready: true };
+  assert.equal(crosshairVisible(on), true);
+  // A mouse or touch pick focuses the canvas too, but the crosshair would cover the new measurement.
+  assert.equal(crosshairVisible({ ...on, keyboard: false }), false);
+  assert.equal(crosshairVisible({ ...on, focused: false }), false);
+  assert.equal(crosshairVisible({ ...on, tool: null }), false);
+  assert.equal(crosshairVisible({ ...on, ready: false }), false);
 });
