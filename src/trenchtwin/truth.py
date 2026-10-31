@@ -20,6 +20,7 @@ __all__ = [
     "PIPE_MATCH_GATE_M",
     "TRUTH_NOTES",
     "TruthRow",
+    "axis_max_depth",
     "compare_to_truth",
     "format_truth_table",
     "gross_volume",
@@ -32,6 +33,7 @@ PIPE_MATCH_GATE_M = 0.25
 TRUTH_NOTES = (
     "Volume is gross on both sides: excavated volume below ground, pipes not subtracted.",
     "Axis offset: distance from the detected pipe axis point to the true axis line.",
+    "Depths are on the trench axis (ground on the axis minus floor), as the analysis measures.",
 )
 
 
@@ -94,6 +96,27 @@ def _match(
     ]
 
 
+def axis_max_depth(truth: Mapping[str, Any]) -> float:
+    """Truth of the deepest point *on the trench axis*, which is what the analysis reports.
+
+    The analysis measures depth along the axis (ground on the axis minus the floor), so its
+    maximum is ``depth + |gu| * length / 2`` with ``gu`` the ground gradient along the axis.
+    ``truth["max_depth_m"]`` is the deepest *corner* instead: it adds the cross-trench rise
+    ``|gv| * width / 2``, which no axis measurement can see. ``gu`` comes from the true
+    ground normal and axis; a truth without them is a level scene.
+    """
+    depth = float(truth["depth"])
+    normal, axis = truth.get("ground_normal"), truth.get("axis")
+    if normal is None or axis is None:
+        return depth
+    n = np.asarray(normal, dtype=np.float64)
+    a = np.asarray(axis, dtype=np.float64)
+    if n.shape != (3,) or a.shape != (3,) or abs(float(n[2])) < 1e-12:
+        return depth
+    gu = -float(n @ a) / float(n[2])  # normal ~ (-gu, -gv, 1) in the trench frame
+    return depth + abs(gu) * float(truth["length"]) / 2.0
+
+
 def gross_volume(truth: Mapping[str, Any]) -> float:
     """Truth volume below ground with the pipes *not* subtracted, like the measured one.
 
@@ -112,7 +135,7 @@ def compare_to_truth(analysis: Analysis, truth: Mapping[str, Any]) -> list[Truth
         _row("Top width (m)", g.width_top, truth["width"]),
         _row("Bottom width (m)", g.width_bottom, truth["width"]),
         _row("Mean depth (m)", g.depth_mean, truth["depth"]),
-        _row("Max depth (m)", g.depth_max, truth.get("max_depth_m", truth["depth"])),
+        _row("Max depth on axis (m)", g.depth_max, axis_max_depth(truth)),
         _row("Volume, gross (m³)", g.volume, gross_volume(truth), 2),
     ]
     truth_pipes = list(truth.get("pipes", []))

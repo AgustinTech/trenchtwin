@@ -12,6 +12,7 @@ from trenchtwin.model import Analysis, Utility
 from trenchtwin.truth import (
     PIPE_MATCH_GATE_M,
     TruthRow,
+    axis_max_depth,
     compare_to_truth,
     format_truth_table,
     gross_volume,
@@ -125,3 +126,25 @@ def test_table_is_aligned_with_notes(sample_analysis: Analysis) -> None:
     for ln in table[2:]:
         cell = ln[:truth_end].rstrip()
         assert len(cell) == truth_end, ln
+
+
+def test_max_depth_is_compared_on_the_axis() -> None:
+    """The analysis reports the deepest point on the axis, not the deepest corner.
+
+    Regression: the demo table compared depth_max with ``max_depth_m`` (deepest corner), so it
+    showed the cross-trench ground rise |gv| * W / 2 = 0.012 m as a measurement error.
+    """
+    from trenchtwin.synthetic import TILT_AZIMUTH_DEG, default_scene
+
+    _, truth = default_scene()
+    gu = math.tan(math.radians(2.0)) * math.cos(math.radians(TILT_AZIMUTH_DEG))
+    assert axis_max_depth(truth) == pytest.approx(1.5 + gu * 10.0 / 2, abs=1e-9)
+    gv = math.tan(math.radians(2.0)) * math.sin(math.radians(TILT_AZIMUTH_DEG))
+    assert truth["max_depth_m"] - axis_max_depth(truth) == pytest.approx(gv * 1.2 / 2, abs=1e-9)
+
+
+def test_level_truth_without_a_ground_normal(sample_analysis: Analysis) -> None:
+    truth = _truth(sample_analysis, max_depth_m=1.9)  # a corner figure must not be used
+    assert axis_max_depth(truth) == 1.5
+    row = _by_metric(compare_to_truth(sample_analysis, truth))["Max depth on axis (m)"]
+    assert (row.measured, row.truth, row.error) == ("1.520", "1.500", "+0.020")
