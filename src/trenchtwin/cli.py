@@ -3,16 +3,54 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import sys
+from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from trenchtwin.model import Analysis, PointCloud
+
+#: One output file: its name and a function that writes it to the given path.
+_Output = tuple[str, Callable[[Path], object]]
 
 
-def _cmd_demo(args: argparse.Namespace) -> None:
+def _one_line(exc: BaseException, limit: int = 200) -> str:
+    """``Type: first line of the message``, shortened, for a one-line error report."""
+    lines = str(exc).strip().splitlines()
+    text = f"{type(exc).__name__}: {lines[0]}" if lines else type(exc).__name__
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
-    from trenchtwin.config import AnalysisConfig
-    from trenchtwin.core import AnalysisError, analyze
+
+def _write_outputs(out: Path, outputs: Sequence[_Output], *, verbose: bool) -> list[str]:
+    """Write each output; one that fails is reported on stderr and skipped.
+
+    A failure in one deliverable (say the PDF) must not cost the user the others, so every
+    output is attempted. A failed output leaves no file behind (neither a partial one nor
+    one from an earlier run). Returns the names of the outputs that could not be written.
+    """
+    failed: list[str] = []
+    for name, write in outputs:
+        path = out / name
+        try:
+            write(path)
+        except Exception as exc:  # report it, keep the other outputs
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+            print(f"Error: could not write {name}: {_one_line(exc)}", file=sys.stderr)
+            failed.append(name)
+            continue
+        if verbose:
+            print(f"  {name}")
+    return failed
+
+
+def _outputs(cloud: PointCloud, result: Analysis, name: str) -> list[_Output]:
+    """Every output of a run, the data first: analysis.json, GeoJSON, CSV and the classified
+    clouds come before the drawn deliverables (HTML/PDF report, DXF drawing)."""
     from trenchtwin.export import (
         analysis_to_dict,
         profile_csv,
@@ -23,6 +61,44 @@ def _cmd_demo(args: argparse.Namespace) -> None:
     )
     from trenchtwin.io import write_cloud
     from trenchtwin.report import render_html, render_pdf
+
+    def text(render: Callable[[], str]) -> Callable[[Path], object]:
+        return lambda path: path.write_text(render())
+
+    def classified(path: Path) -> None:
+        write_cloud(cloud, path, labels=result.labels)
+
+    clouds = ["classified.ply"]
+    if importlib.util.find_spec("laspy") is not None:
+        import laspy
+
+        clouds.append("classified.las")
+        if laspy.LazBackend.detect_available():
+            clouds.append("classified.laz")
+
+    return [
+        ("analysis.json", text(lambda: json.dumps(analysis_to_dict(result), indent=2))),
+        ("trench.geojson", text(lambda: json.dumps(to_geojson(result), indent=2))),
+        ("sections.csv", text(lambda: sections_csv(result))),
+        ("profile.csv", text(lambda: profile_csv(result))),
+        ("utilities.csv", text(lambda: utilities_csv(result))),
+        *((c, classified) for c in clouds),
+        ("report.html", text(lambda: render_html(result, title=f"TrenchTwin — {name}"))),
+        ("report.pdf", lambda path: path.write_bytes(render_pdf(result, title=name))),
+        ("drawing.dxf", text(lambda: to_dxf(result, title=name))),
+    ]
+
+
+def _exit_if_failed(failed: list[str]) -> None:
+    if failed:
+        print(f"Failed to write: {', '.join(failed)}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _cmd_demo(args: argparse.Namespace) -> None:
+
+    from trenchtwin.config import AnalysisConfig
+    from trenchtwin.core import AnalysisError, analyze
     from trenchtwin.synthetic import default_scene
     from trenchtwin.truth import compare_to_truth, format_truth_table
 
@@ -43,42 +119,7 @@ def _cmd_demo(args: argparse.Namespace) -> None:
     name = args.name or "demo"
 
     print(f"Writing exports to {out}/")
-
-    (out / "report.html").write_text(render_html(result, title=f"TrenchTwin — {name}"))
-    print("  report.html")
-
-    (out / "report.pdf").write_bytes(render_pdf(result, title=name))
-    print("  report.pdf")
-
-    (out / "analysis.json").write_text(json.dumps(analysis_to_dict(result), indent=2))
-    print("  analysis.json")
-
-    (out / "trench.geojson").write_text(json.dumps(to_geojson(result), indent=2))
-    print("  trench.geojson")
-
-    (out / "drawing.dxf").write_text(to_dxf(result))
-    print("  drawing.dxf")
-
-    (out / "sections.csv").write_text(sections_csv(result))
-    print("  sections.csv")
-
-    (out / "profile.csv").write_text(profile_csv(result))
-    print("  profile.csv")
-
-    (out / "utilities.csv").write_text(utilities_csv(result))
-    print("  utilities.csv")
-
-    write_cloud(cloud, out / "classified.ply", labels=result.labels)
-    print("  classified.ply")
-
-    if importlib.util.find_spec("laspy") is not None:
-        write_cloud(cloud, out / "classified.las", labels=result.labels)
-        print("  classified.las")
-        import laspy
-
-        if laspy.LazBackend.detect_available():
-            write_cloud(cloud, out / "classified.laz", labels=result.labels)
-            print("  classified.laz")
+    failed = _write_outputs(out, _outputs(cloud, result, name), verbose=True)
 
     print(f"\nStatus: {result.status.value.upper()}")
     print(f"  Length:     {result.geometry.length:.2f} m")
@@ -93,21 +134,13 @@ def _cmd_demo(args: argparse.Namespace) -> None:
 
     print("\nMeasured vs. ground truth (synthetic scene):")
     print(format_truth_table(compare_to_truth(result, truth)))
+    _exit_if_failed(failed)
 
 
 def _cmd_process(args: argparse.Namespace) -> None:
     from trenchtwin.config import AnalysisConfig
     from trenchtwin.core import AnalysisError, analyze
-    from trenchtwin.export import (
-        analysis_to_dict,
-        profile_csv,
-        sections_csv,
-        to_dxf,
-        to_geojson,
-        utilities_csv,
-    )
-    from trenchtwin.io import CloudFormatError, read_cloud, write_cloud
-    from trenchtwin.report import render_html, render_pdf
+    from trenchtwin.io import CloudFormatError, read_cloud
 
     path = Path(args.file)
     if not path.exists():
@@ -140,30 +173,14 @@ def _cmd_process(args: argparse.Namespace) -> None:
     out.mkdir(parents=True, exist_ok=True)
     name = path.stem
 
-    (out / "report.html").write_text(render_html(result, title=f"TrenchTwin — {name}"))
-    (out / "report.pdf").write_bytes(render_pdf(result, title=name))
-    (out / "analysis.json").write_text(json.dumps(analysis_to_dict(result), indent=2))
-    (out / "trench.geojson").write_text(json.dumps(to_geojson(result), indent=2))
-    (out / "drawing.dxf").write_text(to_dxf(result))
-    (out / "sections.csv").write_text(sections_csv(result))
-    (out / "profile.csv").write_text(profile_csv(result))
-    (out / "utilities.csv").write_text(utilities_csv(result))
-    write_cloud(cloud, out / "classified.ply", labels=result.labels)
-    print("  classified.ply")
-    if importlib.util.find_spec("laspy") is not None:
-        write_cloud(cloud, out / "classified.las", labels=result.labels)
-        print("  classified.las")
-        import laspy
-
-        if laspy.LazBackend.detect_available():
-            write_cloud(cloud, out / "classified.laz", labels=result.labels)
-            print("  classified.laz")
+    failed = _write_outputs(out, _outputs(cloud, result, name), verbose=False)
 
     print(f"Status: {result.status.value.upper()} | {out}/")
     print(
         f"  Length {result.geometry.length:.2f} m  Depth {result.geometry.depth_mean:.2f} m"
         f"  Utilities {len(result.utilities)}"
     )
+    _exit_if_failed(failed)
 
 
 def _cmd_serve(args: argparse.Namespace) -> None:

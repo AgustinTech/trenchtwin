@@ -115,6 +115,42 @@ def test_export_pdf_report(client: TestClient, done_scan: str) -> None:
     assert r.content.rstrip().endswith(b"%%EOF")
 
 
+def test_export_pdf_report_for_a_degenerate_width(client: TestClient, done_scan: str) -> None:
+    """Regression: a tiny measured top width made report.pdf a raw HTTP 500."""
+    data = store.load_analysis_json(done_scan)
+    assert data is not None
+    data["geometry"]["width_top"] = 0.0004
+    data["geometry"]["width_bottom"] = 0.0
+    store.save_analysis_json(done_scan, data)
+    r = client.get(f"/api/scans/{done_scan}/exports/report.pdf")
+    assert r.status_code == 200
+    assert r.content.startswith(b"%PDF-")
+
+
+@pytest.mark.parametrize("export", ["report.pdf", "report.html", "drawing.dxf"])
+def test_export_failure_is_a_structured_error(
+    client: TestClient, done_scan: str, monkeypatch: pytest.MonkeyPatch, export: str
+) -> None:
+    import trenchtwin.export
+    import trenchtwin.report
+
+    def broken(*args: object, **kwargs: object) -> str:
+        raise RuntimeError("secret /internal/path detail")
+
+    for module, name in (
+        (trenchtwin.report, "render_pdf"),
+        (trenchtwin.report, "render_html"),
+        (trenchtwin.export, "to_dxf"),
+    ):
+        monkeypatch.setattr(module, name, broken)
+    r = client.get(f"/api/scans/{done_scan}/exports/{export}")
+    assert r.status_code == 500
+    assert r.json() == {
+        "detail": {"error": {"code": "export_failed", "message": f"Could not generate {export}."}}
+    }
+    assert "secret" not in r.text
+
+
 def test_upload_roundtrip(client: TestClient, tmp_path) -> None:
     rng = np.random.default_rng(2)
     n = 4000

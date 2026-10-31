@@ -203,6 +203,9 @@ def test_demo_prints_measured_vs_truth_table(
     assert "U1 diameter (mm)" in table
     assert "U2 diameter (mm)" in table
     assert "-0.000" not in table
+    # Depth on the axis against the axis truth: millimetres, not the 12 mm corner rise.
+    (row,) = [ln for ln in table.splitlines() if ln.strip().startswith("Max depth on axis")]
+    assert abs(float(row.split()[-3])) < 0.005
 
 
 def test_process_writes_pdf_report(tmp_path: Path) -> None:
@@ -215,3 +218,66 @@ def test_process_writes_pdf_report(tmp_path: Path) -> None:
     out = tmp_path / "out"
     main(["process", str(src), "--out", str(out)])
     assert (out / "report.pdf").read_bytes().startswith(b"%PDF-")
+
+
+def _write_scan(tmp_path: Path, **kwargs: object) -> Path:
+    from trenchtwin.io import write_cloud
+    from trenchtwin.synthetic import generate_trench
+
+    cloud, _ = generate_trench(**kwargs)  # type: ignore[arg-type]
+    src = tmp_path / "scan.ply"
+    write_cloud(cloud, src)
+    return src
+
+
+_DATA = ["analysis.json", "trench.geojson", "sections.csv", "profile.csv", "utilities.csv"]
+_DRAWN = ["report.html", "report.pdf", "drawing.dxf"]
+
+
+def test_process_narrow_trench_writes_every_output(tmp_path: Path) -> None:
+    """Regression: a 0.25 m trench with a centred pipe crashed in the PDF step (rc 1)."""
+    pipe = {"radius": 0.055, "offset": 0.0, "z": -1.2 + 0.055}
+    src = _write_scan(tmp_path, length=6.0, width=0.25, depth=1.2, pipes=[pipe], seed=2)
+    out = tmp_path / "out"
+    main(["process", str(src), "--out", str(out)])  # no SystemExit
+    for name in [*_DATA, *_DRAWN, "classified.ply"]:
+        assert (out / name).stat().st_size > 0, name
+
+
+def test_a_failing_deliverable_does_not_cost_the_other_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import trenchtwin.report
+
+    def broken(*args: object, **kwargs: object) -> bytes:
+        raise RuntimeError("layout overflow\nTraceback-like detail on a second line")
+
+    monkeypatch.setattr(trenchtwin.report, "render_pdf", broken)
+    src = _write_scan(tmp_path, length=6.0, seed=1)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "report.pdf").write_bytes(b"stale PDF from an earlier run")
+    with pytest.raises(SystemExit) as exc:
+        main(["process", str(src), "--out", str(out)])
+    assert exc.value.code == 1
+    for name in [*_DATA, "report.html", "drawing.dxf", "classified.ply"]:
+        assert (out / name).stat().st_size > 0, name
+    assert not (out / "report.pdf").exists()  # neither a partial nor a stale file
+    err = capsys.readouterr().err
+    assert "Error: could not write report.pdf: RuntimeError: layout overflow\n" in err
+    assert "second line" not in err
+    assert "Traceback" not in err
+    assert err.strip().endswith("Failed to write: report.pdf")
+
+
+def test_importing_exports_and_reports_loads_no_drawing_library() -> None:
+    """ezdxf and reportlab are imported on first use: commands that draw nothing stay fast."""
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, trenchtwin.export, trenchtwin.report; "
+        "print('ezdxf' in sys.modules, 'reportlab' in sys.modules)"
+    )
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert run.stdout.split() == ["False", "False"]

@@ -20,6 +20,8 @@ pip install -e ".[dev]"          # or: uv pip install -e ".[dev]"
 
 trenchtwin demo --out out/        # synthetic scene → all exports in out/ + measured-vs-truth table
 trenchtwin process scan.laz --out out/ --crs EPSG:25830
+                                  # an output that fails is reported and skipped; the others are
+                                  # still written (data first, then reports and drawing); exit 1
 trenchtwin serve                  # http://127.0.0.1:8000 (viewer + API)
 ```
 
