@@ -18,6 +18,16 @@ _MAX_MB = int(os.environ.get("TRENCHTWIN_MAX_UPLOAD_MB", "2048"))
 _ALLOWED_SUFFIXES = {".xyz", ".txt", ".csv", ".pts", ".ply", ".las", ".laz"}
 
 
+def set_data_dir(path: str | Path) -> None:
+    """Keep scans under ``path`` from now on (``trenchtwin serve --data-dir``).
+
+    ``TRENCHTWIN_DATA_DIR`` is read when this module is imported, which is before
+    the CLI has parsed its arguments, so setting the variable then is too late.
+    """
+    global _DATA_DIR
+    _DATA_DIR = Path(path)
+
+
 def _scans_dir() -> Path:
     d = _DATA_DIR / "scans"
     d.mkdir(parents=True, exist_ok=True)
