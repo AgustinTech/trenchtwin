@@ -233,14 +233,16 @@ def _detect_utilities(
     frame, length = det.frame, det.length
     floor_z, ground_z_centre = det.floor_z, det.ground_z_centre
     # Inset from the fitted walls (at each point's height) so wall points don't contaminate the
-    # floor-layer estimation in the pipe detector. Include floor points (z > floor_z - 0.05) so
-    # its floor layer is found with a tight, unbiased offset.
+    # floor-layer estimation in the pipe detector. Include the whole floor layer (its lower tail
+    # too, a few noise sigmas below the floor) so the detector measures its level and noise
+    # without truncation.
     h = suv[:, 2]
+    below_floor = max(0.05, 5.0 * det.ground_sigma)
     in_trench = (
         (np.abs(suv[:, 0]) <= length / 2 - max(0.05, 3.0 * max(left.sigma, right.sigma)))
         & (suv[:, 1] < left.at(h) - max(0.025, 4.0 * left.sigma))
         & (suv[:, 1] > right.at(h) + max(0.025, 4.0 * right.sigma))
-        & (xyz[:, 2] > floor_z - 0.05)
+        & (xyz[:, 2] > floor_z - below_floor)
         & (xyz[:, 2] < ground_z_centre - 0.02)
     )
     if in_trench.sum() < config.utility_min_points:
