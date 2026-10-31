@@ -177,6 +177,7 @@ def test_geojson_is_wgs84_of_the_map_position(georef_analysis: Analysis) -> None
     assert [f["properties"]["name"] for f in control] == ["CP1", "CP2", "CP3", "CP4", "CP5"]
     assert all(not f["properties"]["outlier"] for f in control)
     assert gj["properties"]["georef"].startswith("EPSG:25832")
+    assert gj["properties"]["wgs84"] is True
 
 
 def test_analysis_json_round_trips_the_fit(georef_analysis: Analysis) -> None:
@@ -273,6 +274,106 @@ def test_cli_process_with_control_points(
     np.testing.assert_allclose(
         classified.world.mean(axis=0)[:2], SITE.apply(scene.world).mean(axis=0)[:2], atol=0.05
     )
+
+
+def test_cli_drops_the_input_crs_when_georeferencing_without_crs(
+    tmp_path: Path, scene: PointCloud, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A LAS file carries its own CRS; once moved to the control points' map frame
+    that label is wrong, and without --crs nothing else is known."""
+    pytest.importorskip("laspy")
+    from dataclasses import replace
+
+    from trenchtwin.cli import main
+    from trenchtwin.io import read_cloud
+
+    las = tmp_path / "scan.las"
+    write_cloud(replace(scene, crs="EPSG:25830"), las)
+    assert read_cloud(las).crs == "EPSG:25830"
+    _, csv = _write_scene_and_points(tmp_path, scene, _control_points())
+    out = tmp_path / "out"
+    main(["process", str(las), "--out", str(out), "--control-points", str(csv)])
+    assert "No coordinate reference system was given" in capsys.readouterr().out
+    data = json.loads((out / "analysis.json").read_text())
+    assert data["cloud"]["crs"] is None
+    assert data["georef"]["crs"] is None
+    assert read_cloud(out / "classified.las").crs is None
+    gj = json.loads((out / "trench.geojson").read_text())
+    assert gj["properties"]["crs"] is None
+    assert gj["properties"]["wgs84"] is False  # map coordinates, not RFC 7946 lon/lat
+
+
+def test_cli_sets_the_control_point_tolerances(
+    tmp_path: Path, scene: PointCloud, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from trenchtwin.cli import main
+
+    ply, csv = _write_scene_and_points(tmp_path, scene, _control_points())
+    out = tmp_path / "out"
+    main(
+        [
+            "process",
+            str(ply),
+            "--out",
+            str(out),
+            "--crs",
+            "EPSG:25832",
+            "--control-points",
+            str(csv),
+            "--georef-tolerance",
+            "0.004",
+            "--georef-vertical-tolerance",
+            "0.25",
+        ]
+    )
+    assert "4.0 mm horizontal, 250.0 mm vertical" in capsys.readouterr().out
+    data = json.loads((out / "analysis.json").read_text())
+    assert (data["georef"]["tolerance_m"], data["georef"]["vertical_tolerance_m"]) == (0.004, 0.25)
+    qa = {q["id"]: q for q in data["qa"]}
+    assert qa["georef.residual_horizontal"]["status"] == "warn"  # 3 mm noise vs 4 mm
+    assert qa["georef.residual_vertical"]["status"] == "pass"
+    for bad in ("0", "-0.1", "nan", "inf", "5cm"):
+        with pytest.raises(SystemExit) as info:
+            main(["process", str(ply), "--control-points", str(csv), "--georef-tolerance", bad])
+        assert info.value.code == 2
+    assert "positive length in metres" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as info:
+        main(["process", str(ply), "--out", str(out), "--georef-vertical-tolerance", "0.1"])
+    assert info.value.code == 2
+
+
+def test_cli_help_states_the_default_tolerances(capsys: pytest.CaptureFixture[str]) -> None:
+    from trenchtwin.cli import main
+    from trenchtwin.georef import DEFAULT_TOLERANCE_M, DEFAULT_VERTICAL_TOLERANCE_M
+
+    with pytest.raises(SystemExit) as info:
+        main(["process", "--help"])
+    assert info.value.code == 0
+    text = " ".join(capsys.readouterr().out.split())
+    assert f"horizontal residual tolerance in metres (default {DEFAULT_TOLERANCE_M:.2f})" in text
+    assert (
+        f"vertical residual tolerance in metres (default {DEFAULT_VERTICAL_TOLERANCE_M:.2f})"
+        in text
+    )
+
+
+def test_cli_reports_unreadable_control_point_files_without_traceback(
+    tmp_path: Path, scene: PointCloud, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from trenchtwin.cli import main
+
+    ply, csv = _write_scene_and_points(tmp_path, scene, _control_points())
+    for content, message in (
+        (b"x,y,e,n\n0,0,1,1\n" + b'"' + b"9" * 200_000 + b'",0,6,1\n', "larger than 64 KB"),
+        (b"x,y,e,n\n0,0,1,1\n5,0,6,\xff\n", "not UTF-8 text"),
+    ):
+        csv.write_bytes(content)
+        with pytest.raises(SystemExit) as info:
+            main(["process", str(ply), "--out", str(tmp_path / "o"), "--control-points", str(csv)])
+        assert info.value.code == 1
+        err = capsys.readouterr().err
+        assert f"Error in control points: cp.csv: {message}" in err
+        assert "Traceback" not in err
 
 
 def test_cli_reports_bad_control_points_without_traceback(
@@ -374,6 +475,11 @@ def test_api_control_points_as_text_field(client, tmp_path: Path, scene: PointCl
     assert r.status_code == 202, r.text
     assert r.json()["georef"]["crs"] is None
     assert r.json()["crs"] is None
+    assert any("No coordinate reference system" in w for w in r.json()["georef"]["warnings"])
+    done = _wait_done(client, r.json()["id"])
+    gj = client.get(f"/api/scans/{done['id']}/exports/trench.geojson").json()
+    assert gj["properties"]["wgs84"] is False
+    assert gj["features"][0]["geometry"]["coordinates"][0][0][1] > 5_000_000  # northing
 
 
 @pytest.mark.parametrize(
@@ -398,6 +504,41 @@ def test_api_rejects_invalid_control_points_before_storing_anything(
     assert str(tmp_path) not in error["message"]
     assert stored == []  # rejected before the upload is written
     assert store.list_scans() == []
+
+
+def test_api_sets_the_control_point_tolerances(client, tmp_path: Path, scene: PointCloud) -> None:
+    csv_text = _csv_text(_control_points())
+    r = _upload(
+        client,
+        tmp_path,
+        scene,
+        csv_text,
+        crs="EPSG:25832",
+        georef_tolerance="0.004",
+        georef_vertical_tolerance="0.25",
+    )
+    assert r.status_code == 202, r.text
+    georef = r.json()["georef"]
+    assert (georef["tolerance_m"], georef["vertical_tolerance_m"]) == (0.004, 0.25)
+    done = _wait_done(client, r.json()["id"])
+    qa = {q["id"]: q for q in done["analysis"]["qa"]}
+    assert qa["georef.residual_horizontal"]["status"] == "warn"
+    for fields in (
+        {"georef_tolerance": "0"},
+        {"georef_tolerance": "abc"},
+        {"georef_vertical_tolerance": "-1"},
+        {"georef_vertical_tolerance": "nan"},
+    ):
+        r = _upload(client, tmp_path, scene, csv_text, **fields)
+        assert r.status_code == 422
+        error = r.json()["detail"]["error"]
+        assert error["code"] == "invalid_control_points"
+        assert "must be a positive number of metres" in error["message"]
+    r = _upload(client, tmp_path, scene, None, georef_tolerance="0.1")
+    assert r.status_code == 422
+    assert "needs the 'control_points' field" in r.json()["detail"]["error"]["message"]
+    r = _upload(client, tmp_path, scene, None, georef_tolerance="")  # empty: not given
+    assert r.status_code == 202
 
 
 def test_api_limits_control_point_size(client, tmp_path: Path, scene: PointCloud) -> None:
@@ -480,3 +621,48 @@ def test_georeferencing_doc_example_is_reproduced_exactly() -> None:
     # The leave-one-out RMS is the honest (here: conservative) estimate of that error.
     assert fit.loo_rms_horizontal_m is not None
     assert plan.max() < fit.loo_rms_horizontal_m
+
+
+@pytest.mark.slow
+def test_georeferencing_doc_quotes_the_measured_outlier_rates() -> None:
+    """docs/GEOREFERENCING.md quotes the output of scripts/georef_outlier_rates.py
+    exactly, and the statements drawn from it hold."""
+    import importlib.util
+
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "georef_outlier_rates", root / "scripts" / "georef_outlier_rates.py"
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    rates = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rates)
+    doc = " ".join((root / "docs" / "GEOREFERENCING.md").read_text().split())
+    clean_table, blunders = rates.clean_rates(), rates.blunder_rates()
+    assert " ".join(rates.markdown(clean_table, blunders).split()) in doc
+
+    clean = dict(zip(rates.CLEAN, clean_table, strict=True))
+    defaults = rates.DEFAULTS
+
+    def named(row: tuple) -> float:
+        return max(cell[0] for cell in clean[row])
+
+    warned = [cell[1] for cell in clean[((0.020, 0.030), defaults)]]
+    precise = [((0.007, 0.010), defaults), ((0.010, 0.020), defaults), ((0.014, 0.030), defaults)]
+    assert max(named(row) for row in precise) == 0.006
+    assert "name a clean point as an outlier in at most 0.6 % of sets" in doc
+    assert (min(warned), max(warned)) == (0.038, 0.185)
+    assert named(((0.020, 0.030), defaults)) == 0.055
+    assert "3.8 to 18.5 % of clean sets get a QA warning, and up to 5.5 % name a good point" in doc
+    raised = [row for row in rates.CLEAN if row[1] != defaults]
+    assert raised
+    assert all(max(max(cell) for cell in clean[row]) < 0.01 for row in raised)
+    assert "brings false alarms below 1 %" in doc
+
+    plan_100 = blunders[0]
+    assert rates.BLUNDERS[0][:3] == ("plan", 0.10, (0.006, 0.010))
+    assert round(plan_100[0][0], 2) == 0.87
+    assert plan_100[2][0] == plan_100[3][0] == 1.0
+    assert "a 100 mm plan blunder is found in 87 % of sets, with six or more points" in doc
+    assert max(cell[1] for row in blunders for cell in row) == 0.002
+    assert "No cell names the wrong point in more than 0.2 % of sets" in doc

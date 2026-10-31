@@ -13,6 +13,7 @@ from hypothesis import strategies as st
 
 from trenchtwin.georef import (
     MAX_CONTROL_POINTS,
+    MAX_CONTROL_POINTS_BYTES,
     ControlPoints,
     Georeference,
     GeorefFit,
@@ -169,6 +170,9 @@ def test_two_points_are_accepted_but_flagged() -> None:
     with_scale = _fit(local, truth.apply(local), estimate_scale=True)
     assert with_scale.redundancy_horizontal == 0
     assert any("no redundancy" in w for w in with_scale.warnings)
+    horizontal = next(c for c in with_scale.qa_checks() if c.id == "georef.residual_horizontal")
+    assert horizontal.status is Status.WARN  # zero residuals by construction prove nothing
+    assert horizontal.value is None
 
 
 @pytest.mark.parametrize(
@@ -190,6 +194,18 @@ def test_degenerate_sets_are_rejected(
     wor = Georeference(translation=SITE).apply(loc) if world is None else np.asarray(world, float)
     with pytest.raises(ValueError, match=match):
         _fit(loc, wor, **kwargs)
+
+
+def test_collinearity_is_the_width_of_the_band_around_the_main_line() -> None:
+    """The rule: a set is collinear when it lies in a band narrower than 0.2 m around
+    its main line (the distance between the two enclosing parallels)."""
+    narrow = np.array([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [20.0, 0.25, 0.0]])
+    with pytest.raises(ValueError, match=r"lie in a band 0\.12\d m wide along one line"):
+        _fit(narrow, Georeference(translation=SITE).apply(narrow))
+    # 0.6 m off at one end: a band about 0.3 m wide, accepted although every point is
+    # within 0.15 m of the best-fit line.
+    wide = np.array([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [20.0, 0.6, 0.0]])
+    assert _fit(wide, Georeference(translation=SITE).apply(wide)).n_used == 3
 
 
 def test_collinear_set_accepted_when_allowed() -> None:
@@ -270,6 +286,188 @@ def test_vertical_outlier_is_flagged() -> None:
     fit = _fit(local, world, names)
     assert fit.outliers == ("B",)
     assert fit.max_horizontal_m < fit.tolerance_m
+    assert any("B is an outlier (2" in w and "mm in height from" in w for w in fit.warnings)
+    checks = {c.id: c for c in fit.qa_checks()}
+    assert checks["georef.residual_horizontal"].status is Status.PASS
+    vertical = checks["georef.residual_vertical"]
+    assert vertical.status is Status.WARN
+    assert vertical.value is not None
+    assert vertical.value > fit.vertical_tolerance_m
+
+
+def test_vertical_tolerance_is_separate_from_the_horizontal_one() -> None:
+    truth = Georeference(rotation_deg=63.75, translation=SITE)
+    local = _spread(5, 5)
+    world = truth.apply(local)
+    world[:, 2] += [0.07, -0.07, 0.0, 0.03, -0.03]  # zero mean: these are the residuals
+    fit = _fit(local, world, list("ABCDE"))
+    assert (fit.tolerance_m, fit.vertical_tolerance_m) == (0.05, 0.10)
+    assert fit.max_vertical_m == pytest.approx(0.07, abs=1e-9)
+    assert fit.consistent
+    assert all(c.status is Status.PASS for c in fit.qa_checks())
+    assert ("Tolerance", "50.0 mm horizontal, 100.0 mm vertical") in fit.summary_rows()
+    strict = _fit(local, world, list("ABCDE"), vertical_tolerance_m=0.05)
+    assert not strict.consistent
+    assert strict.outliers == ()  # A and B miss alike: no single point explains it
+    checks = {c.id: c for c in strict.qa_checks()}
+    assert checks["georef.residual_vertical"].status is Status.WARN
+    assert checks["georef.residual_horizontal"].status is Status.PASS
+    assert any("70 mm in height (tolerance 50 mm)" in w for w in strict.warnings)
+    assert [row[-1] for row in strict.residual_rows()][:3] == [
+        "over tolerance",
+        "over tolerance",
+        "ok",
+    ]
+    # The horizontal tolerance does not touch heights.
+    assert _fit(local, world, list("ABCDE"), tolerance_m=0.01).consistent
+    with pytest.raises(ValueError, match="vertical_tolerance_m"):
+        _fit(local, world, vertical_tolerance_m=-0.1)
+
+
+def test_one_control_height_leaves_the_height_offset_unchecked() -> None:
+    """A single height pair fixes H0 with zero redundancy: its residual is 0 by
+    construction, so a blunder in it must not pass as a checked height."""
+    truth = Georeference(rotation_deg=-20.0, translation=SITE)
+    local = _spread(5, 9)
+    world = truth.apply(local)
+    world[1:, 2] = np.nan  # only P1 has a map height ...
+    world[0, 2] += 0.50  # ... and it is 0.5 m wrong
+    fit = _fit(local, world)
+    assert fit.heights_fitted
+    assert fit.redundancy_vertical == 0
+    assert fit.transform.translation[2] == pytest.approx(SITE[2] + 0.50, abs=1e-9)
+    vertical = next(c for c in fit.qa_checks() if c.id == "georef.residual_vertical")
+    assert vertical.status is Status.WARN
+    assert vertical.value is None
+    assert "unchecked" in vertical.message
+    assert any("Only one control point has a height" in w for w in fit.warnings)
+    assert "0 height" in fit.format_text()
+
+
+def test_a_noisy_point_is_not_blamed_when_the_others_scatter_as_much() -> None:
+    """Six clean points with 22 mm noise per axis: E misses the 50 mm tolerance when
+    fitted without it and leaves the others within it (the tolerance rules alone would
+    blame it), but its miss is what the scatter of the others predicts (F-test)."""
+    truth = Georeference(rotation_deg=63.75, translation=SITE)
+    local = _spread(6, 13)
+    rng = np.random.default_rng(13)
+    world = truth.apply(local)
+    world[:, :2] += rng.normal(0.0, 0.022, (6, 2))
+    world[:, 2] += rng.normal(0.0, 0.01, 6)
+    fit = _fit(local, world, list("ABCDEF"))
+    worst = max(fit.control_points, key=lambda cp: cp.loo_horizontal_m or 0.0)
+    assert worst.name == "A"
+    assert worst.loo_horizontal_m is not None
+    assert worst.loo_horizontal_m > fit.tolerance_m
+    keep = np.arange(6) != 0
+    others = _fit(local[keep], world[keep])
+    assert others.max_horizontal_m <= fit.tolerance_m  # rules (1) to (3) hold for A
+    assert fit.outliers == ()
+    assert not fit.consistent
+    assert any("no single point explains it" in w for w in fit.warnings)
+
+
+def test_the_significance_test_singles_out_a_blunder_among_four_points(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With four points, a 0.10 m blunder leaves several points that the tolerance
+    rules alone cannot tell apart; only the blundered one stands out from the scatter."""
+    import trenchtwin.georef as georef
+
+    truth = Georeference(rotation_deg=63.75, translation=SITE)
+    local = _spread(4, 0)
+    world = truth.apply(local) + np.random.default_rng(0).normal(0.0, 0.006, (4, 3))
+    world[1, 0] += 0.10
+    assert _fit(local, world, list("ABCD")).outliers == ("B",)
+    monkeypatch.setattr(georef, "_stands_out", lambda *args: True)  # tolerance rules only
+    assert _fit(local, world, list("ABCD")).outliers == ()
+
+
+def test_height_blunder_among_four_points_is_tested_at_five_percent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Four heights leave two degrees of freedom for the scatter of the other three.
+    D's 0.20 m height error is 7.5 times their RMS scatter (26.5 mm): the F statistic
+    is 42.9, above the 5 % value 18.5 but below the 1 % value 98.5, so the looser
+    height level is what lets the test name D."""
+    import trenchtwin.georef as georef
+
+    truth = Georeference(rotation_deg=-41.0, translation=SITE)
+    local = _spread(4, 3)
+    world = truth.apply(local)
+    world[:, 2] += [0.02, -0.03, 0.01, 0.20]
+    fit = _fit(local, world, list("ABCD"))
+    assert fit.outliers == ("D",)
+    assert fit.max_horizontal_m < 1e-9
+    assert any("D is an outlier (200 mm in height from" in w for w in fit.warnings)
+    assert georef.OUTLIER_SIGNIFICANCE_VERTICAL == 0.05
+    monkeypatch.setattr(georef, "OUTLIER_SIGNIFICANCE_VERTICAL", 0.01)
+    strict = _fit(local, world, list("ABCD"))
+    assert strict.outliers == ()
+    assert not strict.consistent  # still reported, without a culprit
+
+
+@pytest.mark.parametrize(
+    ("component", "estimate_scale", "level"),
+    [
+        ("plan", False, None),
+        ("plan", True, None),
+        ("height", False, None),
+        ("plan", False, 0.5),
+        ("plan", True, 0.5),
+        ("height", False, 0.5),
+    ],
+)
+def test_outlier_significance_test_has_its_nominal_false_alarm_rate(
+    component: str, estimate_scale: bool, level: float | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Under pure Gaussian noise the F-test rejects a point at its stated level (the
+    module's level, or 50 %, where a wrong variance factor shows most), also for a
+    point far outside the others, where the rotation and scale of their fit dominate
+    its prediction error (d²/S = 11.2). Only two other points carry heights, so the
+    height factor 1 + 1/m is 1.5."""
+    import trenchtwin.georef as georef
+
+    name = f"OUTLIER_SIGNIFICANCE_{'HORIZONTAL' if component == 'plan' else 'VERTICAL'}"
+    if level is None:
+        level = float(getattr(georef, name))
+    monkeypatch.setattr(georef, name, level)
+    rng = np.random.default_rng(7)
+    others = np.array([[0.0, 0.0], [6.0, 1.0], [5.0, 7.0], [-1.0, 6.0], [2.5, 3.0]])
+    local = np.column_stack(
+        [np.vstack([others, [30.0, 12.0]]), np.array([0.0, 0.3, -0.2, 0.1, 0.0, 0.2])]
+    )
+    mask = np.arange(6) < 5
+    # Gate the other component shut and this one open (tolerances far above / below).
+    tolerances = (1e-9, 1e9) if component == "plan" else (1e9, 1e-9)
+    trials, rejected = 4000, 0
+    for _ in range(trials):
+        truth = Georeference(rotation_deg=float(rng.uniform(0.0, 360.0)), translation=SITE)
+        world = truth.apply(local) + rng.normal(0.0, 0.01, (6, 3))
+        world[2:5, 2] = np.nan  # heights on two of the other points (and the tested one)
+        fit = _fit(local[mask], world[mask], estimate_scale=estimate_scale)
+        res = world - fit.transform.apply(local)
+        angle = math.radians(fit.transform.rotation_deg)
+        has_h = np.isfinite(world[:, 2])
+        rejected += georef._stands_out(
+            5, mask, local[:, :2], has_h, angle, res, tolerances, estimate_scale
+        )
+    # Binomial: 3 standard deviations around the nominal rate.
+    spread = 3.0 * math.sqrt(level * (1.0 - level) / trials)
+    assert abs(rejected / trials - level) <= spread, rejected / trials
+
+
+def test_outlier_not_blamed_when_the_others_are_collinear() -> None:
+    """A mirrored file (swapped E/N columns) with three marks on a line and one off it:
+    the fit to the three fits perfectly, so the fourth looks like a blunder. It is not
+    blamed, because a collinear remainder cannot tell a mirror from the truth."""
+    truth = Georeference(rotation_deg=20.0, translation=SITE)
+    local = np.array([[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [20.0, 0.05, 0.0], [10.0, 8.0, 0.0]])
+    world = truth.apply(local)[:, [1, 0, 2]]
+    fit = _fit(local, world, list("ABCD"))
+    assert fit.outliers == ()
+    assert not fit.consistent
+    assert any("E/N column order" in w for w in fit.warnings)
 
 
 def test_outlier_not_blamed_when_it_cannot_be_located() -> None:
@@ -410,6 +608,29 @@ def test_load_reads_bom_and_names_the_file_not_its_directory(tmp_path) -> None:
     assert "secret-dir" not in str(info.value)
 
 
+def test_parse_turns_csv_module_errors_into_value_errors() -> None:
+    huge = "9" * 200_000  # beyond the csv module's field size limit (128 KiB)
+    with pytest.raises(ValueError, match="data row 2: field larger than field limit") as info:
+        parse_control_points(f'x,y,e,n\n0,0,1,1\n"{huge}",0,6,1\n', source="cp.csv")
+    assert str(info.value).startswith("cp.csv, data row 2")
+    assert len(str(info.value)) < 200
+
+
+def test_load_caps_the_file_size_and_requires_utf8(tmp_path) -> None:
+    path = tmp_path / "cp.csv"
+    body = "x,y,e,n\n0,0,1,1\n5,0,6,1\n"
+    padding = "# " + "-" * (MAX_CONTROL_POINTS_BYTES - len(body) - 3) + "\n"
+    path.write_text(padding + body)
+    assert path.stat().st_size == MAX_CONTROL_POINTS_BYTES
+    assert len(load_control_points(path)) == 2  # exactly at the limit: accepted
+    path.write_text("#" + padding + body)
+    with pytest.raises(ValueError, match=r"cp\.csv: larger than 64 KB"):
+        load_control_points(path)
+    path.write_bytes(b"x,y,e,n\n0,0,1,1\n5,0,6,\xff\n")
+    with pytest.raises(ValueError, match=r"cp\.csv: not UTF-8 text"):
+        load_control_points(path)
+
+
 def test_control_points_validate_their_arrays() -> None:
     with pytest.raises(ValueError, match="shape"):
         ControlPoints(("A",), np.zeros((1, 2)), np.zeros((1, 2)))
@@ -437,10 +658,22 @@ def test_georeference_cloud_replaces_the_source_crs() -> None:
     assert georeference_cloud(cloud, labelled).crs == "EPSG:25832"
 
 
-def test_estimate_georeference_rejects_collinear_points() -> None:
-    local = np.array([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [10.0, 0.01, 0.0]])
+def test_estimate_georeference_accepts_what_the_original_accepted() -> None:
+    """The original estimate_georeference accepted any set whose points do not
+    coincide; the stricter geometry checks of the control-point workflow are opt-in."""
+    truth = Georeference(rotation_deg=33.0, translation=FRANKFURT)
+    close = np.array([[0.0, 0.0, 0.0], [0.6, 0.0, 0.1], [0.3, 0.6, 0.0]])  # spans 0.85 m
+    collinear = np.array([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [10.0, 0.01, 0.0]])
+    for local in (close, collinear):
+        fit = estimate_georeference(local, truth.apply(local))
+        assert fit.rotation_deg == pytest.approx(33.0, abs=1e-6)
+        np.testing.assert_allclose(fit.translation, FRANKFURT, atol=1e-6)
+    with pytest.raises(ValueError, match="span only"):
+        estimate_georeference(close, truth.apply(close), min_baseline_m=1.0)
     with pytest.raises(ValueError, match="collinear"):
-        estimate_georeference(local, local + 1.0)
+        estimate_georeference(
+            collinear, truth.apply(collinear), min_offset_m=0.2, allow_collinear=False
+        )
 
 
 @pytest.mark.parametrize(

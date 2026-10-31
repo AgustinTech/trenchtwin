@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -103,8 +104,18 @@ def _cmd_process(args: argparse.Namespace) -> None:
     from trenchtwin.report import render_html
 
     path = Path(args.file)
-    if (args.fit_scale or args.exclude_outliers) and not args.control_points:
-        print("Error: --fit-scale and --exclude-outliers need --control-points", file=sys.stderr)
+    georef_options = (
+        args.fit_scale,
+        args.exclude_outliers,
+        args.georef_tolerance is not None,
+        args.georef_vertical_tolerance is not None,
+    )
+    if any(georef_options) and not args.control_points:
+        print(
+            "Error: --fit-scale, --exclude-outliers, --georef-tolerance and "
+            "--georef-vertical-tolerance need --control-points",
+            file=sys.stderr,
+        )
         sys.exit(2)
     if not path.exists():
         print(f"Error: file not found: {path}", file=sys.stderr)
@@ -120,13 +131,21 @@ def _cmd_process(args: argparse.Namespace) -> None:
 
     georef_fit = None
     if args.control_points:
-        from trenchtwin.georef import fit_control_points, georeference_cloud, load_control_points
+        from trenchtwin.georef import (
+            DEFAULT_TOLERANCE_M,
+            DEFAULT_VERTICAL_TOLERANCE_M,
+            fit_control_points,
+            georeference_cloud,
+            load_control_points,
+        )
 
         try:
             georef_fit = fit_control_points(
                 load_control_points(args.control_points),
                 crs=cloud.crs if args.crs else None,  # the file's own CRS no longer applies
                 estimate_scale=args.fit_scale,
+                tolerance_m=args.georef_tolerance or DEFAULT_TOLERANCE_M,
+                vertical_tolerance_m=args.georef_vertical_tolerance or DEFAULT_VERTICAL_TOLERANCE_M,
                 exclude_outliers=args.exclude_outliers,
             )
         except (OSError, ValueError) as exc:
@@ -197,6 +216,17 @@ def _cmd_serve(args: argparse.Namespace) -> None:
     uvicorn.run(app, host=args.host, port=args.port)
 
 
+def _positive_metres(text: str) -> float:
+    """argparse type: a positive, finite length in metres."""
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number of metres") from None
+    if not (math.isfinite(value) and value > 0):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a positive length in metres")
+    return value
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog="trenchtwin",
@@ -235,6 +265,20 @@ def main(argv: list[str] | None = None) -> None:
         "--exclude-outliers",
         action="store_true",
         help="With --control-points: refit without an identified outlier",
+    )
+    p_proc.add_argument(
+        "--georef-tolerance",
+        type=_positive_metres,
+        default=None,
+        metavar="M",
+        help="With --control-points: horizontal residual tolerance in metres (default 0.05)",
+    )
+    p_proc.add_argument(
+        "--georef-vertical-tolerance",
+        type=_positive_metres,
+        default=None,
+        metavar="M",
+        help="With --control-points: vertical residual tolerance in metres (default 0.10)",
     )
 
     # serve

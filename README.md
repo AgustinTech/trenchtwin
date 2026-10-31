@@ -34,7 +34,7 @@ Interactive docs at `/api/docs` after `trenchtwin serve`.
 |--------|------|-------------|
 | `GET`  | `/api/health` | `{"status":"ok","version":"..."}` |
 | `GET`  | `/api/config/defaults` | Default `AnalysisConfig` |
-| `POST` | `/api/scans` | Upload scan (multipart: `file`, `name`, `crs`, `config`, `control_points`) → 202 |
+| `POST` | `/api/scans` | Upload scan (multipart: `file`, `name`, `crs`, `config`, `control_points`, `georef_tolerance`, `georef_vertical_tolerance`) → 202 |
 | `POST` | `/api/scans/demo` | Create demo scan → 202 |
 | `GET`  | `/api/scans` | All scan summaries |
 | `GET`  | `/api/scans/{id}` | Scan detail + analysis when done |

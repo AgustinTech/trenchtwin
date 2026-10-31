@@ -16,7 +16,7 @@ Errors use one shape with a human-readable message that the viewer shows verbati
 | 409 | `scan_not_ready` (export/points requested before analysis finished) |
 | 413 | `upload_too_large`, `invalid_control_points` (control-point file over 64 KB) |
 | 415 | `unsupported_format` |
-| 422 | `analysis_failed` (from `AnalysisError`), `unreadable_cloud` (from `CloudFormatError`), `invalid_control_points` (control points that cannot be parsed or fitted; the message names the row and column or the geometric problem) |
+| 422 | `analysis_failed` (from `AnalysisError`), `unreadable_cloud` (from `CloudFormatError`), `invalid_control_points` (control points that cannot be parsed or fitted, or a tolerance that is not a positive number or comes without control points; the message names the row and column or the geometric problem) |
 
 ## Scan lifecycle
 
@@ -53,7 +53,7 @@ control points have no `georef` member in the summary and `"georef": null` in th
 | GET | `/api/health` | `{"status": "ok", "version": "0.2.0"}` |
 | GET | `/api/config/defaults` | Default `AnalysisConfig` as JSON (nested `qa`). |
 | GET | `/api/scenarios` | Synthetic demo scenarios: `[{"id": "basic", "title": "...", "description": "..."}]` |
-| POST | `/api/scans` | Multipart upload. Fields: `file` (required; `.xyz .txt .csv .pts .ply .las .laz`), `name` (optional), `crs` (optional, e.g. `EPSG:25830`), `config` (optional JSON string, partial `AnalysisConfig`), `control_points` (optional CSV file or text, UTF-8, at most 64 KB: georeferences the cloud on upload, `crs` then labels the map coordinates; format in [GEOREFERENCING.md](GEOREFERENCING.md)). → `202` scan summary. |
+| POST | `/api/scans` | Multipart upload. Fields: `file` (required; `.xyz .txt .csv .pts .ply .las .laz`), `name` (optional), `crs` (optional, e.g. `EPSG:25830`), `config` (optional JSON string, partial `AnalysisConfig`), `control_points` (optional CSV file or text, UTF-8, at most 64 KB: georeferences the cloud on upload, `crs` then labels the map coordinates; format in [GEOREFERENCING.md](GEOREFERENCING.md)), `georef_tolerance` and `georef_vertical_tolerance` (optional, with `control_points` only: residual tolerances in metres, defaults 0.05 and 0.10). → `202` scan summary. |
 | POST | `/api/scans/demo` | JSON body `{"scenario": "basic", "name": null}` → `202` scan summary. |
 | GET | `/api/scans` | Scan summaries, newest first. |
 | GET | `/api/scans/{id}` | Scan summary plus `"analysis"` (output of `analysis_to_dict`, without labels) when done. World coordinates in it are map coordinates when the scan was georeferenced. |

@@ -31,9 +31,10 @@ target CRS *before* the analysis, so every world-coordinate output
 Translations do not change the analysis (the cloud keeps small local coordinates
 relative to a precision offset). A rotation changes it as much as scanning with a
 different heading would, because the voxel grid of the downsampling is
-axis-aligned: sub-millimetre to about 1 mm on the benchmark scenes (see
-``docs/GEOREFERENCING.md``). :func:`attach_georef` records the fit on the
-:class:`~trenchtwin.model.Analysis`.
+axis-aligned: at most 2 mm (1 mm in a pipe diameter) on the benchmark scenes, and
+up to a few millimetres on noisy or sparse scans (7.8 mm in a pipe diameter at
+20 mm scan noise in an external harness; see ``docs/GEOREFERENCING.md``).
+:func:`attach_georef` records the fit on the :class:`~trenchtwin.model.Analysis`.
 
 There is no datum shift, map projection or geoid model here: control points must
 already be in the target projected CRS. See ``docs/GEOREFERENCING.md``.
@@ -53,17 +54,33 @@ from numpy.typing import ArrayLike, NDArray
 
 from trenchtwin.model import Analysis, FloatArray, PointCloud, QACheck, Status
 
-#: Default tolerance for control-point residuals (horizontal and vertical), m. RTK
-#: GNSS (about 2 cm) plus picking a mark in a phone scan (1 to 2 cm) stays below it.
+#: Default tolerance for horizontal control-point residuals, m (QA check, consistency
+#: and outlier search). Measured false-alarm and detection rates are tabulated in
+#: ``docs/GEOREFERENCING.md`` (``scripts/georef_outlier_rates.py``): clean sets with
+#: up to about 14 mm of noise per plan axis stay within it; noisier surveys should
+#: raise it (``--georef-tolerance``).
 DEFAULT_TOLERANCE_M = 0.05
+#: Default tolerance for vertical control-point residuals, m. Heights are less precise
+#: than plan positions: RTK GNSS height errors are typically 1.5 to 2 times the
+#: horizontal ones, and the height of a mark is harder to pick in a scan. Clean sets
+#: with up to about 30 mm of height noise stay within it.
+DEFAULT_VERTICAL_TOLERANCE_M = 0.10
+#: Significance levels of the tests that a suspected outlier stands out from the
+#: scatter of the other control points, in plan and in height (see :func:`_stands_out`).
+#: The height test is looser because it has few degrees of freedom (two with four
+#: heights): at 1 % it would need a blunder of about ten times the height noise.
+OUTLIER_SIGNIFICANCE_HORIZONTAL = 0.01
+OUTLIER_SIGNIFICANCE_VERTICAL = 0.05
 #: Default minimum plan extent of the control points, m.
 DEFAULT_MIN_BASELINE_M = 1.0
-#: Default minimum distance of the control points from a common line, m (three or
-#: more points). Below it a mirrored data set (swapped E/N columns) fits as well as
-#: the right one, so the residuals could not reveal it.
+#: Default minimum width of the band around the main line of the control points, m
+#: (three or more points). In a narrower band a mirrored data set (swapped E/N columns)
+#: fits as well as the right one, so the residuals could not reveal it.
 DEFAULT_MIN_OFFSET_M = 0.2
 #: Most control points read or fitted at once (a site has a handful).
 MAX_CONTROL_POINTS = 100
+#: Largest accepted control-point file, bytes (100 points need about 6 KB).
+MAX_CONTROL_POINTS_BYTES = 64 * 1024
 #: Longest accepted control-point name (names end up in reports and drawings).
 MAX_NAME_LENGTH = 32
 
@@ -252,7 +269,19 @@ def parse_control_points(text: str, *, source: str = "control points") -> Contro
         raise ValueError(f"{source}: no header line")
     first = lines[0]
     delimiter = max((",", ";", "\t"), key=first.count)
-    rows = list(csv.reader(lines, delimiter=delimiter))
+    rows: list[list[str]] = []
+    reader = csv.reader(lines, delimiter=delimiter)
+    while True:
+        try:
+            row = next(reader, None)
+        except csv.Error as exc:  # e.g. a field over the csv module's size limit
+            where = f"data row {len(rows)}" if rows else "header"
+            raise ValueError(f"{source}, {where}: {_clip(str(exc), 80)}") from None
+        if row is None:
+            break
+        rows.append(row)
+        if len(rows) > MAX_CONTROL_POINTS + 1:
+            raise ValueError(f"{source}: more than {MAX_CONTROL_POINTS} control points")
     raw_header = [h.strip().lower() for h in rows[0]]
     unknown = [h for h in raw_header if h not in _COLUMN_ALIASES]
     header = [_COLUMN_ALIASES.get(h, h) for h in raw_header]
@@ -265,8 +294,6 @@ def parse_control_points(text: str, *, source: str = "control points") -> Contro
     if missing:
         raise ValueError(f"{source}: missing column(s) {', '.join(missing)}")
     body = rows[1:]
-    if len(body) > MAX_CONTROL_POINTS:
-        raise ValueError(f"{source}: more than {MAX_CONTROL_POINTS} control points")
     if len(body) < 2:
         raise ValueError(f"{source}: at least two control points are needed, got {len(body)}")
 
@@ -299,9 +326,25 @@ def load_control_points(path: str | Path) -> ControlPoints:
     """Read a control-point CSV file (format: :func:`parse_control_points`).
 
     Messages name the file by its name only, never by its full path.
+
+    Raises:
+        OSError: the file cannot be opened.
+        ValueError: it is larger than :data:`MAX_CONTROL_POINTS_BYTES`, not UTF-8 text,
+            or not a valid control-point file.
     """
     path = Path(path)
-    return parse_control_points(path.read_text(encoding="utf-8-sig"), source=path.name)
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_CONTROL_POINTS_BYTES + 1)
+    if len(raw) > MAX_CONTROL_POINTS_BYTES:
+        raise ValueError(
+            f"{path.name}: larger than {MAX_CONTROL_POINTS_BYTES // 1024} KB "
+            "(a control-point file has a few short rows)"
+        )
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise ValueError(f"{path.name}: not UTF-8 text") from None
+    return parse_control_points(text, source=path.name)
 
 
 def _parse_number(raw: str, where: str, optional: bool) -> float:
@@ -365,9 +408,11 @@ class ControlPointResidual:
             return "outlier" if self.used else "outlier, excluded"
         return "ok"
 
-    def exceeds(self, tolerance_m: float) -> bool:
-        """Whether the horizontal or vertical residual is larger than ``tolerance_m``."""
-        return self.horizontal_m > tolerance_m or abs(self.d_up or 0.0) > tolerance_m
+    def exceeds(self, tolerance_m: float, vertical_tolerance_m: float | None = None) -> bool:
+        """Whether the horizontal residual is larger than ``tolerance_m`` or the vertical
+        one larger than ``vertical_tolerance_m`` (default: ``tolerance_m``)."""
+        vertical = tolerance_m if vertical_tolerance_m is None else vertical_tolerance_m
+        return self.horizontal_m > tolerance_m or abs(self.d_up or 0.0) > vertical
 
     def to_dict(self) -> dict[str, Any]:
         """JSON-safe dict (no NaN: unknown values are ``None``)."""
@@ -419,8 +464,9 @@ class GeorefFit:
     control_points: tuple[ControlPointResidual, ...]
     #: Whether the scale was estimated (4-parameter plan fit) or fixed at 1.
     estimate_scale: bool
-    #: Residual tolerance used for the QA checks and the outlier test, m.
+    #: Horizontal / vertical residual tolerance of the QA checks and the outlier test, m.
     tolerance_m: float
+    vertical_tolerance_m: float
     #: RMS / largest residual of the used points, m (vertical: ``None`` without heights).
     rms_horizontal_m: float
     rms_vertical_m: float | None
@@ -459,9 +505,9 @@ class GeorefFit:
 
     @property
     def consistent(self) -> bool:
-        """Whether every used point is within the tolerance (horizontally and vertically)."""
+        """Whether every used point is within the horizontal and vertical tolerance."""
         return self.max_horizontal_m <= self.tolerance_m and (
-            self.max_vertical_m is None or self.max_vertical_m <= self.tolerance_m
+            self.max_vertical_m is None or self.max_vertical_m <= self.vertical_tolerance_m
         )
 
     # ── presentation (shared by the CLI, the HTML report and the PDF) ────────
@@ -525,7 +571,11 @@ class GeorefFit:
                 if self.loo_rms_horizontal_m is not None
                 else "not available (too few points)",
             ),
-            ("Tolerance", f"{1000 * self.tolerance_m:.1f} mm"),
+            (
+                "Tolerance",
+                f"{1000 * self.tolerance_m:.1f} mm horizontal, "
+                f"{1000 * self.vertical_tolerance_m:.1f} mm vertical",
+            ),
         ]
 
     #: Column headings of :meth:`residual_rows`.
@@ -544,7 +594,8 @@ class GeorefFit:
 
         "Check" is the horizontal leave-one-out residual: the error of the point when
         the transform is fitted without it. Status is :attr:`ControlPointResidual.status`,
-        or ``"over tolerance"`` for a used point beyond :attr:`tolerance_m`.
+        or ``"over tolerance"`` for a used point beyond :attr:`tolerance_m` or
+        :attr:`vertical_tolerance_m`.
         """
         return [
             (
@@ -555,7 +606,7 @@ class GeorefFit:
                 f"{1000 * cp.horizontal_m:.1f}",
                 "—" if cp.loo_horizontal_m is None else f"{1000 * cp.loo_horizontal_m:.1f}",
                 "over tolerance"
-                if cp.status == "ok" and cp.exceeds(self.tolerance_m)
+                if cp.status == "ok" and cp.exceeds(self.tolerance_m, self.vertical_tolerance_m)
                 else cp.status,
             )
             for cp in self.control_points
@@ -580,44 +631,71 @@ class GeorefFit:
     def qa_checks(self) -> list[QACheck]:
         """QA checks ``georef.residual_horizontal``, ``georef.residual_vertical`` and
         ``georef.control_points`` (WARN, never FAIL: a poor georeference does not
-        invalidate the trench measurements, only their map placement)."""
-        tol = self.tolerance_m
-        limit = f"≤ {tol:.3f}"
-        checks = [
-            QACheck(
-                "georef.residual_horizontal",
-                "Control points: horizontal residual",
+        invalidate the trench measurements, only their map placement).
+
+        A residual check without redundancy (two points with a fitted scale in plan,
+        a single control height) is a WARN without a value: its residuals are zero by
+        construction, so an error in those points would go unnoticed.
+        """
+        tol, vtol = self.tolerance_m, self.vertical_tolerance_m
+        horizontal_id, horizontal_name = (
+            "georef.residual_horizontal",
+            "Control points: horizontal residual",
+        )
+        if self.redundancy_horizontal > 0:
+            horizontal = QACheck(
+                horizontal_id,
+                horizontal_name,
                 Status.PASS if self.max_horizontal_m <= tol else Status.WARN,
                 self.max_horizontal_m,
-                limit,
+                f"≤ {tol:.3f}",
                 "m",
                 f"Largest of {self.n_used}; RMS {1000 * self.rms_horizontal_m:.1f} mm.",
             )
-        ]
-        if self.max_vertical_m is not None and self.rms_vertical_m is not None:
-            checks.append(
-                QACheck(
-                    "georef.residual_vertical",
-                    "Control points: vertical residual",
-                    Status.PASS if self.max_vertical_m <= tol else Status.WARN,
-                    self.max_vertical_m,
-                    limit,
-                    "m",
-                    f"RMS {1000 * self.rms_vertical_m:.1f} mm.",
-                )
+        else:
+            horizontal = QACheck(
+                horizontal_id,
+                horizontal_name,
+                Status.WARN,
+                None,
+                f"≤ {tol:.3f}",
+                "m",
+                "Two points and a fitted scale: the plan residuals are zero by construction "
+                "and check nothing.",
+            )
+        vertical_id, vertical_name = "georef.residual_vertical", "Control points: vertical residual"
+        if self.max_vertical_m is None or self.rms_vertical_m is None:
+            vertical = QACheck(
+                vertical_id,
+                vertical_name,
+                Status.WARN,
+                None,
+                f"≤ {vtol:.3f}",
+                "m",
+                "No control heights: elevations are scan-local.",
+            )
+        elif self.redundancy_vertical == 0:
+            vertical = QACheck(
+                vertical_id,
+                vertical_name,
+                Status.WARN,
+                None,
+                f"≤ {vtol:.3f}",
+                "m",
+                "One control height: the height offset rests on it alone and is unchecked.",
             )
         else:
-            checks.append(
-                QACheck(
-                    "georef.residual_vertical",
-                    "Control points: vertical residual",
-                    Status.WARN,
-                    None,
-                    limit,
-                    "m",
-                    "No control heights: elevations are scan-local.",
-                )
+            vertical = QACheck(
+                vertical_id,
+                vertical_name,
+                Status.PASS if self.max_vertical_m <= vtol else Status.WARN,
+                self.max_vertical_m,
+                f"≤ {vtol:.3f}",
+                "m",
+                f"Largest of {self.redundancy_vertical + 1}; "
+                f"RMS {1000 * self.rms_vertical_m:.1f} mm.",
             )
+        checks = [horizontal, vertical]
         problems = []
         if self.outliers:
             problems.append(f"outlier {', '.join(self.outliers)}")
@@ -655,6 +733,7 @@ class GeorefFit:
             "translation": list(t.translation),
             "heights_fitted": self.heights_fitted,
             "tolerance_m": self.tolerance_m,
+            "vertical_tolerance_m": self.vertical_tolerance_m,
             "rms_horizontal_m": self.rms_horizontal_m,
             "rms_vertical_m": self.rms_vertical_m,
             "rms_3d_m": t.rmse_m,
@@ -688,6 +767,8 @@ class GeorefFit:
             ),
             estimate_scale=bool(data["estimate_scale"]),
             tolerance_m=float(data["tolerance_m"]),
+            # Fits stored before the vertical tolerance existed used one tolerance.
+            vertical_tolerance_m=float(data.get("vertical_tolerance_m", data["tolerance_m"])),
             rms_horizontal_m=float(data["rms_horizontal_m"]),
             rms_vertical_m=_opt(data.get("rms_vertical_m")),
             max_horizontal_m=float(data["max_horizontal_m"]),
@@ -782,7 +863,12 @@ def _residuals(
 def _geometry_problem(
     xy: FloatArray, frame: str, min_baseline_m: float, min_offset_m: float, allow_collinear: bool
 ) -> str | None:
-    """Why a plan point set cannot fix a transform, or ``None`` when it can."""
+    """Why a plan point set cannot fix a transform, or ``None`` when it can.
+
+    ``major`` is the extent of the points along their main (principal) direction and
+    ``minor`` the width of the band they occupy across it: the distance between the two
+    lines parallel to the main direction that enclose all points.
+    """
     centred = xy - xy.mean(axis=0)
     _, _, vt = np.linalg.svd(centred, full_matrices=False)
     along = centred @ vt[0]
@@ -797,11 +883,72 @@ def _geometry_problem(
         )
     if len(xy) >= 3 and minor < min_offset_m and not allow_collinear:
         return (
-            f"control points are collinear in the {frame} frame (all within {minor:.3f} m of "
-            f"one line, minimum {min_offset_m:g} m). On one line a mirrored set, such as "
-            "swapped E/N columns, fits as well as the right one; add a point off the line"
+            f"control points are collinear in the {frame} frame: they lie in a band "
+            f"{minor:.3f} m wide along one line (minimum width {min_offset_m:g} m). Near one "
+            "line a mirrored set, such as swapped E/N columns, fits as well as the right one; "
+            "add a point off the line"
         )
     return None
+
+
+def _stands_out(
+    i: int,
+    others: NDArray[np.bool_],
+    dl: FloatArray,
+    has_h: NDArray[np.bool_],
+    angle: float,
+    res: FloatArray,
+    tolerances: tuple[float, float],
+    estimate_scale: bool,
+) -> bool:
+    """Whether point ``i`` misses the fit to ``others`` by more than their scatter explains.
+
+    ``res`` holds the (n, 3) residuals under the fit to ``others`` (``angle`` is its
+    rotation). Each component in which point ``i`` misses its tolerance is tested on its
+    own with an F-test (plan at :data:`OUTLIER_SIGNIFICANCE_HORIZONTAL`, height at
+    :data:`OUTLIER_SIGNIFICANCE_VERTICAL`): the squared prediction error of point ``i``,
+    divided by its variance factor under that fit, against the residual variance of the
+    other points. The variance is estimated
+    from those residuals, so no measurement precision is assumed. A component whose
+    other points have no redundancy cannot be tested and does not count.
+
+    Variance factors (unit noise per coordinate, ``k`` other points, ``d`` the distance
+    of point ``i`` from their centroid, ``S`` their sum of squared distances from it):
+    plan ``1 + 1/k`` radially and ``1 + 1/k + d²/S`` tangentially (the rotation moves
+    a point across its radius; with a fitted scale, radially too); height ``1 + 1/m``
+    for ``m`` other points with heights.
+    """
+    from scipy.stats import f as f_distribution
+
+    tolerance, vertical_tolerance = tolerances
+    k = int(others.sum())
+    stands_out = False
+    dof = 2 * k - (4 if estimate_scale else 3)
+    if math.hypot(res[i, 0], res[i, 1]) > tolerance and dof > 0:
+        centre = dl[others].mean(axis=0)
+        spread = float(((dl[others] - centre) ** 2).sum())
+        p = dl[i] - centre
+        c, s = math.cos(angle), math.sin(angle)
+        radial = np.array([c * p[0] - s * p[1], s * p[0] + c * p[1]])
+        length = math.hypot(radial[0], radial[1])
+        u = radial / length if length > 0 else np.array([1.0, 0.0])
+        e_radial = res[i, 0] * u[0] + res[i, 1] * u[1]
+        e_tangential = -res[i, 0] * u[1] + res[i, 1] * u[0]
+        lever = float(p @ p) / spread
+        base = 1.0 + 1.0 / k
+        quadratic = e_radial**2 / (base + (lever if estimate_scale else 0.0))
+        quadratic += e_tangential**2 / (base + lever)
+        variance = float((res[others, :2] ** 2).sum()) / dof
+        statistic = quadratic / (2.0 * variance) if variance > 0 else math.inf
+        stands_out = statistic > f_distribution.ppf(1.0 - OUTLIER_SIGNIFICANCE_HORIZONTAL, 2, dof)
+    vertical = float(res[i, 2])
+    with_height = others & has_h
+    m = int(with_height.sum())
+    if math.isfinite(vertical) and abs(vertical) > vertical_tolerance and m >= 2:
+        variance = float((res[with_height, 2] ** 2).sum()) / (m - 1)
+        statistic = vertical**2 / ((1.0 + 1.0 / m) * variance) if variance > 0 else math.inf
+        stands_out |= statistic > f_distribution.ppf(1.0 - OUTLIER_SIGNIFICANCE_VERTICAL, 1, m - 1)
+    return bool(stands_out)
 
 
 def fit_control_points(
@@ -810,6 +957,7 @@ def fit_control_points(
     crs: str | None = None,
     estimate_scale: bool = False,
     tolerance_m: float = DEFAULT_TOLERANCE_M,
+    vertical_tolerance_m: float = DEFAULT_VERTICAL_TOLERANCE_M,
     exclude_outliers: bool = False,
     min_baseline_m: float = DEFAULT_MIN_BASELINE_M,
     min_offset_m: float = DEFAULT_MIN_OFFSET_M,
@@ -821,10 +969,13 @@ def fit_control_points(
     about z, a translation and (with ``estimate_scale``) a scale; the height offset is
     the mean height difference of the points with heights in both frames.
 
-    Outliers: when some used point misses ``tolerance_m`` (horizontally or
-    vertically) and there are at least four points, every point is left out in turn.
-    If exactly one point is both off by more than the tolerance in the fit without it
-    and leaves the others consistent, it is flagged as the outlier; otherwise the set
+    Outliers: when there are at least four points and some point misses its tolerance
+    (``tolerance_m`` horizontally, ``vertical_tolerance_m`` vertically), every point is
+    left out in turn. A point is flagged as the outlier only if it is the single point
+    that (1) misses a tolerance when predicted by the fit to the other points, (2)
+    leaves all other points within tolerance in that fit, which (3) has a valid
+    geometry, and (4) misses by more than the scatter of the other points explains (an
+    F-test, see :func:`_stands_out`). Otherwise the set
     is reported inconsistent without blaming a point. At most one outlier is
     identified; it stays in the fit unless ``exclude_outliers`` is set.
 
@@ -833,11 +984,13 @@ def fit_control_points(
         crs: Label of the target CRS stored on the transform (not used in the maths).
         estimate_scale: Also fit a uniform scale. Leave off for metric scans: with few,
             closely spaced points a free scale mostly absorbs noise.
-        tolerance_m: Residual tolerance for consistency, outliers and QA, m.
+        tolerance_m: Horizontal residual tolerance for consistency, outliers and QA, m.
+        vertical_tolerance_m: Vertical residual tolerance, m.
         exclude_outliers: Refit without the identified outlier.
         min_baseline_m: Minimum plan extent of the points in both frames, m.
-        min_offset_m: With three or more points, minimum extent across their main
-            line, m (rejects collinear sets unless ``allow_collinear``).
+        min_offset_m: With three or more points, minimum width of the band the points
+            occupy across their main line, m (narrower sets are rejected as collinear
+            unless ``allow_collinear``).
         allow_collinear: Accept collinear sets of three or more points.
 
     Raises:
@@ -849,14 +1002,19 @@ def fit_control_points(
         raise ValueError("at least two control points are needed to fix heading and position")
     if n > MAX_CONTROL_POINTS:
         raise ValueError(f"at most {MAX_CONTROL_POINTS} control points are supported, got {n}")
-    if not (math.isfinite(tolerance_m) and tolerance_m > 0):
-        raise ValueError("tolerance_m must be a positive finite number")
+    for label, value in (
+        ("tolerance_m", tolerance_m),
+        ("vertical_tolerance_m", vertical_tolerance_m),
+    ):
+        if not (math.isfinite(value) and value > 0):
+            raise ValueError(f"{label} must be a positive finite number")
 
     local, world = points.local, points.world
     # Anchor at the first point: subtracting nearby UTM coordinates is exact.
     dl = local[:, :2] - local[0, :2]
     dw = world[:, :2] - world[0, :2]
     lz, wz = local[:, 2], world[:, 2]
+    has_h = np.isfinite(lz) & np.isfinite(wz)
     geometry = (min_baseline_m, min_offset_m, allow_collinear)
     for xy, frame in ((dl, "local"), (dw, "map")):
         problem = _geometry_problem(xy, frame, *geometry)
@@ -864,22 +1022,38 @@ def fit_control_points(
             raise ValueError(problem)
 
     def worst(res: FloatArray) -> FloatArray:
-        """Per point: larger of horizontal and |vertical| residual (vertical NaN -> 0)."""
-        return np.maximum(np.hypot(res[..., 0], res[..., 1]), np.nan_to_num(np.abs(res[..., 2])))
+        """Per point: larger of horizontal / tolerance and |vertical| / vertical tolerance
+        (an unknown vertical residual counts as 0); above 1 a tolerance is missed."""
+        return np.maximum(
+            np.hypot(res[..., 0], res[..., 1]) / tolerance_m,
+            np.nan_to_num(np.abs(res[..., 2])) / vertical_tolerance_m,
+        )
 
     everyone = np.ones(n, dtype=bool)
     leave_out = ~np.eye(n, dtype=bool)
     res_all = _residuals(_solve(dl, dw, lz, wz, everyone[None], estimate_scale), dl, dw, lz, wz)
     outlier: int | None = None
-    if float(np.max(worst(res_all[0]))) > tolerance_m and n >= 4:
+    if float(np.max(worst(res_all[0]))) > 1.0 and n >= 4:
         with np.errstate(divide="ignore", invalid="ignore"):
-            res_loo = _residuals(_solve(dl, dw, lz, wz, leave_out, estimate_scale), dl, dw, lz, wz)
+            sol_loo = _solve(dl, dw, lz, wz, leave_out, estimate_scale)
+            res_loo = _residuals(sol_loo, dl, dw, lz, wz)
         size = worst(res_loo)  # (n fits, n points)
-        rest_ok = np.where(leave_out, size <= tolerance_m, True).all(axis=1)
+        rest_ok = np.where(leave_out, size <= 1.0, True).all(axis=1)
+        tolerances = (tolerance_m, vertical_tolerance_m)
         candidates = [
             i
-            for i in np.flatnonzero(rest_ok & (np.diagonal(size) > tolerance_m))
+            for i in np.flatnonzero(rest_ok & (np.diagonal(size) > 1.0))
             if all(_geometry_problem(xy[leave_out[i]], "", *geometry) is None for xy in (dl, dw))
+            and _stands_out(
+                int(i),
+                leave_out[i],
+                dl,
+                has_h,
+                float(sol_loo.angle[i]),
+                res_loo[i],
+                tolerances,
+                estimate_scale,
+            )
         ]
         if len(candidates) == 1:
             outlier = int(candidates[0])
@@ -904,7 +1078,6 @@ def fit_control_points(
         ):
             loo_h[i] = np.nan
 
-    has_h = np.isfinite(lz) & np.isfinite(wz)
     used_h = used & has_h
     horizontal = np.hypot(res[:, 0], res[:, 1])
     vertical = np.abs(res[:, 2])
@@ -953,6 +1126,7 @@ def fit_control_points(
         control_points=residuals,
         estimate_scale=estimate_scale,
         tolerance_m=tolerance_m,
+        vertical_tolerance_m=vertical_tolerance_m,
         rms_horizontal_m=rms_h,
         rms_vertical_m=rms_v,
         max_horizontal_m=float(horizontal[used].max()),
@@ -966,30 +1140,44 @@ def fit_control_points(
 
 
 def _warnings(fit: GeorefFit, outlier_kept: bool) -> tuple[str, ...]:
-    tol_mm = 1000 * fit.tolerance_m
+    tol_mm, vtol_mm = 1000 * fit.tolerance_m, 1000 * fit.vertical_tolerance_m
     notes: list[str] = []
     for cp in fit.control_points:
         if cp.outlier:
-            off = cp.loo_horizontal_m if cp.used else cp.horizontal_m
+            # Its miss against the fit to the other points (for an excluded point the
+            # leave-one-out residuals are its residuals: the final fit is that fit).
+            plan, height = cp.loo_horizontal_m or 0.0, cp.loo_vertical_m
+            misses = []
+            if plan > fit.tolerance_m:
+                misses.append(f"{1000 * plan:.0f} mm in plan")
+            if height is not None and height > fit.vertical_tolerance_m:
+                misses.append(f"{1000 * height:.0f} mm in height")
+            if not misses:  # defensive: a flagged point misses a tolerance by definition
+                misses.append(f"{1000 * plan:.0f} mm in plan")
             how = (
                 "it is still used in the fit; fix it or exclude it"
                 if outlier_kept
                 else "it was excluded from the fit"
             )
             notes.append(
-                f"Control point {cp.name} is an outlier "
-                f"({1000 * (off or 0.0):.0f} mm from where the other points put it): {how}."
+                f"Control point {cp.name} is an outlier ({' and '.join(misses)} from where "
+                f"the other points put it): {how}."
             )
     if not fit.outliers and not fit.consistent:
+        miss = f"{1000 * fit.max_horizontal_m:.0f} mm in plan (tolerance {tol_mm:.0f} mm)"
+        if fit.max_vertical_m is not None:
+            miss += (
+                f" and {1000 * fit.max_vertical_m:.0f} mm in height (tolerance {vtol_mm:.0f} mm)"
+            )
         reason = (
-            "no single point explains it"
+            "no single point explains it: the survey or the picking of the marks is less "
+            "precise than the tolerances allow, or the file has a systematic error"
             if fit.n_used >= 4
             else "with fewer than four points the culprit cannot be located"
         )
         notes.append(
-            f"Control points disagree by up to {1000 * fit.max_horizontal_m:.0f} mm in plan "
-            f"(tolerance {tol_mm:.0f} mm) and {reason}; check point order, units and the "
-            "E/N column order."
+            f"Control points disagree with the fit by up to {miss}, and {reason}; check point "
+            "order, units and the E/N column order."
         )
     if fit.redundancy_horizontal == 0:
         notes.append(
@@ -1001,6 +1189,17 @@ def _warnings(fit: GeorefFit, outlier_kept: bool) -> tuple[str, ...]:
             "No control point has a height in both frames: elevations stay in the scan's "
             "local vertical frame."
         )
+    elif fit.redundancy_vertical == 0:
+        notes.append(
+            "Only one control point has a height in both frames: the height offset rests on "
+            "it alone, so an error in that height would shift the whole scan unnoticed."
+        )
+    if fit.crs is None:
+        notes.append(
+            "No coordinate reference system was given for the map coordinates: outputs "
+            "carry them unlabelled, and the GeoJSON cannot convert them to WGS84 "
+            "longitude/latitude."
+        )
     return tuple(notes)
 
 
@@ -1010,11 +1209,21 @@ def estimate_georeference(
     *,
     crs: str | None = None,
     estimate_scale: bool = False,
+    min_baseline_m: float = 0.0,
+    min_offset_m: float = 0.0,
+    allow_collinear: bool = True,
 ) -> Georeference:
     """Fit a :class:`Georeference` to control points (least squares).
 
     Thin wrapper of :func:`fit_control_points` for (N, 3) arrays with complete
     heights; use that function for residuals, outliers and partial heights.
+
+    Unlike :func:`fit_control_points` it accepts by default every point set that the
+    original version of this function accepted: any set whose points do not coincide
+    in plan, however closely spaced or collinear. Pass ``min_baseline_m``,
+    ``min_offset_m`` and ``allow_collinear=False`` for the stricter checks (the
+    :data:`DEFAULT_MIN_BASELINE_M` and :data:`DEFAULT_MIN_OFFSET_M` of the control-point
+    workflow).
 
     Args:
         local_points: (N, 3) control point coordinates in the scan's local frame.
@@ -1022,10 +1231,13 @@ def estimate_georeference(
         crs: Target CRS label stored on the result.
         estimate_scale: Also estimate a uniform scale. Leave off for metric scans:
             with few, closely spaced control points a free scale mostly absorbs noise.
+        min_baseline_m, min_offset_m, allow_collinear: Geometry checks, as in
+            :func:`fit_control_points` (off by default).
 
     Raises:
-        ValueError: fewer than two points, mismatched shapes, non-finite values or
-            control points that coincide, are too close together or are collinear.
+        ValueError: fewer than two points, mismatched shapes, non-finite values,
+            control points that coincide in plan, or a set the requested geometry
+            checks reject.
     """
     local = np.asarray(local_points, dtype=np.float64)
     world = np.asarray(world_points, dtype=np.float64)
@@ -1039,7 +1251,14 @@ def estimate_georeference(
     if not (np.all(np.isfinite(local)) and np.all(np.isfinite(world))):
         raise ValueError("control points contain NaN or infinite values")
     points = ControlPoints.from_arrays(local, world)
-    return fit_control_points(points, crs=crs, estimate_scale=estimate_scale).transform
+    return fit_control_points(
+        points,
+        crs=crs,
+        estimate_scale=estimate_scale,
+        min_baseline_m=min_baseline_m,
+        min_offset_m=min_offset_m,
+        allow_collinear=allow_collinear,
+    ).transform
 
 
 # ---------------------------------------------------------------------------
@@ -1075,8 +1294,12 @@ def attach_georef(analysis: Analysis, fit: GeorefFit) -> Analysis:
 
 __all__ = [
     "DEFAULT_TOLERANCE_M",
+    "DEFAULT_VERTICAL_TOLERANCE_M",
     "MAX_CONTROL_POINTS",
+    "MAX_CONTROL_POINTS_BYTES",
     "MAX_NAME_LENGTH",
+    "OUTLIER_SIGNIFICANCE_HORIZONTAL",
+    "OUTLIER_SIGNIFICANCE_VERTICAL",
     "ControlPointResidual",
     "ControlPoints",
     "GeorefFit",
