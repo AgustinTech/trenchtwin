@@ -1,0 +1,154 @@
+"""Regressions for trench geometry, design-target QA and per-point labels.
+
+Each test names the defect it guards against; the scenes come from the project's synthetic
+generator (exact ground truth), with realistic noise and outliers.
+"""
+
+import numpy as np
+import pytest
+
+from trenchtwin.config import AnalysisConfig, QAConfig
+from trenchtwin.core import analyze
+from trenchtwin.model import Label, Status
+from trenchtwin.synthetic import (
+    LABEL_FLOOR,
+    LABEL_GROUND,
+    LABEL_PIPE_BASE,
+    LABEL_WALL,
+    generate_trench,
+    generate_trench_labeled,
+)
+
+DN110, DN160 = 0.055, 0.080
+
+
+@pytest.mark.parametrize(
+    ("width", "radius"), [(0.40, DN110), (0.50, DN110), (0.60, DN160), (0.80, DN160)]
+)
+def test_narrow_trench_with_centred_pipe_has_depth_and_volume(width, radius):
+    """Regression: a trench <= 0.8 m wide with a pipe in the middle reported depth 0 and
+    volume 0 (one line fitted through both walls; floor band capped at 0.4 x width, so no
+    station had floor data)."""
+    depth = 1.1
+    cloud, truth = generate_trench(
+        length=5.0,
+        width=width,
+        depth=depth,
+        pipes=[{"radius": radius, "offset": 0.0, "z": -depth + radius}],
+        density=1200.0,
+        noise_std=0.005,
+        yaw_deg=58.0,
+        seed=21,
+    )
+    geom = analyze(cloud).geometry
+    assert geom.depth_mean == pytest.approx(depth, abs=0.01)
+    assert geom.width_bottom == pytest.approx(width, abs=0.01)
+    # excavated volume: the prism below the ground (the pipe was laid in it afterwards)
+    assert geom.volume == pytest.approx(width * 5.0 * depth, rel=0.02)
+    assert truth["length"] == 5.0
+
+
+@pytest.mark.parametrize("width", [0.25, 0.30])
+def test_very_narrow_trench_width_does_not_collapse(width):
+    """Regression: at 0.30 m the width came out 0.11 m (the +-0.30 m wall search window
+    swallowed the opposite wall)."""
+    cloud, _ = generate_trench(
+        length=4.0, width=width, depth=0.9, pipes=[], density=1500.0, yaw_deg=12.0, seed=5
+    )
+    geom = analyze(cloud).geometry
+    assert geom.width_bottom == pytest.approx(width, abs=0.01)
+    assert geom.width_top == pytest.approx(width, abs=0.015)
+    assert geom.depth_mean == pytest.approx(0.9, abs=0.01)
+
+
+def test_wide_trench_is_measured():
+    cloud, truth = generate_trench(
+        length=6.0, width=3.0, depth=1.6, density=400.0, yaw_deg=-71.0, seed=8
+    )
+    geom = analyze(cloud).geometry
+    assert geom.width_bottom == pytest.approx(3.0, abs=0.015)
+    assert geom.depth_mean == pytest.approx(1.6, abs=0.01)
+    assert geom.volume == pytest.approx(truth["volume_m3"], rel=0.02)
+
+
+def test_classified_cloud_does_not_call_a_clean_scan_noise():
+    """Regression: every point dropped by the voxel filter was labelled NOISE (21 % of a
+    clean scan); labels are now assigned from the fitted model at full resolution."""
+    cloud, truth_labels, _ = generate_trench_labeled(
+        length=5.0,
+        width=1.0,
+        depth=1.3,
+        pipes=[{"radius": DN160, "offset": 0.15, "z": -1.3 + DN160}],
+        density=2500.0,
+        outlier_fraction=0.0,
+        yaw_deg=33.0,
+        seed=9,
+    )
+    labels = analyze(cloud).labels
+    assert np.mean(labels == Label.NOISE) < 0.005
+    expected = {
+        LABEL_GROUND: Label.GROUND,
+        LABEL_WALL: Label.WALL,
+        LABEL_FLOOR: Label.FLOOR,
+        LABEL_PIPE_BASE: Label.UTILITY,
+    }
+    for synth, label in expected.items():
+        recall = np.mean(labels[truth_labels == synth] == label)
+        assert recall > 0.9, (label.name, recall)
+
+
+def test_sections_report_the_trench_width_not_the_scan_extent():
+    """Regression: cross-section top widths were ~7 m for a 1.2 m trench (extreme points of the
+    slice, ground included)."""
+    cloud, _ = generate_trench(length=6.0, width=1.2, depth=1.4, density=800.0, seed=3)
+    sections = analyze(cloud).geometry.sections
+    assert sections
+    top = np.array([s.top_width for s in sections])
+    bottom = np.array([s.bottom_width for s in sections])
+    depth = np.array([s.depth for s in sections])
+    assert np.median(np.abs(top - 1.2)) < 0.01
+    assert np.median(np.abs(bottom - 1.2)) < 0.01
+    assert np.median(np.abs(depth - 1.4)) < 0.01
+
+
+def test_max_depth_on_a_tilted_ground_is_not_under_reported():
+    """Regression: on 8 degree ground the maximum depth was a percentile of the station depths
+    and came out up to 5.5 cm short; it is now read at the rim of the opening."""
+    cloud, truth = generate_trench(
+        length=6.0, width=0.9, depth=1.2, tilt_deg=8.0, density=1000.0, yaw_deg=25.0, seed=14
+    )
+    geom = analyze(cloud).geometry
+    assert geom.depth_max == pytest.approx(truth["max_depth_m"], abs=0.015)
+    assert geom.depth_max > geom.depth_mean + 0.1
+
+
+def _qa(result, check_id):
+    return next(c for c in result.qa if c.id == check_id)
+
+
+def test_design_width_and_slope_are_checked():
+    """Regression: design_width / design_slope_pct were accepted but never checked."""
+    cloud, _ = generate_trench(length=6.0, width=1.0, depth=1.2, density=600.0, seed=2)
+    ok = analyze(
+        cloud,
+        AnalysisConfig(qa=QAConfig(design_width=1.0, design_slope_pct=0.0)),
+    )
+    assert _qa(ok, "width.design").status == Status.PASS
+    assert _qa(ok, "floor.slope_design").status == Status.PASS
+    bad = analyze(
+        cloud,
+        AnalysisConfig(
+            qa=QAConfig(
+                design_width=1.2,
+                width_tolerance=0.05,
+                design_slope_pct=1.0,
+                slope_tolerance_pct=0.2,
+            )
+        ),
+    )
+    width = _qa(bad, "width.design")
+    assert width.status == Status.FAIL
+    assert width.value == pytest.approx(1.0, abs=0.01)
+    assert _qa(bad, "floor.slope_design").status == Status.FAIL
+    plain = analyze(cloud)
+    assert not any(c.id in ("width.design", "floor.slope_design") for c in plain.qa)

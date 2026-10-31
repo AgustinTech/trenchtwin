@@ -576,6 +576,20 @@ def _run_qa(
         "OK" if wb >= cfg.min_width else f"Bottom width {wb:.2f} m < min.",
     )
 
+    if cfg.design_width is not None:
+        diff = abs(wb - cfg.design_width)
+        add(
+            "width.design",
+            "Design width",
+            wb,
+            f"{cfg.design_width:.2f} ± {cfg.width_tolerance:.3f} m",
+            "m",
+            _st(diff > cfg.width_tolerance),
+            "OK"
+            if diff <= cfg.width_tolerance
+            else f"Bottom width {wb:.2f} m vs design {cfg.design_width:.2f} m.",
+        )
+
     fs = abs(geom.floor_slope_pct)
     add(
         "floor.slope",
@@ -586,6 +600,23 @@ def _run_qa(
         _st(False, fs > cfg.max_floor_slope_pct),
         "OK" if fs <= cfg.max_floor_slope_pct else f"Slope {fs:.1f} % > limit.",
     )
+
+    if cfg.design_slope_pct is not None:
+        # signed: a fall in the wrong direction is a failure even when its magnitude is right
+        slope = geom.floor_slope_pct
+        diff = abs(slope - cfg.design_slope_pct)
+        add(
+            "floor.slope_design",
+            "Design floor slope",
+            slope,
+            f"{cfg.design_slope_pct:+.2f} ± {cfg.slope_tolerance_pct:.2f} %",
+            "%",
+            _st(diff > cfg.slope_tolerance_pct),
+            "OK"
+            if diff <= cfg.slope_tolerance_pct
+            else f"Floor slope {slope:+.2f} % vs design {cfg.design_slope_pct:+.2f} % "
+            "(signed along the trench stations).",
+        )
 
     fr = geom.floor_roughness
     add(
@@ -784,9 +815,11 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
         )
     t1 = _tick("floor", t1)
 
-    # Labels for every input point from the fitted model; outlier voxels become noise.
+    # Labels for every input point from the fitted model. A point of a voxel the outlier
+    # filter removed is noise only when the model does not explain it either: the filter also
+    # trims sparse but valid surface at the scan border.
     labels_full = classify(frame.to_frame(xyz_local), gm, left, right, floor, length, pipes_f)
-    labels_full[~rep_keep[inverse]] = Label.NOISE
+    labels_full[~rep_keep[inverse] & (labels_full == Label.UNCLASSIFIED)] = Label.NOISE
     labels_sub = labels_full[idx_keep]
     t1 = _tick("classify", t1)
 
