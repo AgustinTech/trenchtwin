@@ -398,7 +398,9 @@ export function fmtInt(n) {
 export function fmtM(v, d = 2, unit = 'm') {
   if (!isNum(v)) return '—';
   const s = Math.abs(v) < 0.5 * 10 ** -d ? (0).toFixed(d) : v.toFixed(d);
-  return s.replace('-', '−') + (unit ? ` ${unit}` : '');
+  // A no-break space before the unit, none before the degree sign.
+  const sep = unit === '°' ? '' : '\u00A0';
+  return s.replace('-', '\u2212') + (unit ? sep + unit : '');
 }
 
 /** Centimetres with at most one decimal ('2.5 cm', '5 cm'); '—' for missing values. */

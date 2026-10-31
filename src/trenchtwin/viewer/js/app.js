@@ -224,14 +224,14 @@ function renderScanList() {
   list.replaceChildren(...state.scans.map((meta) => {
     const m = meta.metrics;
     const sub = m ? `${fmtM(m.length_m, 1)} · ${m.utilities} ${m.utilities === 1 ? 'pipe' : 'pipes'}` : meta.status === 'failed' ? 'Analysis failed' : fmtInt(meta.n_points) + ' pts';
-    const item = h('button', {
-      type: 'button', class: 'scan-item', role: 'listitem', 'data-scan-id': meta.id,
+    // The list item wraps the button: a role on the button itself would hide that it is one.
+    return h('div', { role: 'listitem' }, h('button', {
+      type: 'button', class: 'scan-item', 'data-scan-id': meta.id,
       'aria-current': meta.id === state.currentId ? 'true' : null,
       onclick: () => selectScan(meta.id),
     },
     h('span', { class: 'scan-name', text: meta.name || meta.id }),
-    h('span', { class: 'scan-sub' }, h('span', { class: 'scan-meta', text: sub }), badge(scanStatus(meta))));
-    return item;
+    h('span', { class: 'scan-sub' }, h('span', { class: 'scan-meta', text: sub }), badge(scanStatus(meta)))));
   }));
 }
 
@@ -983,6 +983,7 @@ function zoomBy(f) {
 async function boot() {
   api('/api/limits').then((l) => {
     if (Array.isArray(l.formats) && l.formats.length) state.limits = { formats: l.formats, max_upload_mb: l.max_upload_mb };
+    $('dz-formats').textContent = `${state.limits.formats.map((f) => f.slice(1).toUpperCase()).join(' · ')} up to ${fmtBytes(state.limits.max_upload_mb * 1048576)} — uploaded to this TrenchTwin server`;
     if (!state.scans.length) renderScanList();
   }).catch(() => { /* keep defaults; the server still validates */ });
   const ok = await loadScans();

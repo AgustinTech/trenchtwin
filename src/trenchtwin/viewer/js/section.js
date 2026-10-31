@@ -27,7 +27,7 @@ export class SectionView {
     const v = (name) => styles.getPropertyValue(name).trim();
     this.colors = {
       text: v('--text-2'), faint: v('--text-3'), grid: v('--stroke-soft'), axis: v('--stroke'),
-      trench: v('--accent'), dim: v('--text'),
+      trench: v('--accent'), dim: v('--text'), tagBg: v('--panel-solid'),
     };
     this.draw();
   }
@@ -220,6 +220,13 @@ export class SectionView {
         ctx.lineTo(t.x, t.anchorY - 2);
         ctx.stroke();
       }
+      // A pill behind the text keeps it legible where it crosses a wall or points.
+      ctx.fillStyle = this.colors.tagBg;
+      ctx.globalAlpha = 0.88;
+      ctx.beginPath();
+      ctx.roundRect(left - 4, t.y - t.h / 2 - 1, t.w + 8, t.h + 2, (t.h + 2) / 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
       ctx.fillStyle = t.color;
       ctx.beginPath();
       ctx.arc(left + 3, t.y, 3, 0, Math.PI * 2);

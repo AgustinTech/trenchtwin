@@ -207,6 +207,9 @@ test('formatting: real minus, no negative zero, thin-space thousands', () => {
   assert.equal(fmtM(-0.25), '\u22120.25\u00A0m');
   assert.equal(fmtM(-0.001), '0.00\u00A0m');
   assert.equal(fmtM(NaN), '—');
+  // Angles take no space before the degree sign (SI / ISO 80000-1); other units do.
+  assert.equal(fmtM(89.6, 0, '°'), '90°');
+  assert.equal(fmtQaValue(-12.34, 'deg'), '−12.3°');
   assert.equal(fmtInt(1234567), '1\u202F234\u202F567');
   assert.equal(niceStep(0.7), 1);
   assert.equal(niceStep(0.13), 0.2);
