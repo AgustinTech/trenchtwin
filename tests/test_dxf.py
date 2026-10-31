@@ -265,7 +265,32 @@ def test_width_text_outside_when_it_does_not_fit_between_arrows(sample_analysis)
     ]
     (mtext,) = [e for e in width_dim.get_geometry_block() if e.dxftype() == "MTEXT"]
     _, offset = view.to_frame(np.array(mtext.dxf.insert)[:2] - view.offset[:2])
-    assert abs(float(offset)) > 0.6  # beyond the extension line at the trench edge
+    # Beyond the +v edge: the station labels are on the -v side.
+    assert float(offset) > 0.6
+
+
+@pytest.mark.parametrize("heading", [0.0, 110.0, 200.0, 290.0])
+def test_width_text_outside_stays_on_the_free_side_for_any_heading(
+    sample_analysis, heading: float
+) -> None:
+    analysis = _rotated(sample_analysis, heading)
+    view = build_view(analysis)
+    (width_dim,) = [
+        d
+        for d in _read(to_dxf(analysis)).modelspace().query("DIMENSION")
+        if abs(d.get_measurement() - 1.2) < 1e-6
+    ]
+    (mtext,) = [e for e in width_dim.get_geometry_block() if e.dxftype() == "MTEXT"]
+    _, offset = view.to_frame(np.array(mtext.dxf.insert)[:2] - view.offset[:2])
+    assert float(offset) > 0.6, heading
+
+
+def test_zero_slope_is_not_signed_in_the_title_block(sample_analysis) -> None:
+    geometry = dataclasses.replace(sample_analysis.geometry, floor_slope_pct=-0.001)
+    texts = " ".join(
+        _texts(_read(to_dxf(dataclasses.replace(sample_analysis, geometry=geometry))).modelspace())
+    )
+    assert "floor slope 0.00 %" in texts
 
 
 def _with_longitudinal_pipe(analysis: Analysis, offset: float) -> Analysis:

@@ -283,12 +283,16 @@ def _aligned_dim(
 ) -> None:
     """Aligned dimension of p1-p2, its line ``distance`` to the left of p1 -> p2.
 
-    The text always reads upright. With ``keep_clear_of`` (a point on the measured line,
-    e.g. where the section cut crosses it) the text is moved along the dimension line
-    so that the cut line does not run through it.
+    The text always reads upright. When it does not fit between the arrows it is written
+    beyond the ``p2`` end (callers pass the end with free space as p2). With
+    ``keep_clear_of`` (a point on the measured line, e.g. where the section cut crosses
+    it) the text is moved along the dimension line so that the cut line does not run
+    through it.
     """
     th = sheet.th
-    a, b, dist = _upright(np.asarray(p1, float), np.asarray(p2, float), distance)
+    p2_arr = np.asarray(p2, float)
+    a, b, dist = _upright(np.asarray(p1, float), p2_arr, distance)
+    swapped = a is p2_arr
     dim = sheet.layout.add_aligned_dim(
         p1=_xy(a),
         p2=_xy(b),
@@ -305,8 +309,9 @@ def _aligned_dim(
         half = 0.5 * text_len + 0.5 * th
         t_new: float | None = None
         if text_len + 2.0 * 0.8 * th > length:
-            # No room between the arrows: write it beyond the end, as drafters do.
-            t_new = length + 0.5 * text_len + 0.8 * th
+            # No room between the arrows: write it beyond the p2 end, as drafters do.
+            beyond = 0.5 * text_len + 0.8 * th
+            t_new = -beyond if swapped else length + beyond
         elif keep_clear_of is not None:
             t_cut = float((np.asarray(keep_clear_of, float) - a) @ d)
             if abs(t_cut - 0.5 * length) < half:
@@ -616,7 +621,7 @@ def _title_lines(analysis: Analysis, view: TrenchView, title: str | None) -> lis
         f"Trench: length {g.length:.2f} m | top width {g.width_top:.2f} m | "
         f"bottom width {g.width_bottom:.2f} m",
         f"Depth: mean {g.depth_mean:.2f} m (min {g.depth_min:.2f}, max {g.depth_max:.2f}) | "
-        f"excavated volume {g.volume:.2f} m³ | floor slope {g.floor_slope_pct:+.2f} %",
+        f"excavated volume {g.volume:.2f} m³ | floor slope {_signed(g.floor_slope_pct)} %",
     ]
     ps, pg, pf = view.profile_s, view.profile_ground, view.profile_floor
     ok = np.isfinite(ps) & np.isfinite(pg) & np.isfinite(pf)
