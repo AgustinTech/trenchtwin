@@ -61,6 +61,13 @@ _MIN_BIN_POINTS = 8
 _OUTER_PEAK_FRACTION = 0.3
 #: Minimum floor points for a station to count as measured.
 _MIN_STATION_POINTS = 5
+#: The floor layer is the lowest height bin reaching this fraction of the densest one (and
+#: this smoothed count, ~2 points per bin): a pipe crown in a narrow trench can out-dense the
+#: floor beside it, stray points below the floor never reach it.
+_LAYER_FRACTION = 0.3
+_LAYER_MIN_COUNT = 18.0
+#: Half length (m) of the window along the axis in which the wall foot is located.
+_FOOT_HALF_WINDOW = 0.5
 #: Minimum wall points in a station window for a local width (else the global wall line).
 _MIN_LOCAL_WALL_POINTS = 8
 
@@ -174,6 +181,9 @@ class FloorModel:
     sigma: float
     #: True when no station saw the floor and ``h`` is the detector's floor line.
     fallback: bool
+    #: True where the floor between the walls was hidden (or sat on something lying on it) and
+    #: ``h`` is the height of the wall foot instead; such stations are not ``measured``.
+    covered: np.ndarray
 
     def at(self, u: np.ndarray | float) -> np.ndarray:
         """Floor height at arbitrary ``u`` (linear between stations, constant beyond)."""
@@ -495,61 +505,154 @@ def fit_floor(
         ground_sigma: scan noise, scales the vertical search window.
     """
     u, v, h = suv[:, 0], suv[:, 1], suv[:, 2]
+    noise = max(ground_sigma, 1e-3)
     hf = _floor_ref(u, floor_h0, floor_slope)
+    rel = h - hf
     inset_l = max(0.02, 3.0 * left.sigma)
     inset_r = max(0.02, 3.0 * right.sigma)
     inset_e = max(0.02, 3.0 * max(left.sigma, right.sigma))
-    win = max(0.10, 6.0 * ground_sigma)
-    cand = (
-        (np.abs(h - hf) < win)
-        & (v < left.at(hf) - inset_l)
-        & (v > right.at(hf) + inset_r)
-        & (np.abs(u) < length / 2 - inset_e)
-    )
+    core = np.abs(u) < length / 2 - inset_e
+    # Nothing lies below the floor but stray points, so the search reaches well below the
+    # reference line (it may sit on a pipe crown); above it, only a band.
+    window = core & (rel > -max(0.25, 10.0 * noise)) & (rel < max(0.10, 6.0 * noise))
+    cand = window & (v < left.at(hf) - inset_l) & (v > right.at(hf) + inset_r)
+    pipe_pts = np.zeros(len(suv), dtype=bool)
     if pipes:
-        idx = np.flatnonzero(cand)
-        cand[idx[near_pipes(suv[idx], pipes, ground_sigma)]] = False
+        idx = np.flatnonzero(window)
+        pipe_pts[idx[near_pipes(suv[idx], pipes, ground_sigma)]] = True
+        cand &= ~pipe_pts
     n_st = len(stations_u)
-    h_st = np.full(n_st, np.nan)
-    sigma = max(ground_sigma, 1e-3)
-    if int(cand.sum()) >= _MIN_STATION_POINTS:
-        uc, hc = u[cand], h[cand]
-        res = hc - hf[cand]
-        sigma = max(float(1.4826 * np.median(np.abs(res - np.median(res)))), 1e-3)
-        gate = max(0.03, 3.0 * sigma)
-        order = np.argsort(uc, kind="stable")
-        uc, hc = uc[order], hc[order]
+    h_st = _station_layers(u[cand], h[cand], stations_u, half_window, noise)
+    # The foot of the walls is the trench bottom wherever the floor between them is hidden.
+    foot_pts = window & ~pipe_pts & (_near_wall(v, h, left) | _near_wall(v, h, right))
+    foot = _station_layers(
+        u[foot_pts], h[foot_pts], stations_u, max(half_window, _FOOT_HALF_WINDOW), noise
+    )
+    covered = np.zeros(n_st, dtype=bool)
+    tol = max(0.03, 4.0 * noise)
+    raised = np.isfinite(foot) & ~(h_st - foot <= max(0.02, 2.5 * noise))  # NaN: raised
+    if raised.any():
+        uc, hc = _sorted_by_u(u[cand], h[cand])
         lo = np.searchsorted(uc, stations_u - half_window, side="left")
         hi = np.searchsorted(uc, stations_u + half_window, side="right")
-        for i in range(n_st):
-            if hi[i] - lo[i] >= _MIN_STATION_POINTS:
-                h_st[i] = _mode_median(hc[lo[i] : hi[i]], gate)
-    measured = np.isfinite(h_st)
-    fallback = not measured.any()
+        for i in np.flatnonzero(raised):
+            # a sparser floor layer next to whatever covers the middle, at the foot level (the
+            # foot estimate leans up a little: the wall rises from it)
+            near = hc[lo[i] : hi[i]]
+            near = near[(near > foot[i] - tol) & (near < foot[i] + max(0.01, 1.5 * noise))]
+            if near.size >= _MIN_STATION_POINTS:
+                h_st[i] = _layer_mean(near, float(foot[i]), noise)
+            else:
+                h_st[i] = foot[i]
+                covered[i] = True
+    measured = np.isfinite(h_st) & ~covered
+    fallback = not np.isfinite(h_st).any()
     if fallback:
         h_st = _floor_ref(stations_u, floor_h0, floor_slope)
-    elif not measured.all():
-        h_st = _fill_gaps(stations_u, h_st, measured)
-    return FloorModel(u=stations_u, h=h_st, measured=measured, sigma=sigma, fallback=fallback)
+    elif not np.isfinite(h_st).all():
+        h_st = _fill_gaps(stations_u, h_st, np.isfinite(h_st))
+    sigma = _floor_noise(u[cand], h[cand], stations_u, h_st, noise)
+    return FloorModel(
+        u=stations_u, h=h_st, measured=measured, sigma=sigma, fallback=fallback, covered=covered
+    )
 
 
-def _mode_median(z: np.ndarray, gate: float) -> float:
-    """Median that walks to the lowest dense layer: re-centred on the points within ``gate``.
+def _sorted_by_u(u: np.ndarray, h: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    order = np.argsort(u, kind="stable")
+    return u[order], h[order]
 
-    The walk starts at a low quantile, not at the median: the floor is the lowest surface, and
-    where pipes (or debris) cover most of a narrow floor the median of the station lies on
-    them (a deep 0.44 m trench with two DN110 side by side measured 6 cm shallow).
+
+def _near_wall(v: np.ndarray, h: np.ndarray, wall: WallLine) -> np.ndarray:
+    """(N,) bool: points in the layer of a fitted wall (none for a fallback wall)."""
+    if wall.n == 0:
+        return np.zeros(len(v), dtype=bool)
+    return np.asarray(np.abs(v - wall.at(h)) < max(0.02, 2.5 * wall.sigma))
+
+
+def _station_layers(
+    u: np.ndarray, h: np.ndarray, stations_u: np.ndarray, half_window: float, noise: float
+) -> np.ndarray:
+    """Lowest dense layer of ``h`` in the window of each station (NaN: too few points)."""
+    out = np.full(len(stations_u), np.nan)
+    if u.size < _MIN_STATION_POINTS:
+        return out
+    us, hs = _sorted_by_u(u, h)
+    lo = np.searchsorted(us, stations_u - half_window, side="left")
+    hi = np.searchsorted(us, stations_u + half_window, side="right")
+    for i in range(len(stations_u)):
+        if hi[i] - lo[i] >= _MIN_STATION_POINTS:
+            out[i] = _lowest_layer(hs[lo[i] : hi[i]], noise)
+    return out
+
+
+def _lowest_layer(z: np.ndarray, noise: float) -> float:
+    """Height of the lowest dense layer of ``z`` (the floor), NaN when there is none.
+
+    The floor is the lowest surface of a trench: pipes, debris and the walls only add points
+    above it. In a narrow trench a pipe crown can hold more points than the strips of floor
+    beside it, so neither the median nor the densest height is the floor. The smoothed
+    histogram (bins of half the scan noise) is walked up from below to the first bin reaching
+    :data:`_LAYER_FRACTION` of the highest one, climbs to the top of that peak, and a mean
+    within +-1.5 noise sigma settles on the layer (stray points below it stay out: they never
+    reach the fraction).
     """
-    m = float(np.quantile(z, 0.15))
-    for _ in range(3):
-        sel = z[np.abs(z - m) < gate]
-        if sel.size < _MIN_STATION_POINTS:
+    if z.size < _MIN_STATION_POINTS:
+        return float("nan")
+    bw = max(0.004, 0.5 * noise)
+    lo = float(z.min())
+    k_pt = ((z - lo) / bw).astype(np.intp)
+    hist = np.bincount(k_pt).astype(np.float64)
+    sm = np.convolve(hist, [1.0, 2.0, 3.0, 2.0, 1.0], mode="same")
+    above = np.flatnonzero(sm >= max(_LAYER_FRACTION * float(sm.max()), _LAYER_MIN_COUNT))
+    if above.size == 0:
+        return float("nan")
+    k = int(above[0])
+    while True:
+        ahead = sm[k + 1 : k + 4]
+        if ahead.size == 0 or float(ahead.max()) <= sm[k]:
             break
-        new = float(np.median(sel))
+        k = k + 1 + int(np.argmax(ahead))
+    return _layer_mean(z, lo + (k + 0.5) * bw, noise)
+
+
+def _layer_mean(z: np.ndarray, start: float, noise: float) -> float:
+    """Centre of the layer found at ``start``.
+
+    A mean-shift with a flat kernel of +-1.5 noise sigma settles on the layer without being
+    pulled towards a denser one nearby (a pipe lying on it); the level is then the mean of
+    the points within +-2 sigma of it, a little wider than the kernel because a station has
+    few points and the narrow mode alone is a noisy estimate.
+    """
+    half = max(1.5 * noise, 0.006)
+    m = start
+    for _ in range(4):
+        sel = z[np.abs(z - m) < half]
+        if sel.size < 3:
+            break
+        new = float(np.mean(sel))
         if abs(new - m) < 1e-5:
-            return new
+            break
         m = new
-    return m
+    sel = z[np.abs(z - m) < max(2.0 * noise, 0.01)]
+    return float(np.mean(sel)) if sel.size >= 3 else m
+
+
+def _floor_noise(
+    u: np.ndarray, h: np.ndarray, stations_u: np.ndarray, h_st: np.ndarray, noise: float
+) -> float:
+    """Noise of the floor layer about the profile, from the points *below* it.
+
+    Anything left on the floor (an undetected pipe, debris) adds points above the floor and
+    none below, so the one-sided MAD below the profile (0.674 sigma for a Gaussian layer) is
+    the floor's own noise.
+    """
+    if u.size < _MIN_STATION_POINTS:
+        return noise
+    res = h - np.interp(u, stations_u, h_st)
+    below = -res[(res < 0.0) & (res > -max(0.05, 6.0 * noise))]
+    if below.size < _MIN_STATION_POINTS:
+        return noise
+    return max(float(1.4826 * np.median(below)), 1e-3)
 
 
 def _fill_gaps(x: np.ndarray, y: np.ndarray, ok: np.ndarray) -> np.ndarray:

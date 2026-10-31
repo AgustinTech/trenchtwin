@@ -394,7 +394,6 @@ def detect_trench(cloud: PointCloud, ground_percentile: float = 40.0, seed: int 
         (np.abs(u_all) <= length / 2 - margin)
         & (np.abs(v_all) <= width / 2 - margin)
         & (d > thr_dep)
-        & (p[:, 2] > floor0 - tol)
     )
     win = max(0.03, 4.0 * sigma)
     f_mid, f_slope = floor0, 0.0

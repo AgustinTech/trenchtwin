@@ -59,7 +59,8 @@ _RANSAC_EVAL = 4000  # points used to score the hypotheses
 _RANSAC_CHUNK = 250  # hypotheses scored per vectorised block
 _RANSAC_TOP = 6  # distinct hypotheses refined per extraction
 _FIT_EVAL = 2500  # points used by the refinement of one hypothesis (more are subsampled)
-_MAX_DRIFT_RAD = math.radians(15.0)  # largest pipe/axis misalignment that is fitted
+_MAX_DRIFT_RAD = math.radians(15.0)  # largest vertical pipe/floor misalignment that is fitted
+_MAX_CROSSING_RAD = math.radians(35.0)  # largest horizontal pipe/axis angle that is fitted
 _MIN_SPAN_FRACTION = 0.25  # a pipe must cover this fraction of the trench length
 _SIGMA_MAX = 0.03  # m, the scan noise the tolerances can follow (they scale with sigma up to here)
 _ANGLE_BINS = 12
@@ -73,11 +74,14 @@ _SNAP_M = 0.15  # pipe ends this close to a trench end are snapped to it
 _FLOOR_SEARCH = 0.15  # m, the floor layer is searched within this distance of w = 0
 _FLOOR_BIN = 0.004  # m, histogram bin of the floor-layer search
 _FLOOR_PEAK_FRACTION = 0.4  # the floor peak must reach this fraction of the densest height
-_SHEAR_DEG = np.arange(-15.0, 15.01, 1.5)  # drifts tried when looking for an oblique pipe
-_SHEAR_MIN_RAD = math.radians(4.0)  # smaller drifts are found from the axis-aligned view
+_SHEAR_DEG = np.arange(-35.0, 35.01, 1.25)  # drifts tried for an oblique pipe (0 included)
+_SHEAR_MIN_RAD = math.radians(1.0)  # a zero drift is the axis-aligned view itself
 _SHEAR_CELL_M = 0.01  # occupancy cell of the shear search
 _SHEAR_EVAL = 20_000  # points used by the shear search (evenly thinned)
 _REST_SLACK = 0.03  # the resting cylinder is used unless the free one has > 3 % more support
+_BEDDING_TOL = 0.02  # m, a free fit whose bottom is this close to the floor is taken as resting
+_DENSITY_CELL_M = 0.1  # cell of the floor occupancy grid that measures the scan density
+_MIN_SUPPORT = 0.5  # a pipe returns at least this fraction of the points its arc should
 
 
 @dataclass(frozen=True)
@@ -95,6 +99,7 @@ class _Limits:
     floor: float = 0.0  # level ``w`` of the floor layer
     floor_pts: np.ndarray | None = None  # (M, 3) ``(v, w, u)`` of floor-layer points (subsample)
     cut: float = -math.inf  # level ``w`` above which points are candidates
+    density: float = 0.0  # points per m^2 of the visible floor (0: unknown)
 
 
 # --------------------------------------------------------------------------------------
@@ -343,6 +348,11 @@ def _lm_cylinder(q: np.ndarray, u: np.ndarray, x0: np.ndarray, drift: bool) -> n
     return out
 
 
+def _drift_too_large(x: np.ndarray) -> bool:
+    """True when the axis of ``x`` turns further from the trench axis than is fitted."""
+    return bool(abs(x[3]) > math.tan(_MAX_CROSSING_RAD) or abs(x[4]) > math.tan(_MAX_DRIFT_RAD))
+
+
 def _sane(x: np.ndarray, r_bounds: tuple[float, float]) -> bool:
     """True when the fitted parameters are finite and the radius is within ``r_bounds``."""
     return bool(np.all(np.isfinite(x)) and r_bounds[0] <= x[2] <= r_bounds[1])
@@ -374,7 +384,7 @@ def _refine_cylinder(
         x_new = _lm_cylinder(q[inl_new], u[inl_new], x, use_drift)
         if not _sane(x_new, r_bounds):
             return None
-        if use_drift and max(abs(x_new[3]), abs(x_new[4])) > math.tan(_MAX_DRIFT_RAD):
+        if use_drift and _drift_too_large(x_new):
             x_new = _lm_cylinder(q[inl_new], u[inl_new], x, False)
             if not _sane(x_new, r_bounds):
                 return None
@@ -390,8 +400,15 @@ def _seen_from_above(q: np.ndarray, u: np.ndarray, x: np.ndarray) -> bool:
     return bool(len(q) > 0 and float(np.mean(q[:, 1] - x[1] - x[4] * u)) > 0.0)
 
 
-def _coverage_ok(q: np.ndarray, u: np.ndarray, x: np.ndarray, length: float) -> bool:
-    """True when the inliers see a gap-free arc and cover enough of the axis to be a pipe."""
+def _coverage_ok(
+    q: np.ndarray, u: np.ndarray, x: np.ndarray, length: float, width: float = math.inf
+) -> bool:
+    """True when the inliers see a gap-free arc and cover enough of the axis to be a pipe.
+
+    A pipe crossing the trench at an angle is only visible between the side walls, over
+    ``width / tan(angle)`` of the axis at most, so the span it must cover is a fraction of
+    that or of the trench ``length``, whichever is shorter.
+    """
     if len(q) < 3:
         return False
     ang = np.arctan2(q[:, 1] - x[1] - x[4] * u, q[:, 0] - x[0] - x[3] * u)
@@ -414,7 +431,8 @@ def _coverage_ok(q: np.ndarray, u: np.ndarray, x: np.ndarray, length: float) -> 
     if sum(1 for r in runs if r >= 2) > _MAX_ARC_GAPS:
         return False
     lo, hi = float(u.min()), float(u.max())
-    if hi - lo < _MIN_SPAN_FRACTION * length:
+    reach = length if abs(x[3]) < 1e-9 else min(length, width / abs(float(x[3])))
+    if hi - lo < _MIN_SPAN_FRACTION * reach:
         return False
     ub = np.minimum(((u - lo) / (hi - lo) * _U_BINS).astype(int), _U_BINS - 1)
     return int((np.bincount(ub, minlength=_U_BINS) > 0).sum()) >= _MIN_U_BIN_FRACTION * _U_BINS
@@ -497,7 +515,8 @@ def _best_cylinder(
             and abs(x[0]) <= lim.half_width + 0.05
             and x[1] - r >= bottom_min
             and _seen_from_above(q[inl], u[inl], x)
-            and _coverage_ok(q[inl], u[inl], x, lim.length)
+            and _coverage_ok(q[inl], u[inl], x, lim.length, 2.0 * lim.half_width)
+            and _support_ratio(x, u[inl], int(inl.sum()), lim) >= _MIN_SUPPORT
         )
         if not plausible:
             continue
@@ -555,21 +574,78 @@ def _prefer_resting(
     the floor loses a large part of its support under the resting model and keeps its free fit.
     An F test on the free fit's own inliers was tried first: those inliers are selected by the
     free model and truncated at the candidate cut, so at high noise the free fit always won.
+
+    A free fit whose bottom already lies on the floor, or a little into its bedding (within
+    ``max(1.5 sigma, _BEDDING_TOL)``), is kept: it agrees with the resting model and also
+    measures how far the pipe sits in its bed, which the resting model would turn into a
+    smaller radius (a DN110 bedded 1 cm deep came out 103 mm). The free fits that go wrong on
+    a crown at high noise put the bottom several sigmas below or above the floor.
     """
     if lim.cut - lim.floor < 0.5 * x[2]:
         return x  # the candidates reach well below the crown: the free fit is well posed
+    floor = _local_floor(x, lim)
+    if abs(float(x[1] - x[2]) - floor) <= max(lim.sigma, _BEDDING_TOL):
+        return x
     drift = bool(x[3] != 0.0 or x[4] != 0.0)
     inl = np.abs(_residuals(x, q, u)) < lim.tol
     if int(inl.sum()) < 8:
         return x
-    xr = _lm_resting(q[inl], u[inl], x, _local_floor(x, lim))
+    xr = _lm_resting(q[inl], u[inl], x, floor)
     if not drift:
         xr[3] = 0.0
-    if not _sane(xr, r_bounds) or abs(xr[3]) > math.tan(_MAX_DRIFT_RAD):
+    if not _sane(xr, r_bounds) or _drift_too_large(xr):
         return x
     score_free = _msac(_residuals(x, q, u), lim.tol_score)
     score_rest = _msac(_residuals(xr, q, u), lim.tol_score)
     return xr if score_rest >= (1.0 - _REST_SLACK) * score_free else x
+
+
+def _floor_layer_vu(
+    v: np.ndarray, w: np.ndarray, u: np.ndarray, level: float, sigma: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """``(v, u)`` of every floor-layer point (within 2.5 sigma of the layer)."""
+    sel = np.abs(w - level) < 2.5 * max(sigma, 0.002)
+    return v[sel], u[sel]
+
+
+def _surface_density(v: np.ndarray, u: np.ndarray) -> float:
+    """Points per m^2 of a scanned surface from its ``(v, u)`` positions (0.0 if unknown).
+
+    The median count of the occupied 10 cm cells: cells hidden under a pipe or beyond the
+    trench are empty and do not dilute it, as they would a count over the whole footprint.
+    """
+    if v.size < 50:
+        return 0.0
+    ij = np.floor(np.column_stack([v - v.min(), u - u.min()]) / _DENSITY_CELL_M).astype(np.int64)
+    counts = np.bincount(ij[:, 0] * (int(ij[:, 1].max()) + 1) + ij[:, 1])
+    counts = counts[counts > 0]
+    if counts.size < 10:
+        return 0.0
+    return float(np.median(counts)) / _DENSITY_CELL_M**2
+
+
+def _support_ratio(x: np.ndarray, u_inl: np.ndarray, n_inl: int, lim: _Limits) -> float:
+    """Inliers of cylinder ``x`` relative to the points its visible surface should return.
+
+    The scan sees the upper half of a pipe, here only the part above the candidate cut, over
+    the axis span of its inliers; at the surface density of the floor (a lower bound for the
+    pipe, which is nearer the scanner) that arc returns ``density * arc * span`` points. A
+    real pipe returns most of them; a cylinder fitted through scattered points (pieces of a
+    pipe crossing the trench more steeply than the search follows, floor noise) returns a
+    small fraction. ``inf`` when the density is unknown.
+    """
+    if lim.density <= 0.0 or u_inl.size < 2:
+        return math.inf
+    r = float(x[2])
+    s0 = float(np.clip((lim.cut - float(x[1])) / r, -1.0, 1.0))
+    arc = r * (math.pi - 2.0 * math.asin(max(s0, 0.0)))
+    lo, hi = np.percentile(u_inl, [1.0, 99.0])
+    span = float(hi - lo) * math.sqrt(1.0 + float(x[3]) ** 2 + float(x[4]) ** 2)
+    expected = lim.density * arc * span
+    return n_inl / expected if expected > 0.0 else math.inf
+
+
+_SUPPORT_DEBUG: list = []  # EXPERIMENT
 
 
 def _floor_points(
@@ -733,6 +809,7 @@ def detect_pipes(
         floor=floor_off,
         floor_pts=_floor_points(v, w, u, floor_off, sigma),
         cut=cut,
+        density=_surface_density(*_floor_layer_vu(v, w, u, floor_off, sigma)),
     )
     tol_remove = max(3.5 * sigma_c, 0.01)
 
@@ -753,6 +830,9 @@ def detect_pipes(
     kept = _drop_interpenetrating(fits, q, uu, lim.tol_score)
     if len(kept) < len(fits):  # the survivors may have lost points to the dropped fragments
         kept = [_polish(x, m, q, uu, lim) for x, m in kept]
+        kept = [(x, m) for x, m in kept if _support_ratio(x, uu[m], len(m), lim) >= _MIN_SUPPORT]
+    for x, m in kept:
+        _SUPPORT_DEBUG.append((x.copy(), _support_ratio(x, uu[m], len(m), lim), lim.density))
     found = [_make_pipe(x, q[m], uu[m], (origin, axis, lateral, up), u_range) for x, m in kept]
     found.sort(key=lambda item: item[0])
     return [pipe for _, pipe in found]
@@ -772,9 +852,7 @@ def _polish(
             break
         drift = float(np.ptp(u[near])) > 0.5
         x_new = _lm_cylinder(q[near], u[near], x, drift)
-        if not _sane(x_new, r_bounds) or max(abs(x_new[3]), abs(x_new[4])) > math.tan(
-            _MAX_DRIFT_RAD
-        ):
+        if not _sane(x_new, r_bounds) or _drift_too_large(x_new):
             break
         x_new = _prefer_resting(x_new, q[near], u[near], lim, r_bounds)
         x, members = x_new, np.flatnonzero(np.abs(_residuals(x_new, q, u)) < lim.tol)

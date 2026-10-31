@@ -20,6 +20,7 @@ from trenchtwin.core._geometry import (
     fit_floor,
     fit_walls,
     local_wall_offsets,
+    robust_line,
 )
 from trenchtwin.core._legacy.models import PointCloud as LegacyCloud
 from trenchtwin.core._legacy.models import Trench as LegacyTrench
@@ -230,6 +231,44 @@ def _refine_frame(
     left = replace(left, a=left.a + left.b * dz - c_v)
     right = replace(right, a=right.a + right.b * dz - c_v)
     return det, gm, suv, left, right
+
+
+def _refine_floor_line(
+    suv: np.ndarray,
+    det: _Detection,
+    left: WallLine,
+    right: WallLine,
+    stations_u: np.ndarray,
+    half_window: float,
+) -> _Detection:
+    """The detection with its floor line re-fitted through a first floor profile.
+
+    The profile is measured without any pipe excluded (none are known yet); its station
+    levels are the lowest layer between the walls, checked against the wall foot, so a pipe
+    the detector's line sat on does not hold it. A robust line through the stations that saw
+    the floor (or the wall foot) replaces the detector's line when it spans enough of the
+    trench; otherwise the detection is returned unchanged.
+    """
+    o_z = float(det.frame.origin[2])
+    floor = fit_floor(
+        suv,
+        [],
+        left,
+        right,
+        det.floor_z - o_z,
+        det.floor_slope,
+        det.length,
+        stations_u,
+        half_window,
+        det.ground_sigma,
+    )
+    ok = floor.measured | floor.covered
+    if floor.fallback or int(ok.sum()) < 3 or np.ptp(stations_u[ok]) < 0.5 * det.length:
+        return det
+    a, b, _ = robust_line(stations_u[ok], floor.h[ok])
+    if not (math.isfinite(a) and abs(b) < 0.3):
+        return det
+    return replace(det, floor_z=float(a) + o_z, floor_slope=float(b))
 
 
 # ---------------------------------------------------------------------------
@@ -794,7 +833,6 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     # Side walls, each fitted on its own; end walls give the length and re-centre the frame
     det, gm, suv, left, right = _refine_frame(xyz, det)
     frame, length = det.frame, det.length
-    floor_h0 = det.floor_z - float(frame.origin[2])
     for name, wall in (("left", left), ("right", right)):
         if wall.n == 0:
             warnings_list.append(
@@ -803,14 +841,22 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
             )
     t1 = _tick("walls", t1)
 
+    n_st = max(2, round(length / config.profile_step) + 1)
+    stations_u = np.linspace(-length / 2, length / 2, n_st)
+    half_window = config.profile_step / 2 + config.section_half_width
+    # The pipe detector looks for pipes above the floor line: a first floor profile (lowest
+    # layer between the walls, checked against the wall foot) replaces the detector's line,
+    # which lands on a pipe crown when pipes cover most of a narrow floor.
+    det = _refine_floor_line(suv, det, left, right, stations_u, half_window)
+    floor_h0 = det.floor_z - float(frame.origin[2])
+    t1 = _tick("floor_line", t1)
+
     # Utilities run BEFORE the floor: the pipe neighbourhoods are excluded from the floor
     # points, so a pipe lying on the floor cannot lift the floor level (and depth/volume).
     utilities = _detect_utilities(xyz, suv, det, left, right, config)
     pipes_f = _pipes_in_frame(utilities, frame)
     t1 = _tick("utilities", t1)
 
-    n_st = max(2, round(length / config.profile_step) + 1)
-    stations_u = np.linspace(-length / 2, length / 2, n_st)
     floor = fit_floor(
         suv,
         pipes_f,
@@ -820,13 +866,19 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
         det.floor_slope,
         length,
         stations_u,
-        config.profile_step / 2 + config.section_half_width,
+        half_window,
         det.ground_sigma,
     )
     if floor.fallback:
         warnings_list.append(
             "No floor points visible between the walls; depth and volume use the trench "
             "detector's floor estimate."
+        )
+    elif floor.covered.any():
+        warnings_list.append(
+            f"The floor between the walls is hidden at {int(floor.covered.sum())} of "
+            f"{len(floor.covered)} profile stations (an undetected pipe or debris may lie on it); "
+            "depth and volume use the foot of the walls there."
         )
     t1 = _tick("floor", t1)
 
