@@ -6,12 +6,14 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import re
 import struct
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
@@ -22,6 +24,9 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from trenchtwin import __version__
 from trenchtwin.api import _store as store
 from trenchtwin.config import AnalysisConfig
+
+if TYPE_CHECKING:
+    from trenchtwin.georef import GeorefFit
 
 _EXECUTOR = ThreadPoolExecutor(max_workers=4)
 _LOG = logging.getLogger(__name__)
@@ -52,6 +57,10 @@ def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
         if cloud is None:
             raise AnalysisError("The stored point cloud is missing; upload the scan again.")
         result = analyze(cloud, config)
+        if meta.get("georef"):  # the stored cloud is already in map coordinates
+            from trenchtwin.georef import GeorefFit, attach_georef
+
+            result = attach_georef(result, GeorefFit.from_dict(meta["georef"]))
         # The result depends on how the upload was read (up axis, units): say so.
         result.warnings.extend(str(w) for w in (meta.get("input") or {}).get("warnings", []))
         store.save_labels(scan_id, result.labels)
@@ -92,6 +101,79 @@ def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
 async def _analyze_async(scan_id: str, config: AnalysisConfig) -> None:
     loop = asyncio.get_event_loop()
     await loop.run_in_executor(_EXECUTOR, _run_analysis, scan_id, config)
+
+
+#: Form fields of ``POST /api/scans`` that set the control-point tolerances (metres).
+_TOLERANCE_FIELDS = ("georef_tolerance", "georef_vertical_tolerance")
+
+
+def _tolerance(field: str, value: object) -> float:
+    """A tolerance form field as a positive, finite number of metres (else ``422``)."""
+    try:
+        number = float(str(value))
+    except ValueError:
+        number = math.nan
+    if not (math.isfinite(number) and number > 0):
+        raise _err("invalid_control_points", f"'{field}' must be a positive number of metres.", 422)
+    return number
+
+
+async def _control_points_fit(
+    field: object, crs: str | None, tolerances: Mapping[str, object]
+) -> GeorefFit | None:
+    """Georeferencing fit of the optional ``control_points`` form field (an uploaded
+    CSV file or a plain text field), or ``None`` when it is absent or empty.
+
+    The fit needs only the control points, so a bad file is rejected (``413`` /
+    ``422 invalid_control_points``) before anything is stored. ``crs`` labels the
+    map coordinates; it is normalised like :func:`~trenchtwin.io.read_cloud` does.
+    ``tolerances`` holds the non-empty :data:`_TOLERANCE_FIELDS` of the form; they
+    are only accepted together with control points.
+    """
+    from trenchtwin.georef import (
+        DEFAULT_TOLERANCE_M,
+        DEFAULT_VERTICAL_TOLERANCE_M,
+        MAX_CONTROL_POINTS_BYTES,
+    )
+
+    parsed = {name: _tolerance(name, value) for name, value in tolerances.items()}
+    if isinstance(field, StarletteUploadFile):
+        raw = await field.read(MAX_CONTROL_POINTS_BYTES + 1)
+    else:
+        raw = b"" if field is None else str(field).encode("utf-8")
+    if len(raw) > MAX_CONTROL_POINTS_BYTES:
+        raise _err(
+            "invalid_control_points",
+            f"Control points exceed {MAX_CONTROL_POINTS_BYTES // 1024} KB.",
+            413,
+        )
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise _err("invalid_control_points", "Control points must be UTF-8 text.", 422) from None
+    if not text.strip():
+        if parsed:
+            raise _err(
+                "invalid_control_points",
+                f"'{next(iter(parsed))}' needs the 'control_points' field.",
+                422,
+            )
+        return None
+
+    from trenchtwin.georef import fit_control_points, parse_control_points
+    from trenchtwin.io._crs import normalize_crs
+
+    try:
+        return fit_control_points(
+            parse_control_points(text),
+            crs=normalize_crs(crs),
+            tolerance_m=parsed.get("georef_tolerance", DEFAULT_TOLERANCE_M),
+            vertical_tolerance_m=parsed.get(
+                "georef_vertical_tolerance", DEFAULT_VERTICAL_TOLERANCE_M
+            ),
+        )
+    except ValueError as exc:  # messages name rows and columns, never paths
+        raise _err("invalid_control_points", str(exc), 422) from None
 
 
 # ---------------------------------------------------------------------------
@@ -238,6 +320,8 @@ def create_app() -> FastAPI:
                 raise _err("upload_too_large", f"Upload exceeds {store._MAX_MB} MB.", 413)
             chunks.append(chunk)
         data = b"".join(chunks)
+        tolerances = {k: form[k] for k in _TOLERANCE_FIELDS if str(form.get(k) or "").strip()}
+        georef_fit = await _control_points_fit(form.get("control_points"), crs_str, tolerances)
 
         scan_id = store.new_id()
         store.scan_dir(scan_id).mkdir(parents=True, exist_ok=True)
@@ -248,7 +332,8 @@ def create_app() -> FastAPI:
         try:
             scan = load_scan(
                 source_path,
-                crs=crs_str,
+                # With control points, 'crs' names the map coordinates: the scan is local.
+                crs=None if georef_fit is not None else crs_str,
                 up_axis=cast("UpAxis", up_axis),
                 units=cast("Units", units),
             )
@@ -263,6 +348,11 @@ def create_app() -> FastAPI:
                 )
             raise _err("unreadable_cloud", message, 422) from None
         cloud = scan.cloud
+
+        if georef_fit is not None:  # into map coordinates; the file's own CRS no longer applies
+            from trenchtwin.georef import georeference_cloud
+
+            cloud = georeference_cloud(cloud, georef_fit)
 
         store.save_cloud_npz(scan_id, cloud)
 
@@ -279,6 +369,8 @@ def create_app() -> FastAPI:
             "metrics": None,
             "input": scan.to_dict(),
         }
+        if georef_fit is not None:
+            meta["georef"] = georef_fit.to_dict()
         store.save_meta(scan_id, meta)
         meta["status"] = "processing"
         store.save_meta(scan_id, meta)
