@@ -11,7 +11,7 @@ Portfolio project for [sizeless.de](https://sizeless.de): smartphone-LiDAR trenc
 - **Georeferencing** — places a local phone scan in a projected CRS from a few control points (CSV): 2D similarity fit with per-point residuals, leave-one-out check residuals and outlier detection; see [docs/GEOREFERENCING.md](docs/GEOREFERENCING.md).
 - **Exports** — self-contained HTML report, JSON, GeoJSON (WGS84 via pyproj), DXF R2000, CSV (sections, profile, utilities), classified LAS/LAZ/PLY.
 - **REST API** — FastAPI, background analysis, binary point buffer for the viewer, all exports as downloads.
-- **3D viewer** — three.js web viewer, points coloured by semantic label, live scan list, download panel.
+- **3D viewer** — three.js web viewer (offline, phone-width layout, keyboard accessible): trench outline and pipe overlays, snapping two-point measure tool, cross-section at any station, QA panel, drag-and-drop upload with progress, export downloads; see [docs/viewer.md](docs/viewer.md).
 
 ## Quick start
 
@@ -34,6 +34,7 @@ Interactive docs at `/api/docs` after `trenchtwin serve`.
 |--------|------|-------------|
 | `GET`  | `/api/health` | `{"status":"ok","version":"..."}` |
 | `GET`  | `/api/config/defaults` | Default `AnalysisConfig` |
+| `GET`  | `/api/limits` | Accepted upload formats and size cap (the viewer checks a file before sending it) |
 | `POST` | `/api/scans` | Upload scan (multipart: `file`, `name`, `crs`, `config`, `control_points`, `georef_tolerance`, `georef_vertical_tolerance`) → 202 |
 | `POST` | `/api/scans/demo` | Create demo scan → 202 |
 | `GET`  | `/api/scans` | All scan summaries |
