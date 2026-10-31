@@ -38,15 +38,15 @@ announces loaded scans and measurements.
 
 ## Measured
 
-Headless Brave (Chromium) on an Apple M5 Pro, served by `trenchtwin serve` on the same
+Headless Brave (Chromium, ANGLE/Metal) on an Apple M5 Pro, three runs, served by `trenchtwin serve` on the same
 machine, 250 711-point synthetic scan (12 m trench, two pipes), 1440 × 900 px:
 
 | | Value |
 |---|---|
-| Point buffer download and GPU upload | 57 ms (2.8 MB, localhost) |
-| Render, one frame (60-frame average, GPU-synchronised) | 1.1 ms |
-| Snap pick (ray against all visible points) | 5.6 ms |
-| Frame interval while orbiting with the mouse (median / p95) | 16.7 / 16.7 ms (display-limited, 60 Hz) |
+| Point buffer download and GPU upload | 52–62 ms (2.8 MB, localhost) |
+| Render, one frame (60-frame average, GPU-synchronised) | 1.1–1.2 ms |
+| Snap pick (ray against all visible points) | 5.6–6.8 ms |
+| Frame interval while orbiting with the mouse (median / p95) | 16.7 / 16.7–16.8 ms (display-limited, 60 Hz) |
 | Console errors or warnings across all scenarios | 0 |
 | Horizontal overflow at 390 px | none (`scrollWidth` = 390) |
 
