@@ -6,6 +6,11 @@ coordinate reference system (CRS) from a few marks measured both in the scan and
 (RTK GNSS or a total station). After that, every world-coordinate output is in map coordinates:
 `analysis.json`, the DXF drawing, the GeoJSON (in WGS84), the classified clouds and the report.
 
+The local `x, y, z` of the control points are in TrenchTwin's frame: z up and metres, after the
+scan's up axis and units were detected or set (`--up-axis`, `--units`). For a y-up ARKit export
+that is `(x, -z, y)` of the app's coordinates. With control points, `--crs` names the map
+coordinates only, so the scan itself is still read as a local phone scan.
+
 Every number of the worked example below is produced by the code and checked by
 `tests/test_georef_integration.py::test_georeferencing_doc_example_is_reproduced_exactly`; the
 other figures (precision, residual statistics, invariance, limits) are checked by the tests in

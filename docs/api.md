@@ -16,7 +16,7 @@ Errors use one shape with a human-readable message that the viewer shows verbati
 | 409 | `scan_not_ready` (export/points requested before analysis finished) |
 | 413 | `upload_too_large`, `invalid_control_points` (control-point file over 64 KB) |
 | 415 | `unsupported_format` |
-| 422 | `analysis_failed` (from `AnalysisError`), `unreadable_cloud` (from `CloudFormatError`), `invalid_control_points` (control points that cannot be parsed or fitted, or a tolerance that is not a positive number or comes without control points; the message names the row and column or the geometric problem) |
+| 422 | `analysis_failed` (from `AnalysisError`), `unreadable_cloud` (from `CloudFormatError`; the message is the reader's, e.g. "The PLY file is truncated: …", never a path), `invalid_control_points` (control points that cannot be parsed or fitted, or a tolerance that is not a positive number or comes without control points; the message names the row and column or the geometric problem) |
 
 ## Scan lifecycle
 
@@ -42,6 +42,15 @@ viewer polls every 500 ms) until `done` or `failed` (`error` holds the message).
 ```
 
 `qa_status` and `metrics` are `null` until `status == "done"`.
+Uploaded files also have an `input` member: how the file was read (see
+[CAPTURE_GUIDE.md](CAPTURE_GUIDE.md)), e.g.
+`{"up_axis": "+y", "up_vector": [0, 1, 0], "up_method": "geometry", "up_confidence": 0.97,
+"units": "mm", "units_method": "geometry", "units_confidence": 1.0, "warnings": []}`. Methods
+are `explicit` (as given), `geometry` (detected), `axis` (vertical axis detected, its sign taken
+as positive), `convention` (format default) or `crs` (georeferenced files: z-up metres).
+`warnings` name automatic choices that may be wrong; they are copied into `analysis.warnings`.
+A scan whose size or result no trench can have (10 km long, 1 mm deep: usually wrong units or
+up axis) ends `failed` with an `error` that names the option to set.
 A scan uploaded with control points also has a `georef` member: the control-point fit, the
 same object as `analysis.georef` (see [GEOREFERENCING.md](GEOREFERENCING.md)). Scans without
 control points have no `georef` member in the summary and `"georef": null` in the analysis.
@@ -53,7 +62,7 @@ control points have no `georef` member in the summary and `"georef": null` in th
 | GET | `/api/health` | `{"status": "ok", "version": "0.2.0"}` |
 | GET | `/api/config/defaults` | Default `AnalysisConfig` as JSON (nested `qa`). |
 | GET | `/api/scenarios` | Synthetic demo scenarios: `[{"id": "basic", "title": "...", "description": "..."}]` |
-| POST | `/api/scans` | Multipart upload. Fields: `file` (required; `.xyz .txt .csv .pts .ply .las .laz`), `name` (optional), `crs` (optional, e.g. `EPSG:25830`), `config` (optional JSON string, partial `AnalysisConfig`), `control_points` (optional CSV file or text, UTF-8, at most 64 KB: georeferences the cloud on upload, `crs` then labels the map coordinates; format in [GEOREFERENCING.md](GEOREFERENCING.md)), `georef_tolerance` and `georef_vertical_tolerance` (optional, with `control_points` only: residual tolerances in metres, defaults 0.05 and 0.10). → `202` scan summary. |
+| POST | `/api/scans` | Multipart upload. Fields: `file` (required; `.xyz .txt .csv .pts .ply .las .laz .obj`), `name` (optional), `up_axis` (optional: `auto` (default, detected from the geometry), `x`, `y`, `z`, `-x`, `-y`, `-z`), `units` (optional: `auto` (default), `m`, `cm`, `mm`), `crs` (optional, e.g. `EPSG:25830`; a file with a CRS is taken as z-up metres), `config` (optional JSON string, partial `AnalysisConfig`), `control_points` (optional CSV file or text, UTF-8, at most 64 KB: georeferences the cloud on upload, `crs` then labels the map coordinates; format in [GEOREFERENCING.md](GEOREFERENCING.md)), `georef_tolerance` and `georef_vertical_tolerance` (optional, with `control_points` only: residual tolerances in metres, defaults 0.05 and 0.10). → `202` scan summary. |
 | POST | `/api/scans/demo` | JSON body `{"scenario": "basic", "name": null}` → `202` scan summary. |
 | GET | `/api/scans` | Scan summaries, newest first. |
 | GET | `/api/scans/{id}` | Scan summary plus `"analysis"` (output of `analysis_to_dict`, without labels) when done. World coordinates in it are map coordinates when the scan was georeferenced. |

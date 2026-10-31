@@ -8,6 +8,7 @@ Portfolio project for [sizeless.de](https://sizeless.de): smartphone-LiDAR trenc
 - **Geometry** — length, width, depth, volume, floor slope and roughness, wall angles, cross-sections and longitudinal profile.
 - **Utilities** — detects buried pipes (cylinder fit) and reports diameter, cover, station and crossing angle.
 - **QA** — configurable checks against depth, width, floor slope, pipe cover and shoring requirements; each check produces a PASS / WARN / FAIL result.
+- **Phone scans** — reads 3D Scanner App, Scaniverse and Polycam exports (PLY, OBJ meshes, LAS) as they come: detects the up axis (ARKit y-up, z-up, flipped) and the units (m, cm, mm) from the geometry with a confidence score, or takes `--up-axis` / `--units`; absurd sizes (a 10 km trench) become an error that names the fix. How to scan a trench: [docs/CAPTURE_GUIDE.md](docs/CAPTURE_GUIDE.md).
 - **Georeferencing** — places a local phone scan in a projected CRS from a few control points (CSV): 2D similarity fit with per-point residuals, leave-one-out check residuals and outlier detection; see [docs/GEOREFERENCING.md](docs/GEOREFERENCING.md).
 - **Exports** — self-contained HTML report, JSON, GeoJSON (WGS84 via pyproj), DXF R2000, CSV (sections, profile, utilities), classified LAS/LAZ/PLY.
 - **REST API** — FastAPI, background analysis, binary point buffer for the viewer, all exports as downloads.
@@ -21,6 +22,7 @@ pip install -e ".[dev]"          # or: uv pip install -e ".[dev]"
 
 trenchtwin demo --out out/        # synthetic scene → all exports in out/
 trenchtwin process scan.laz --out out/ --crs EPSG:25830
+trenchtwin process "Scan 3.obj" --out out/   # phone export: up axis and units detected
 trenchtwin process scan.ply --out out/ --crs EPSG:25832 \
     --control-points marks.csv    # georeferenced, see docs/GEOREFERENCING.md
 trenchtwin serve                  # http://127.0.0.1:8000 (viewer + API)
@@ -34,7 +36,7 @@ Interactive docs at `/api/docs` after `trenchtwin serve`.
 |--------|------|-------------|
 | `GET`  | `/api/health` | `{"status":"ok","version":"..."}` |
 | `GET`  | `/api/config/defaults` | Default `AnalysisConfig` |
-| `POST` | `/api/scans` | Upload scan (multipart: `file`, `name`, `crs`, `config`, `control_points`, `georef_tolerance`, `georef_vertical_tolerance`) → 202 |
+| `POST` | `/api/scans` | Upload scan (multipart: `file`, `name`, `up_axis`, `units`, `crs`, `config`, `control_points`, `georef_tolerance`, `georef_vertical_tolerance`) → 202 |
 | `POST` | `/api/scans/demo` | Create demo scan → 202 |
 | `GET`  | `/api/scans` | All scan summaries |
 | `GET`  | `/api/scans/{id}` | Scan detail + analysis when done |
@@ -73,7 +75,9 @@ See [docs/BENCHMARK.md](docs/BENCHMARK.md) for current numbers on synthetic scen
 
 ## File formats read
 
-`.xyz .txt .csv .pts` (Leica) `.ply` `.las .laz` `.obj` (phone LiDAR meshes, y-up)
+`.xyz .txt .csv .pts` (Leica) `.ply` `.las .laz` `.obj` (phone LiDAR meshes; vertices are used).
+Up axis and units are detected (`--up-axis auto`, `--units auto`) unless given; files with a CRS
+are taken as z-up metres. The CLI prints what it detected and how sure it is.
 
 ## License
 
