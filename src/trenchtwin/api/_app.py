@@ -406,6 +406,21 @@ def create_app() -> FastAPI:
                 headers={"Content-Disposition": f'attachment; filename="{safe_name}_report.html"'},
             )
 
+        if export_name == "report.pdf":
+            from trenchtwin.report import render_pdf
+
+            analysis_data = store.load_analysis_json(scan_id)
+            if not analysis_data:
+                raise _err("export_not_found", "Analysis data missing.", 404)
+            pdf_bytes = render_pdf(
+                analysis_from_dict(analysis_data), title=str(meta.get("name", scan_id))
+            )
+            return Response(
+                content=pdf_bytes,
+                media_type="application/pdf",
+                headers={"Content-Disposition": f'attachment; filename="{safe_name}_report.pdf"'},
+            )
+
         if export_name == "analysis.json":
             analysis_data = store.load_analysis_json(scan_id)
             return Response(

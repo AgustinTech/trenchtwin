@@ -64,10 +64,11 @@ viewer polls every 500 ms) until `done` or `failed` (`error` holds the message).
 
 | `name` | Content-Type | Content |
 | ------ | ------------ | ------- |
+| `report.pdf` | `application/pdf` | A4 as-built report (`render_pdf`). |
 | `report.html` | `text/html` | Self-contained HTML report (`render_html`). |
 | `analysis.json` | `application/json` | `analysis_to_dict(include_labels=False)`. |
 | `trench.geojson` | `application/geo+json` | `to_geojson`. |
-| `drawing.dxf` | `application/dxf` | `to_dxf`. |
+| `drawing.dxf` | `application/dxf` | `to_dxf`: DXF R2018 as-built drawing (metres, world coordinates). |
 | `sections.csv`, `profile.csv`, `utilities.csv` | `text/csv` | CSV exports. |
 | `classified.las`, `classified.laz`, `classified.ply` | `application/octet-stream` | Input cloud (world coordinates) with per-point labels. |
 

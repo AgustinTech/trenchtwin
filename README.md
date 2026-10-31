@@ -8,7 +8,7 @@ Portfolio project for [sizeless.de](https://sizeless.de): smartphone-LiDAR trenc
 - **Geometry** — length, width, depth, volume, floor slope and roughness, wall angles, cross-sections and longitudinal profile.
 - **Utilities** — detects buried pipes (cylinder fit) and reports diameter, cover, station and crossing angle.
 - **QA** — configurable checks against depth, width, floor slope, pipe cover and shoring requirements; each check produces a PASS / WARN / FAIL result.
-- **Exports** — self-contained HTML report, JSON, GeoJSON (WGS84 via pyproj), DXF R2000, CSV (sections, profile, utilities), classified LAS/LAZ/PLY.
+- **Exports** — print-grade PDF as-built report (A4: plan, cross-section, profile, measurements, utilities, QA, coordinate reference), self-contained HTML report, JSON, GeoJSON (WGS84 via pyproj), drafted DXF R2018 (layers, plan with stations and dimensions, pipe axes and outlines, section A–A block, title block with QA, true 3-D geometry on separate layers), CSV (sections, profile, utilities), classified LAS/LAZ/PLY.
 - **REST API** — FastAPI, background analysis, binary point buffer for the viewer, all exports as downloads.
 - **3D viewer** — three.js web viewer, points coloured by semantic label, live scan list, download panel.
 
@@ -18,7 +18,7 @@ Portfolio project for [sizeless.de](https://sizeless.de): smartphone-LiDAR trenc
 python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"          # or: uv pip install -e ".[dev]"
 
-trenchtwin demo --out out/        # synthetic scene → all exports in out/
+trenchtwin demo --out out/        # synthetic scene → all exports in out/ + measured-vs-truth table
 trenchtwin process scan.laz --out out/ --crs EPSG:25830
 trenchtwin serve                  # http://127.0.0.1:8000 (viewer + API)
 ```
@@ -43,10 +43,11 @@ Interactive docs at `/api/docs` after `trenchtwin serve`.
 
 | Name | Format | Content |
 |------|--------|---------|
+| `report.pdf` | PDF (A4) | As-built report: plan and section drawn to scale, profile, measurements, utilities, QA, coordinates |
 | `report.html` | HTML | Self-contained printable inspection report |
 | `analysis.json` | JSON | Full analysis (world + local coords) |
 | `trench.geojson` | GeoJSON | Outline, centerline and utilities (WGS84 when CRS known) |
-| `drawing.dxf` | DXF R2000 | Outline, centerline, utility circles |
+| `drawing.dxf` | DXF R2018 | Layered as-built drawing: plan (outline, axis, stations, dimensions, pipes), section A–A block, title block, 3-D layers |
 | `sections.csv` | CSV | Cross-section geometry per station |
 | `profile.csv` | CSV | Longitudinal profile |
 | `utilities.csv` | CSV | Per-utility measurements |

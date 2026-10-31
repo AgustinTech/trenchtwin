@@ -106,6 +106,15 @@ def test_export_404(client: TestClient, done_scan: str) -> None:
     assert r.json()["detail"]["error"]["code"] == "export_not_found"
 
 
+def test_export_pdf_report(client: TestClient, done_scan: str) -> None:
+    r = client.get(f"/api/scans/{done_scan}/exports/report.pdf")
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "application/pdf"
+    assert r.headers["content-disposition"].endswith('_report.pdf"')
+    assert r.content.startswith(b"%PDF-")
+    assert r.content.rstrip().endswith(b"%%EOF")
+
+
 def test_upload_roundtrip(client: TestClient, tmp_path) -> None:
     rng = np.random.default_rng(2)
     n = 4000
