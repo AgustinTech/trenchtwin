@@ -1,7 +1,8 @@
 """Pipe detection inside a detected trench.
 
-Pipes lie (roughly) parallel to the trench axis, so the cloud is looked at *along* the axis: every
-point of a pipe then falls on the same circle of the cross-section plane.
+Pipes run along the trench or cross it at a shallow angle, so the cloud is looked at *along* the
+axis (or along a sheared direction): every point of a pipe then falls on the same circle of the
+cross-section plane. Steep crossings (pipes across the trench) are not detected.
 
 Pipeline (:func:`detect_pipes`):
 
@@ -19,13 +20,18 @@ Pipeline (:func:`detect_pipes`):
    the real ones.
 4. **Circles, one at a time**: in each blob RANSAC (MSAC score) over 3-point circles in the
    ``(v, w)`` plane with the radius restricted to ``radius_range`` proposes a few distinct
-   hypotheses. Each is refined by iterated gated least squares of the geometric circle, which also
-   fits a small direction drift ``(d v / d u, d w / d u)`` of the axis (limited to a few degrees),
-   and kept only when it is plausible: enough inliers, radius and position in range, an arc seen
-   without gaps (a circle bridging two neighbouring pipes has a gap) and inliers spread along the
-   axis. The best
-   refined hypothesis wins, its points (a few sigmas wide band) are removed, and the search repeats
-   until nothing credible is left.
+   hypotheses. A pipe that crosses the trench obliquely (a house connection) is smeared along
+   ``v`` in that view, so the cross-section is also sheared by the lateral drift (up to 15 deg)
+   that makes the candidates most concentrated, and searched again. Each hypothesis is refined
+   by iterated gated least squares of the cylinder (distance measured perpendicular to its axis),
+   which also fits the direction drift ``(d v / d u, d w / d u)``, and kept only when it is
+   plausible: enough inliers, radius and position in range, an arc seen without gaps (a circle
+   bridging two neighbouring pipes has a gap) and inliers spread along the axis. When the noise
+   is a sizeable fraction of the radius only the crown clears the candidate cut; the cylinder
+   resting on the local floor is then preferred unless the free fit has clearly more support.
+   The best refined hypothesis wins, its points (a few sigmas wide band) are removed, and the
+   search repeats until nothing credible is left. Fits that interpenetrate a better-supported
+   one (fragments of an oblique pipe) are dropped at the end.
 5. **Extent**: start and end are the extreme inlier positions along the axis; an end that falls
    within a few centimetres of a trench end wall (the mask is inset from the walls) is snapped to the
    wall, since a pipe cannot be seen through the wall.
@@ -644,8 +650,8 @@ def detect_pipes(
 ) -> list[Pipe]:
     """Find the straight pipes lying in a detected trench.
 
-    The pipes are assumed to run roughly along the trench axis (a misalignment of up to a few
-    degrees is fitted). Only the points of ``trench.mask`` that stand clearly above the floor are
+    The pipes are assumed to run along the trench axis or at up to 15 degrees to it (in plan;
+    a few degrees vertically). Only the points of ``trench.mask`` that stand clearly above the floor are
     used, so the floor itself and the walls never reach the circle search. Units are those of the
     cloud (metres); any yaw and UTM-like offsets are fine.
 
