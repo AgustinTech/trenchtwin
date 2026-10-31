@@ -8,7 +8,6 @@ from typing import Any
 
 import numpy as np
 
-from trenchtwin.export._dxf import to_dxf
 from trenchtwin.model import (
     Analysis,
     CloudSummary,
@@ -315,6 +314,17 @@ def analysis_from_dict(data: dict[str, Any]) -> Analysis:
 # ---------------------------------------------------------------------------
 # GeoJSON
 # ---------------------------------------------------------------------------
+
+
+def to_dxf(analysis: Analysis, *, title: str | None = None) -> str:
+    """Return the as-built drawing as DXF R2018 text (metres, world coordinates).
+
+    See :func:`trenchtwin.export._dxf.to_dxf` for the content. ezdxf is imported on the
+    first call, so importing this package stays cheap.
+    """
+    from trenchtwin.export._dxf import to_dxf as _to_dxf
+
+    return _to_dxf(analysis, title=title)
 
 
 def to_geojson(analysis: Analysis) -> dict[str, Any]:

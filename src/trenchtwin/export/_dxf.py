@@ -23,7 +23,14 @@ from ezdxf.document import Drawing
 from ezdxf.enums import TextEntityAlignment
 from ezdxf.layouts import BaseLayout
 
-from trenchtwin.asbuilt import PipeView, SectionView, TrenchView, build_view, format_station
+from trenchtwin.asbuilt import (
+    PipeView,
+    SectionView,
+    TrenchView,
+    build_view,
+    format_station,
+    station_marks,
+)
 from trenchtwin.model import Analysis, FloatArray, Status
 
 __all__ = ["DXF_LAYERS", "SECTION_BLOCK", "section_text_height", "station_step", "to_dxf"]
@@ -221,11 +228,11 @@ def _plan(sheet: _Sheet, view: TrenchView, outline: FloatArray) -> None:
     step, decimals = station_step(L, 0.8 * th)
     label_o = -(view.half_lateral + 1.8 * th)
     sa = view.section.station
-    for s in np.arange(0.0, L + 1e-6, step):
+    marks = station_marks(L, step, decimals, lambda text: _text_length(text, 0.8 * th), 0.5 * th)
+    for s, label in marks:
         sheet.line(w(s, -0.6 * th), w(s, 0.6 * th), "TT_STATIONS")
-        label = format_station(float(s), decimals)
-        if abs(s - sa) < 0.5 * _text_length(label, 0.8 * th) + 0.3 * th:
-            continue  # the section cut line would run through it; A-A names the station
+        if label is None or abs(s - sa) < 0.5 * _text_length(label, 0.8 * th) + 0.3 * th:
+            continue  # no room, or the section cut line would run through it (A-A names it)
         sheet.text(
             label,
             w(s, label_o),
@@ -234,8 +241,6 @@ def _plan(sheet: _Sheet, view: TrenchView, outline: FloatArray) -> None:
             rotation=rot,
             align=TextEntityAlignment.MIDDLE_CENTER,
         )
-    if L > 0 and (L % step) > 1e-6:  # always mark the end station
-        sheet.line(w(L, -0.6 * th), w(L, 0.6 * th), "TT_STATIONS")
 
     for p in view.pipes:
         _plan_pipe(sheet, view, p, avoid_station=view.section.station)
@@ -517,15 +522,22 @@ def _section_block(doc: Drawing, view: TrenchView, th: float) -> None:
         (-x_reach, y),
         height=0.75 * th,
     )
+    if view.pipes:
+        y -= 1.3 * th
+        sheet.text(
+            "Cover at A-A: ground on the axis to pipe crown",
+            (-x_reach, y),
+            height=0.75 * th,
+        )
     for p in view.pipes:
         y -= 1.3 * th
         if p.spans_station(sec.station):
             o, _ = p.at_station(sec.station)
-            where = f"offset {_signed(o)} m, cut by A-A"
+            detail = f"cover {sec.cover_of(p):.2f} m  (offset {_signed(o)} m, cut by A-A)"
         else:
-            where = f"at {format_station(p.s_mid)}, not cut by A-A"
+            detail = f"(at {format_station(p.s_mid)}, not cut by A-A)"
         sheet.text(
-            f"{p.id}  %%c{p.diameter_mm:.0f} mm  cover {p.cover:.2f} m  ({where})",
+            f"{p.id}  %%c{p.diameter_mm:.0f} mm  {detail}",
             (-x_reach, y),
             height=0.75 * th,
         )
@@ -564,12 +576,14 @@ def _section_pipe(sheet: _Sheet, sec: SectionView, p: PipeView) -> None:
     )
     crown = float(centre[1]) + p.radius
     if crown < -1e-3:
+        # Measured text: the label is the length drawn (sec.cover_of(p)), so it measures
+        # true in CAD; the block's notes say how this differs from the analysis cover.
         blk.add_linear_dim(
             base=(float(centre[0]), 0.5 * crown),
             p1=(float(centre[0]), crown),
             p2=(float(centre[0]), 0.0),
             angle=90,
-            text=f"{p.cover:.2f} m",
+            text="<> m",
             dimstyle=_DIMSTYLE,
             override=_dim_override(0.75 * th),
             dxfattribs={"layer": "TT_DIMENSIONS"},
@@ -641,6 +655,10 @@ def _title_lines(analysis: Analysis, view: TrenchView, title: str | None) -> lis
                 for u in analysis.utilities
             )
         )
+        lines.append(
+            "Cover = ground level at the trench centre minus pipe crown "
+            "(section A-A dimensions the cover at the cut)"
+        )
     else:
         lines.append("Utilities: none detected")
     counts = {s: sum(q.status is s for q in analysis.qa) for s in Status}
@@ -711,7 +729,8 @@ def to_dxf(analysis: Analysis, *, title: str | None = None) -> str:
     sheet = _Sheet(msp, th)
 
     _plan(sheet, view, np.asarray(analysis.geometry.outline, dtype=np.float64))
-    plan_box = bbox.extents(msp)
+    boxes = bbox.Cache()  # entities do not change once drawn: measure each one once
+    plan_box = bbox.extents(msp, cache=boxes)
     _section_block(doc, view, section_text_height(view, th))
     blk_box = bbox.extents(doc.blocks.get(SECTION_BLOCK))
     margin = 6.0 * th
@@ -733,7 +752,14 @@ def to_dxf(analysis: Analysis, *, title: str | None = None) -> str:
             (plan_box.extmin.x, plan_box.extmin.y - margin),
         )
     _three_d(msp, analysis, view)
-    zoom.extents(msp, factor=1.05)
+    # Drawing extents in the header (CAD tools and viewers read them before regenerating),
+    # and the initial view zoomed to them. ezdxf copies the modelspace layout's extents
+    # into $EXTMIN/$EXTMAX when it writes, so they are set there.
+    extents = bbox.extents(msp, cache=boxes)
+    if extents.has_data:
+        msp.dxf.extmin = extents.extmin
+        msp.dxf.extmax = extents.extmax
+        zoom.center(msp, extents.center, extents.size * 1.05)
 
     buf = io.StringIO()
     doc.write(buf)

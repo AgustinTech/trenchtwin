@@ -126,12 +126,14 @@ def test_demo_scene_any_heading(demo: Analysis) -> None:
     xy = np.array([p[:2] for p in top.get_points("xy")])
     # The very polygon of the analysis outline (and of the GeoJSON), in world XY.
     np.testing.assert_allclose(xy, demo.geometry.outline[:4, :2] + demo.cloud.offset[:2])
-    # Both longitudinal pipes are cut by the section and dimensioned for cover.
+    # Both longitudinal pipes are cut by the section and dimensioned for cover at the cut.
     block = doc.blocks.get(SECTION_BLOCK)
     assert len(block.query("HATCH")) == 2
-    covers = {round(u.cover, 2) for u in demo.utilities}
-    texts = " ".join(d.dxf.text for d in block.query("DIMENSION"))
-    assert all(f"{c:.2f} m" in texts for c in covers)
+    view = build_view(demo)
+    measured = sorted(d.get_measurement() for d in block.query("DIMENSION"))
+    for p in view.pipes:
+        cover = view.section.cover_of(p)
+        assert min(abs(m - cover) for m in measured) < 1e-6, p.id
     assert "+Y" in _texts(msp)  # local coordinates: no claim of grid north
 
 
@@ -346,3 +348,51 @@ def test_zero_offset_is_not_signed(sample_analysis) -> None:
     assert "offset 0.00 m" in texts
     assert "-0.00" not in texts
     assert "+0.00" not in texts
+
+
+def _dimension_labels(layout) -> list[tuple[str, float]]:
+    """(rendered label, measured length) of every dimension in ``layout``."""
+    out = []
+    for dim in layout.query("DIMENSION"):
+        (mtext,) = dim.get_geometry_block().query("MTEXT")
+        out.append((mtext.text, dim.get_measurement()))
+    return out
+
+
+def test_every_dimension_label_is_its_drawn_length(sample_analysis, demo: Analysis) -> None:
+    """Regression: the section cover label was the analysis cover, measured elsewhere."""
+    u1 = dataclasses.replace(sample_analysis.utilities[0], cover=1.10)  # another datum
+    other = dataclasses.replace(sample_analysis, utilities=[u1, *sample_analysis.utilities[1:]])
+    for analysis in (other, demo):
+        doc = _read(to_dxf(analysis))
+        dims = _dimension_labels(doc.modelspace()) + _dimension_labels(
+            doc.blocks.get(SECTION_BLOCK)
+        )
+        assert len(dims) >= 5
+        for label, length in dims:
+            assert label == f"{length:.2f} m"
+    texts = _texts(_read(to_dxf(other)).blocks.get(SECTION_BLOCK))
+    assert any(t.startswith("U1 %%c300 mm cover 0.95 m") for t in texts)
+    assert "Cover at A-A: ground on the axis to pipe crown" in texts
+
+
+def test_title_block_defines_the_analysis_cover(sample_doc: Drawing) -> None:
+    texts = _texts(sample_doc.modelspace())
+    assert any(
+        t.startswith("Cover = ground level at the trench centre minus pipe crown") for t in texts
+    )
+
+
+def test_end_station_is_labelled(sample_analysis) -> None:
+    geometry = dataclasses.replace(sample_analysis.geometry, length=19.37)
+    doc = _read(to_dxf(dataclasses.replace(sample_analysis, geometry=geometry)))
+    labels = _texts(doc.modelspace().query('TEXT[layer=="TT_STATIONS"]'))
+    assert "0+019.37" in labels
+
+
+def test_header_extents_are_the_drawing_extents(sample_doc: Drawing) -> None:
+    from ezdxf import bbox
+
+    box = bbox.extents(sample_doc.modelspace())
+    np.testing.assert_allclose(sample_doc.header["$EXTMIN"], box.extmin, atol=1e-6)
+    np.testing.assert_allclose(sample_doc.header["$EXTMAX"], box.extmax, atol=1e-6)

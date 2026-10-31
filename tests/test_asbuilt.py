@@ -7,7 +7,7 @@ import dataclasses
 import numpy as np
 import pytest
 
-from trenchtwin.asbuilt import build_view, format_station, nice_step
+from trenchtwin.asbuilt import build_view, format_station, nice_step, station_marks
 from trenchtwin.core import analyze
 from trenchtwin.model import Analysis, TrenchFrame
 from trenchtwin.synthetic import generate_trench
@@ -135,3 +135,47 @@ def test_format_station(s: float, decimals: int, text: str) -> None:
 )
 def test_nice_step(span: float, steps: int, step: float) -> None:
     assert nice_step(span, steps) == pytest.approx(step)
+
+
+def _ten_cm_per_char(text: str) -> float:
+    return 0.1 * len(text)
+
+
+@pytest.mark.parametrize("length", [6.0, 6.0002, 6.004])
+def test_station_marks_on_the_step_need_no_end_label(length: float) -> None:
+    """Ending on a tick to the centimetre: no second, sub-centimetre end mark."""
+    marks = station_marks(length, 1.0, 0, _ten_cm_per_char, 0.05)
+    assert [m[1] for m in marks] == [f"0+00{i}" for i in range(7)]
+
+
+def test_station_marks_label_the_end_station_exactly() -> None:
+    marks = station_marks(5.999, 1.0, 0, _ten_cm_per_char, 0.05)
+    assert marks[-1] == (5.999, "0+006.00")
+    assert marks[-2] == (5.0, "0+005")  # 0.999 m apart: room for both labels
+
+
+def test_station_marks_give_way_to_the_end_label() -> None:
+    # 0.4 m apart, but the two labels need 0.5 * (0.8 + 0.5) + 0.05 = 0.7 m.
+    marks = station_marks(5.4, 1.0, 0, _ten_cm_per_char, 0.05)
+    assert marks[-2:] == [(5.0, None), (5.4, "0+005.40")]  # the tick at 5 stays
+
+
+def test_station_marks_keep_station_zero_on_a_very_short_trench() -> None:
+    assert station_marks(0.05, 0.5, 1, _ten_cm_per_char, 0.05) == [
+        (0.0, "0+000.0"),
+        (0.05, None),
+    ]
+
+
+@pytest.mark.parametrize("length", [float("nan"), -1.0])
+def test_station_marks_of_an_invalid_length(length: float) -> None:
+    assert station_marks(length, 1.0, 0, _ten_cm_per_char, 0.05) == []
+
+
+def test_section_cover_of_a_pipe_is_measured_at_the_cut(sample_analysis) -> None:
+    """Ground on the axis at the section minus the crown where the pipe meets the section."""
+    view = build_view(sample_analysis)
+    sec = view.section
+    u1 = next(p for p in view.pipes if p.id == "U1")
+    assert sec.station == pytest.approx(6.0)
+    assert sec.cover_of(u1) == pytest.approx(sec.ground_z - (-1.1 + 0.15))

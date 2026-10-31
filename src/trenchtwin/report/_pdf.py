@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime as _dt
 import io
 import math
+import re
 from collections.abc import Callable, Sequence
 from typing import Any
 from xml.sax.saxutils import escape
@@ -51,7 +52,7 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from trenchtwin.asbuilt import PipeView, TrenchView, build_view, format_station
+from trenchtwin.asbuilt import PipeView, TrenchView, build_view, format_station, station_marks
 from trenchtwin.georef import Georeference
 from trenchtwin.model import Analysis, QACheck, Status
 
@@ -148,6 +149,13 @@ def _num(value: float | None, decimals: int = 2, unit: str = "", signed: bool = 
     return f"{text} {unit}" if unit else text
 
 
+def _qa_in_mm(value: float | None, unit: str) -> bool:
+    """Whether a QA value in metres is shown in millimetres (0.4 mm, not "0.000 m")."""
+    return (
+        unit == "m" and value is not None and math.isfinite(float(value)) and 0 < abs(value) < 0.01
+    )
+
+
 def _qa_value(value: float | None, unit: str) -> str:
     """A QA check value in its unit, with a precision suited to the unit and magnitude."""
     if value is None or not math.isfinite(float(value)):
@@ -156,8 +164,8 @@ def _qa_value(value: float | None, unit: str) -> str:
     if unit == "fraction":
         return _num(100.0 * v, 0, "%")
     a = abs(v)
-    if unit == "m" and 0 < a < 0.01:
-        return _num(1000.0 * v, 1, "mm")  # 0.4 mm, not "0.000 m"
+    if _qa_in_mm(v, unit):
+        return _num(1000.0 * v, 1, "mm")
     if unit in ("pts", "count") or a >= 1000:
         decimals = 0
     elif unit == "m":
@@ -169,6 +177,23 @@ def _qa_value(value: float | None, unit: str) -> str:
     else:
         decimals = 2
     return _num(v, decimals, "" if unit == "count" else unit)
+
+
+_NUMBER = re.compile(r"\d+(?:\.(\d+))?")
+#: A length in metres in a QA limit: one number or a range ("0.50–6.00 m"), then "m".
+_METRES = re.compile(r"(\d+(?:\.\d+)?(?:\s*[–-]\s*\d+(?:\.\d+)?)?)\s*m\b")
+
+
+def _qa_limit(limit: str, value: float | None, unit: str) -> str:
+    """A QA limit in the unit its value is shown in: "<= 50 mm" next to "0.5 mm"."""
+    if not _qa_in_mm(value, unit):
+        return limit
+
+    def number_mm(n: re.Match[str]) -> str:
+        decimals = max(len(n.group(1) or "") - 3, 0)
+        return f"{1000.0 * float(n.group(0)):.{decimals}f}"
+
+    return _METRES.sub(lambda m: _NUMBER.sub(number_mm, m.group(1)) + "\u00a0mm", limit)
 
 
 def _width(text: str, size: float, font: str = _F) -> float:
@@ -281,13 +306,18 @@ def _scale_bar(d: Drawing, x: float, y: float, pt_per_m: float, max_pt: float, n
     _text(d, x + w + 14 + _width(label, 6.5) / 2, y - 1, note, 6.5, "start", _F, _INK2)
 
 
+#: Scales beyond :data:`STANDARD_SCALES`, only for drawings too big for 1:10000 (a scan in
+#: millimetres read as metres, say): 1/2/5 x 10^k up to 1:10^9, so a drawing always fits.
+_FALLBACK_SCALES = tuple(m * 10**k for k in range(4, 9) for m in (2, 5, 10))
+
+
 def _choose_scale(span_x_m: float, span_y_m: float, max_x_pt: float, max_y_pt: float) -> int:
     """Largest standard drawing (smallest 1:n) that fits both spans."""
-    for n in STANDARD_SCALES:
+    for n in STANDARD_SCALES + _FALLBACK_SCALES:
         ppm = 1000.0 / n * _PT_PER_MM
         if span_x_m * ppm <= max_x_pt and span_y_m * ppm <= max_y_pt:
             return n
-    return STANDARD_SCALES[-1]
+    return _FALLBACK_SCALES[-1]
 
 
 def _ppm(scale: int) -> float:
@@ -299,6 +329,31 @@ def _ppm(scale: int) -> float:
 # ---------------------------------------------------------------------------
 
 
+#: Height of the plan's drawing area across the axis (pt): the scale and any lateral
+#: exaggeration keep the plan within it, so the figure always fits on a page.
+_PLAN_LATERAL_PT = 250.0
+#: A trench narrower than this on paper (pt) is exaggerated across the axis to be legible...
+_PLAN_MIN_TRENCH_PT = 26.0
+#: ...but never by more than this.
+_PLAN_MAX_EXAGGERATION = 20.0
+
+
+def _plan_exaggeration(width_top: float, half_lateral: float, pt_per_m: float) -> float:
+    """Lateral exaggeration of the plan: a multiple of 0.5 in [1, _PLAN_MAX_EXAGGERATION].
+
+    Large enough to draw the trench at least ``_PLAN_MIN_TRENCH_PT`` wide, small enough that
+    ``2 * half_lateral`` (trench and pipes) stays within ``_PLAN_LATERAL_PT``. A width that
+    would still be under 1 pt (a degenerate measurement) is not exaggerated at all: that
+    would only add empty ground to the drawing.
+    """
+    if not width_top > 0 or width_top * pt_per_m >= _PLAN_MIN_TRENCH_PT:
+        return 1.0
+    wanted = math.ceil(2.0 * _PLAN_MIN_TRENCH_PT / (width_top * pt_per_m)) / 2.0
+    fits = math.floor(2.0 * _PLAN_LATERAL_PT / (2.0 * half_lateral * pt_per_m)) / 2.0
+    exaggeration = max(1.0, min(wanted, fits, _PLAN_MAX_EXAGGERATION))
+    return exaggeration if width_top * pt_per_m * exaggeration >= 1.0 else 1.0
+
+
 def _plan(view: TrenchView, width: float) -> tuple[Drawing, str]:
     """Top view in the trench frame: stations to the right, left of the axis up."""
     left, right, top, bottom = 50.0, 96.0, 30.0, 64.0
@@ -307,17 +362,16 @@ def _plan(view: TrenchView, width: float) -> tuple[Drawing, str]:
     s_lo, s_hi = lo - pad, hi + pad
     half_lat = view.half_lateral + pad
     plot_w = width - left - right
-    scale = _choose_scale(s_hi - s_lo, 2 * half_lat, plot_w, 250.0)
+    scale = _choose_scale(s_hi - s_lo, 2 * half_lat, plot_w, _PLAN_LATERAL_PT)
     sx = _ppm(scale)
-    exaggeration = 1.0
-    min_trench_pt = 26.0
-    if view.width_top > 0 and view.width_top * sx < min_trench_pt:
-        exaggeration = math.ceil(2.0 * min_trench_pt / (view.width_top * sx)) / 2.0
+    exaggeration = _plan_exaggeration(view.width_top, half_lat, sx)
     sy = sx * exaggeration
     plot_h = 2 * half_lat * sy
     n_trans = sum(not p.is_longitudinal for p in view.pipes)
     top += 17.0 if n_trans else 0.0
-    plot_h = max(plot_h, 11.0 * sum(p.is_longitudinal for p in view.pipes) + 6.0)
+    # Room for the stacked labels of longitudinal pipes (bounded: the figure must fit a page).
+    n_lon = sum(p.is_longitudinal for p in view.pipes)
+    plot_h = max(plot_h, min(11.0 * n_lon + 6.0, 2.0 * _PLAN_LATERAL_PT))
     height = top + plot_h + bottom
     d = Drawing(width, height)
     x0 = left + (plot_w - (s_hi - s_lo) * sx) / 2.0
@@ -403,12 +457,13 @@ def _plan(view: TrenchView, width: float) -> tuple[Drawing, str]:
     step, decimals = _plan_station_step(L, sx)
     y_label = gy1 - 18
     label_spans: list[tuple[float, float]] = []
-    for s in np.arange(0.0, L + 1e-6, step):
-        x = px(float(s))
-        label = format_station(float(s), decimals)
+    for s, mark in station_marks(L, step, decimals, lambda t: _width(t, 6.5) / sx, 6.0 / sx):
+        x = px(s)
         _line(d, x, py(0) - 2.5, x, py(0) + 2.5, _INK, 0.5)
-        _text(d, x, y_label, label, 6.5, "middle", _F, _INK2)
-        half = 0.5 * _width(label, 6.5)
+        if mark is None:
+            continue
+        _text(d, x, y_label, mark, 6.5, "middle", _F, _INK2)
+        half = 0.5 * _width(mark, 6.5)
         label_spans.append((x - half, x + half))
 
     # Dimensions: length under the stations, top width to the left. The extension lines
@@ -589,6 +644,7 @@ def _section(view: TrenchView, width: float) -> tuple[Drawing, str]:
         _line(d, cx, cy - 1.8, cx, cy + 1.8, _PIPE_EDGE, 0.4)
         crown = cy + r
         if Y(0) - crown > 8:
+            # Labelled with the length it spans (cover at the cut), not the analysis cover.
             _line(d, cx, crown, cx, Y(0), _INK2, 0.45)
             _arrow(d, cx, crown, 0, -1, 3.0)
             _arrow(d, cx, Y(0), 0, 1, 3.0)
@@ -596,7 +652,7 @@ def _section(view: TrenchView, width: float) -> tuple[Drawing, str]:
                 d,
                 cx - 2.5,
                 0.5 * (crown + Y(0)),
-                _num(p.cover, 2, "m"),
+                _num(sec.cover_of(p), 2, "m"),
                 6.5,
                 "middle",
                 _FB,
@@ -658,7 +714,7 @@ def _section(view: TrenchView, width: float) -> tuple[Drawing, str]:
         _text(d, lx + 11, ly, f"{p.id}  Ø{p.diameter_mm:.0f} mm", 7.2, "start", _FB, _INK)
         if is_cut:
             o, _ = p.at_station(sec.station)
-            detail = f"cover {_num(p.cover, 2, 'm')}  offset {_num(o, 2, 'm', signed=True)}"
+            detail = f"cover {_num(sec.cover_of(p), 2, 'm')}  offset {_num(o, 2, 'm', signed=True)}"
         else:
             detail = f"not in this section ({format_station(p.s_mid)})"
         _text(d, lx + 11, ly - 9, detail, 6.5, "start", _F, _INK2)
@@ -667,8 +723,9 @@ def _section(view: TrenchView, width: float) -> tuple[Drawing, str]:
             break
     caption = (
         "Section perpendicular to the axis, looking towards increasing stations; left of the "
-        "axis is drawn on the left. Width and depth are the fitted values; cover is measured "
-        "from the ground surface at the trench centre to the pipe crown."
+        "axis is drawn on the left. Width and depth are the fitted values. Cover is dimensioned "
+        "at the cut, from the fitted ground on the axis to the pipe crown; the utilities table "
+        "gives cover below the ground level at the trench centre."
     )
     return d, caption
 
@@ -1103,7 +1160,7 @@ def _qa(analysis: Analysis, st: dict[str, ParagraphStyle]) -> Any:
                 _Pill(q.status),
                 [Paragraph(_esc(q.title), st["cell_b"]), Paragraph(_esc(q.id), st["cell_m"])],
                 Paragraph(_esc(value), st["cell_r"]),
-                Paragraph(_esc(q.limit), st["cell"]),
+                Paragraph(_esc(_qa_limit(q.limit, q.value, q.unit)), st["cell"]),
                 Paragraph(_esc(q.message), st["cell"]),
             ]
         )
@@ -1147,8 +1204,10 @@ def _notes(analysis: Analysis) -> list[str]:
         "manual picks are used.",
         "Top and bottom width are wall-to-wall distances at ground and floor level. Depth is the "
         "fitted ground surface minus the trench floor on the axis. Volume is the gross excavated "
-        "volume below the original ground surface; utilities are not subtracted. Cover is the "
-        "ground surface above a utility minus its crown (top of pipe).",
+        "volume below the original ground surface; utilities are not subtracted. Cover (tables "
+        "and QA) is the fitted ground level at the trench centre minus the crown (top of pipe) "
+        "at the utility's fitted axis point; on sloping ground it can differ from the cover "
+        "directly above the pipe. The cross-section dimensions cover at its station.",
         "Accuracy has been validated against synthetic scenes with exact ground truth only "
         "(docs/BENCHMARK.md); validation against surveyed field trenches is pending. "
         "Treat the figures as a measured record, not as a certified survey.",

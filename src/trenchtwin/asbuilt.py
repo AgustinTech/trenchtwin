@@ -21,6 +21,7 @@ Conventions
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -34,6 +35,7 @@ __all__ = [
     "build_view",
     "format_station",
     "nice_step",
+    "station_marks",
 ]
 
 _EPS = 1e-9
@@ -103,6 +105,18 @@ class SectionView:
     @property
     def depth(self) -> float:
         return max(self.ground_z - self.floor_z, 0.0)
+
+    def cover_of(self, pipe: PipeView) -> float:
+        """Cover of ``pipe`` in this section: the ground on the axis at this station minus
+        the pipe crown where the pipe meets the section plane.
+
+        This is the length a cover dimension spans in the drawn section. It differs from
+        :attr:`Utility.cover <trenchtwin.model.Utility.cover>` (ground level at the trench
+        centre minus the crown at the fitted axis point) by the ground and pipe slopes
+        between the two places.
+        """
+        _, z = pipe.at_station(self.station)
+        return self.ground_z - (z + pipe.radius)
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,6 +194,41 @@ def nice_step(span: float, max_steps: int) -> float:
         if step >= raw - 1e-12:
             return step
     return 10.0 ** (exp + 1)  # pragma: no cover - the loop always returns
+
+
+def station_marks(
+    length: float,
+    step: float,
+    decimals: int,
+    text_length: Callable[[str], float],
+    gap: float,
+) -> list[tuple[float, str | None]]:
+    """Station ticks of a plan and their labels (``None``: tick only).
+
+    Ticks every ``step`` from station 0, labelled with ``decimals``. When the trench does not
+    end on a tick (to the centimetre) the end station gets a tick and an exact label (two
+    decimals); a regular label too close to it gives way (``gap`` is the free space kept
+    between two labels, ``text_length`` the drawn length of a label, both in the units of
+    ``length``). Station 0 keeps its label: a trench too short for both drops the end label.
+    """
+    if not (math.isfinite(length) and length >= 0 and step > 0):
+        return []
+    n = math.floor(length / step + 1e-9)
+    marks: list[tuple[float, str | None]] = [
+        (float(i * step), format_station(float(i * step), decimals)) for i in range(n + 1)
+    ]
+    last = marks[-1][0]
+    if round(length - last, 2) > 0:
+        end = format_station(length, 2)
+        last_label = marks[-1][1] or ""
+        if length - last >= 0.5 * (text_length(end) + text_length(last_label)) + gap:
+            marks.append((length, end))
+        elif len(marks) > 1:
+            marks[-1] = (last, None)
+            marks.append((length, end))
+        else:
+            marks.append((length, None))
+    return marks
 
 
 def format_station(s: float, decimals: int = 2) -> str:
