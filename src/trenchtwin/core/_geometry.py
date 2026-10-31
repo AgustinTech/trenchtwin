@@ -229,9 +229,19 @@ def _fit_plane_wall(
     The second pass recovers the parts of the wall the seed missed (a battered wall spreads
     over more than the window across its height) and lengthens the lever arm of the slope, so
     the wall position extrapolates better to the floor and to the rim.
+
+    The seed line is fitted on the upper half (by height) of the window's points when that is
+    enough: pipes lie on the floor, so in a shallow trench the flank of a large pipe next to
+    the wall fills the lower part of the band and would tilt a line fitted on all of it (a
+    DN200 9 cm from the wall of a 0.6 m deep trench turned the wall to 70 deg).
     """
     near = seed & (np.abs(x - centre) < half_window)
-    line = _fit_one_wall(x[near], h[near])
+    line = None
+    if int(near.sum()) >= 2 * _MIN_WALL_POINTS:
+        upper = near & (h >= float(np.median(h[near])))
+        line = _fit_one_wall(x[upper], h[upper])
+    if line is None:
+        line = _fit_one_wall(x[near], h[near])
     if line is None:
         return None
     sel = full & (np.abs(x - line.at(h)) < max(0.04, 4.0 * line.sigma))
@@ -402,8 +412,13 @@ def fit_floor(
 
 
 def _mode_median(z: np.ndarray, gate: float) -> float:
-    """Median that walks to the densest layer: re-centred on the points within ``gate``."""
-    m = float(np.median(z))
+    """Median that walks to the lowest dense layer: re-centred on the points within ``gate``.
+
+    The walk starts at a low quantile, not at the median: the floor is the lowest surface, and
+    where pipes (or debris) cover most of a narrow floor the median of the station lies on
+    them (a deep 0.44 m trench with two DN110 side by side measured 6 cm shallow).
+    """
+    m = float(np.quantile(z, 0.15))
     for _ in range(3):
         sel = z[np.abs(z - m) < gate]
         if sel.size < _MIN_STATION_POINTS:

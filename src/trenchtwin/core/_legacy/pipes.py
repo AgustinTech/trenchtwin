@@ -72,6 +72,7 @@ _RADIUS_SLACK = 0.1  # the fitted radius may exceed radius_range by this fractio
 _SNAP_M = 0.15  # pipe ends this close to a trench end are snapped to it
 _FLOOR_SEARCH = 0.15  # m, the floor layer is searched within this distance of w = 0
 _FLOOR_BIN = 0.004  # m, histogram bin of the floor-layer search
+_FLOOR_PEAK_FRACTION = 0.4  # the floor peak must reach this fraction of the densest height
 _SHEAR_DEG = np.arange(-15.0, 15.01, 1.5)  # drifts tried when looking for an oblique pipe
 _SHEAR_MIN_RAD = math.radians(4.0)  # smaller drifts are found from the axis-aligned view
 _SHEAR_CELL_M = 0.01  # occupancy cell of the shear search
@@ -151,7 +152,8 @@ def _floor_slope(u: np.ndarray, w: np.ndarray) -> float:
 def _floor_layer(w: np.ndarray) -> tuple[float, float]:
     """Offset and noise sigma of the floor layer, from candidate heights ``w`` around ``w = 0``.
 
-    The layer is the densest height near ``w = 0`` (peak of a smoothed histogram). Its noise is
+    The layer is the lowest dense height near ``w = 0`` (the lowest peak of a smoothed histogram
+    that reaches ``_FLOOR_PEAK_FRACTION`` of the highest one). Its noise is
     measured on the points *below* the peak only: pipes lying on the floor add points above the
     layer and nothing below it, so a symmetric spread (or a window that grows with it) is
     inflated by them, which in turn raised the candidate cut until a small pipe at high noise
@@ -164,7 +166,17 @@ def _floor_layer(w: np.ndarray) -> tuple[float, float]:
         return 0.0, 0.005
     n_bins = round(2 * _FLOOR_SEARCH / _FLOOR_BIN)
     hist, edges = np.histogram(near, bins=n_bins, range=(-_FLOOR_SEARCH, _FLOOR_SEARCH))
-    k = int(np.argmax(np.convolve(hist, [1.0, 2.0, 3.0, 2.0, 1.0], mode="same")))
+    sm = np.convolve(hist, [1.0, 2.0, 3.0, 2.0, 1.0], mode="same")
+    # the floor is the lowest surface: start at the lowest bin that reaches a good fraction of
+    # the highest peak and climb to the top of that peak (a few bins of look-ahead step over
+    # noise wiggles). Pipes covering most of a narrow floor can out-dense it, so the plain
+    # argmax put the "floor" on the pipes.
+    k = int(np.flatnonzero(sm >= _FLOOR_PEAK_FRACTION * sm.max())[0])
+    while True:
+        ahead = sm[k + 1 : k + 4]
+        if ahead.size == 0 or ahead.max() <= sm[k]:
+            break
+        k = k + 1 + int(np.argmax(ahead))
     m = float(0.5 * (edges[k] + edges[k + 1]))
     sigma = 0.005
     for _ in range(3):

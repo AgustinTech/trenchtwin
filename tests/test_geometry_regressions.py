@@ -152,3 +152,49 @@ def test_design_width_and_slope_are_checked():
     assert _qa(bad, "floor.slope_design").status == Status.FAIL
     plain = analyze(cloud)
     assert not any(c.id in ("width.design", "floor.slope_design") for c in plain.qa)
+
+
+def test_large_pipe_beside_the_wall_of_a_shallow_trench_does_not_tilt_the_wall():
+    """Regression: a DN200 9 cm from the wall of a 0.61 m deep trench filled the lower part of
+    the wall band; the wall line tilted to 70 deg, the bottom width came out 16 cm short and
+    the pipe was masked out."""
+    depth, width = 0.61, 1.08
+    cloud, _ = generate_trench(
+        length=6.4,
+        width=width,
+        depth=depth,
+        pipes=[{"radius": 0.1, "offset": -0.348, "z": -depth + 0.1}],
+        density=970.0,
+        noise_std=0.013,
+        yaw_deg=162.0,
+        seed=9,
+    )
+    result = analyze(cloud)
+    geom = result.geometry
+    assert geom.width_bottom == pytest.approx(width, abs=0.01)
+    assert min(geom.wall_angle_left_deg, geom.wall_angle_right_deg) > 88.0
+    assert len(result.utilities) == 1
+    assert result.utilities[0].diameter_mm == pytest.approx(200.0, abs=8.0)
+
+
+def test_floor_mostly_covered_by_pipes_is_still_the_floor():
+    """Regression: two DN110 side by side cover two thirds of a 0.44 m wide, 2.9 m deep floor;
+    the floor level was taken on the pipes (depth 6 cm short) and no pipe was found."""
+    depth = 2.93
+    cloud, _ = generate_trench(
+        length=6.0,
+        width=0.44,
+        depth=depth,
+        pipes=[
+            {"radius": DN110, "offset": -0.099, "z": -depth + DN110},
+            {"radius": DN110, "offset": 0.072, "z": -depth + DN110},
+        ],
+        density=2280.0,
+        noise_std=0.0084,
+        yaw_deg=-121.0,
+        seed=30,
+    )
+    result = analyze(cloud)
+    assert result.geometry.depth_mean == pytest.approx(depth, abs=0.01)
+    diameters = sorted(u.diameter_mm for u in result.utilities)
+    assert diameters == pytest.approx([110.0, 110.0], abs=6.0)
