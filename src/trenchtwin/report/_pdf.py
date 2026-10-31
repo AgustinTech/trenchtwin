@@ -156,6 +156,8 @@ def _qa_value(value: float | None, unit: str) -> str:
     if unit == "fraction":
         return _num(100.0 * v, 0, "%")
     a = abs(v)
+    if unit == "m" and 0 < a < 0.01:
+        return _num(1000.0 * v, 1, "mm")  # 0.4 mm, not "0.000 m"
     if unit in ("pts", "count") or a >= 1000:
         decimals = 0
     elif unit == "m":
@@ -399,15 +401,26 @@ def _plan(view: TrenchView, width: float) -> tuple[Drawing, str]:
 
     # Stations below the ground band.
     step, decimals = _plan_station_step(L, sx)
+    y_label = gy1 - 18
+    label_spans: list[tuple[float, float]] = []
     for s in np.arange(0.0, L + 1e-6, step):
         x = px(float(s))
+        label = format_station(float(s), decimals)
         _line(d, x, py(0) - 2.5, x, py(0) + 2.5, _INK, 0.5)
-        _text(d, x, gy1 - 18, format_station(float(s), decimals), 6.5, "middle", _F, _INK2)
+        _text(d, x, y_label, label, 6.5, "middle", _F, _INK2)
+        half = 0.5 * _width(label, 6.5)
+        label_spans.append((x - half, x + half))
 
-    # Dimensions: length under the stations, top width to the left.
+    # Dimensions: length under the stations, top width to the left. The extension lines
+    # at both ends break around a station label instead of striking through it.
     yd = gy1 - 32
-    _line(d, px(0), py(-wt2) - 1.5, px(0), yd - 2.5, _INK3, 0.35, [1.5, 1.5])
-    _line(d, px(L), py(-wt2) - 1.5, px(L), yd - 2.5, _INK3, 0.35, [1.5, 1.5])
+    for x in (px(0), px(L)):
+        y_from, y_to = py(-wt2) - 1.5, yd - 2.5
+        if any(a - 1.5 <= x <= b + 1.5 for a, b in label_spans):
+            _line(d, x, y_from, x, y_label + 6.5, _INK3, 0.35, [1.5, 1.5])
+            _line(d, x, y_label - 3.0, x, y_to, _INK3, 0.35, [1.5, 1.5])
+        else:
+            _line(d, x, y_from, x, y_to, _INK3, 0.35, [1.5, 1.5])
     _dim_h(d, px(0), px(L), yd, _num(L, 2, "m"), below=True)
     xd = gx1 - 10
     _line(d, px(0) - 1.5, py(-wt2), xd - 2.5, py(-wt2), _INK3, 0.35, [1.5, 1.5])
