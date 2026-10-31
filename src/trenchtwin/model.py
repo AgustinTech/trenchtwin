@@ -18,9 +18,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import IntEnum, StrEnum
+from typing import TYPE_CHECKING
 
 import numpy as np
 from numpy.typing import NDArray
+
+if TYPE_CHECKING:
+    from trenchtwin.georef import GeorefFit
 
 FloatArray = NDArray[np.float64]
 UInt8Array = NDArray[np.uint8]
@@ -353,6 +357,10 @@ class Analysis:
     labels: UInt8Array
     warnings: list[str] = field(default_factory=list)
     timings_ms: dict[str, float] = field(default_factory=dict)
+    #: Control-point georeferencing the cloud went through before the analysis, if
+    #: any (:func:`trenchtwin.georef.attach_georef`). World coordinates are then map
+    #: coordinates in ``georef.crs``.
+    georef: GeorefFit | None = None
 
     @property
     def status(self) -> Status:
