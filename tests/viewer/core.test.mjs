@@ -276,6 +276,20 @@ test('tag layout lifts overlapping labels until none overlap, leaves free ones a
   assert.deepEqual(out.map((t) => t.x), tags.map((t) => t.x));
 });
 
+test('tag layout keeps tags off fixed obstacles such as other pipes\' cuts', () => {
+  const overlaps = (a, b) => Math.abs(a.x - b.x) * 2 < a.w + b.w && Math.abs(a.y - b.y) * 2 < a.h + b.h;
+  // DN 110 tag centred above its pipe; the DN 160 cut 30 px to the right sits under the tag's right end.
+  const tag = { x: 100, y: 190, w: 80, h: 14 };
+  const ownCut = { x: 100, y: 205, w: 12, h: 12 };
+  const otherCut = { x: 130, y: 190, w: 16, h: 16 };
+  const [out] = layoutTags([tag], 2, [ownCut, otherCut]);
+  assert.ok(!overlaps(out, otherCut) && !overlaps(out, ownCut));
+  assert.ok(out.y < 190);
+  assert.equal(out.x, 100);
+  // Without obstacles nothing moves.
+  assert.equal(layoutTags([tag], 2)[0].y, 190);
+});
+
 // Contract with the Python side: real analysis JSON written by tests/test_viewer.py.
 const fixtures = (process.env.TT_ANALYSIS_FIXTURES || '').split(process.platform === 'win32' ? ';' : ':').filter(Boolean);
 test('contract: trenchModel on real analysis JSON matches the reported stations', { skip: !fixtures.length && 'no fixtures (run via pytest)' }, () => {

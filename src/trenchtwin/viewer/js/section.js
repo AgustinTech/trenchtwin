@@ -208,7 +208,12 @@ export class SectionView {
         x: X(e.offset), y: Y(e.z - ground) - e.rb * k - 10, w: dot + ctx.measureText(text).width, h: 13,
         text, color: pipe.color, anchorY: Y(e.z - ground) - e.rb * k,
       };
-    }), 3);
+    }), 3, cuts.map(({ e }) => {
+      // A tag must not hide another pipe's cut: each cut's bounding box is an obstacle.
+      const c = Math.cos(e.rotation), s = Math.sin(e.rotation);
+      const w = 2 * k * Math.hypot(e.ra * c, e.rb * s), h = 2 * k * Math.hypot(e.ra * s, e.rb * c);
+      return { x: X(e.offset), y: Y(e.z - ground), w, h };
+    }));
     const lefts = tags.map((t) => Math.min(Math.max(t.x - t.w / 2, x0 + 2), x1 - t.w - 2));
     // Leaders first, every pill after: a leader then runs under a neighbouring tag
     // instead of striking through its text.

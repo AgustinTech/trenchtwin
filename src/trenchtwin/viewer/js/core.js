@@ -420,15 +420,17 @@ export function fmtBytes(b) {
 /**
  * Move overlapping text tags apart. Each tag is a box centred on (x, y) with
  * size w × h (pixels). Tags are placed in the given order; one that overlaps
- * an already placed tag moves up (never sideways, so it stays above what it
- * labels) until it fits. Returns new objects; inputs are not changed.
+ * an already placed tag or one of the fixed `obstacles` (same box shape, e.g.
+ * the pipe cuts in a section) moves up (never sideways, so it stays above what
+ * it labels) until it fits. Returns new objects; inputs are not changed.
  */
-export function layoutTags(tags, gap = 2) {
+export function layoutTags(tags, gap = 2, obstacles = []) {
   const placed = [];
+  const hits = (p, t, y) => Math.abs(p.x - t.x) * 2 < p.w + t.w + 2 * gap && Math.abs(p.y - y) * 2 < p.h + t.h + 2 * gap;
   for (const t of tags) {
     let y = t.y;
-    for (let guard = 0; guard < tags.length + 1; guard++) {
-      const hit = placed.find((p) => Math.abs(p.x - t.x) * 2 < p.w + t.w + 2 * gap && Math.abs(p.y - y) * 2 < p.h + t.h + 2 * gap);
+    for (let guard = 0; guard < tags.length + obstacles.length + 1; guard++) {
+      const hit = placed.find((p) => hits(p, t, y)) || obstacles.find((o) => hits(o, t, y));
       if (!hit) break;
       y = hit.y - (hit.h + t.h) / 2 - gap;
     }
