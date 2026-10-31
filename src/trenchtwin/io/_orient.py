@@ -20,12 +20,16 @@ direction within :data:`SNAP_DEG`: phone apps align their frame with gravity,
 so a sloping street must not tilt the result.
 
 That test cannot tell up from down. The sign comes from what makes a trench a
-trench: the surrounding ground is the largest flat level, and the *excavation*
-lies below it, ending in a floor parallel to the ground. A flipped scan shows
-the same shape as a raised box with a flat top. Scans that show something
-else (a heap of spoil larger than the trench, a floor hidden under water)
-weaken the evidence; the confidence says so, and below
-:data:`MIN_SIGN_EVIDENCE` the format's convention decides.
+trench: its floor is flat ground with a step *up* on two opposite sides (the
+walls). Seen upside down, the same floor has a step *down* on both sides, like
+the roof of a box. :func:`sign_cues` counts such valley and ridge cells; the
+test needs no ground plane, so it also holds for phone scans that show little
+or no ground beside the trench, where the floor is the largest flat level.
+Ground beside a trench sees a step on one side only, and spoil heaps are too
+steep to count as flat. Flat-topped things beside the trench (a parked van)
+count against it, and the confidence says so. When the evidence is below
+:data:`MIN_SIGN_EVIDENCE` the positive axis is taken: scanning apps write
+y-up or z-up, never a negative up axis.
 
 Units
 -----
@@ -60,8 +64,8 @@ UNIT_SCALE: Final[dict[str, float]] = {"m": 1.0, "cm": 0.01, "mm": 0.001}
 
 #: A detected direction within this angle of a coordinate axis snaps to it.
 SNAP_DEG: Final = 12.0
-#: Sign evidence below this (in [0, 1]) leaves the sign to the format's convention.
-MIN_SIGN_EVIDENCE: Final = 0.2
+#: Sign evidence below this (in [0, 1]) leaves the sign to the convention (the positive axis).
+MIN_SIGN_EVIDENCE: Final = 0.3
 #: Single-layer score below this (or an axis margin below MIN_AXIS_MARGIN) is inconclusive.
 MIN_LAYER_SCORE: Final = 0.6
 MIN_AXIS_MARGIN: Final = 0.25
@@ -69,12 +73,17 @@ MIN_AXIS_MARGIN: Final = 0.25
 MIN_POINTS: Final = 500
 
 _SAMPLE: Final = 60_000
+_ISOLATED: Final = 5.0  # points whose 3rd neighbour is this many times farther than usual
 _THIN_M: Final = 0.15  # a cell whose heights span more than this holds several layers
-_FLAT_TOL_M: Final = 0.05  # plane inlier tolerance on the cell grid
-_DEPRESSION_M: Final = 0.20  # cells farther than this from the ground are trench (or heap)
-_FLOOR_MAX_TILT: Final = math.tan(math.radians(10.0))  # floor vs. ground
-_FLOOR_TOL_M: Final = 0.03  # floor flatness on the cell grid (cell medians)
-_WALL_DEG: Final = 55.0  # surfaces steeper than this are walls
+_RELIEF_STEP_M: Final = 0.20  # a step higher than this beside a floor is a wall
+_RELIEF_RADIUS_M: Final = 2.0  # how far a floor cell looks for the walls on either side
+_FLAT_SLOPE: Final = math.tan(math.radians(15.0))  # floors are flatter, spoil heaps are not
+_FLAT_MIN_TOL_M: Final = 0.02  # ... but cell medians may always differ by noise up to this
+_FLAT_NEIGHBOURS: Final = 4  # of 8 neighbours at the same level: a floor edge has 5, a crest 2
+_FULL_SUPPORT_CELLS: Final = 50  # valley + ridge cells needed for full sign evidence
+_MAX_GROUND_SLOPE: Final = math.tan(math.radians(30.0))  # the dominant plane is ground or floor
+_PLANE_TOL_M: Final = 0.05  # cell medians within this of the dominant plane lie on it
+_MAX_GRID_CELLS: Final = 4_000_000  # bounds the memory of the relief rasters
 
 _AXES: Final[dict[str, FloatArray]] = {
     "x": np.array([1.0, 0.0, 0.0]),
@@ -285,8 +294,9 @@ def _basis(d: FloatArray) -> FloatArray:
 class _Grid:
     """Points grouped into square cells of the plane across a direction ``d``."""
 
-    #: (K, 2) cell centres in that plane.
-    centres: FloatArray
+    #: (K, 2) integer cell indices and the (rows, columns) of the grid they lie in.
+    ij: NDArray[np.intp]
+    shape: tuple[int, int]
     #: Heights along ``d``, sorted by cell and, within a cell, ascending.
     heights: FloatArray
     #: Index of each cell's first height, and the number of points per cell.
@@ -297,16 +307,16 @@ class _Grid:
     def build(cls, points: FloatArray, d: FloatArray, cell: float) -> _Grid:
         uv = points @ _basis(d).T
         ij = np.floor((uv - uv.min(axis=0)) / cell).astype(np.int64)
-        width = int(np.max(ij[:, 1])) + 1
-        keys = ij[:, 0] * width + ij[:, 1]
+        shape = (int(np.max(ij[:, 0])) + 1, int(np.max(ij[:, 1])) + 1)
+        keys = ij[:, 0] * shape[1] + ij[:, 1]
         heights = points @ d
         order = np.lexsort((heights, keys))
         keys, heights = keys[order], heights[order]
         starts = np.flatnonzero(np.diff(keys, prepend=keys[0] - 1))
         counts = np.diff(np.append(starts, len(keys)))
         cell_keys = keys[starts]
-        ij_cells = np.column_stack([cell_keys // width, cell_keys % width])
-        return cls((ij_cells + 0.5) * cell, heights, starts, counts)
+        ij_cells = np.column_stack([cell_keys // shape[1], cell_keys % shape[1]])
+        return cls(ij_cells, shape, heights, starts, counts)
 
     def single_layer_fraction(self) -> float:
         """Fraction of cells (with ≥ 3 points) whose heights span ≤ 0.15 m."""
@@ -317,6 +327,25 @@ class _Grid:
     def medians(self) -> FloatArray:
         """Median height of every cell."""
         return self.heights[self.starts + self.counts // 2]
+
+    def robust_range(self) -> tuple[FloatArray, FloatArray]:
+        """Lowest and highest height of every cell, ignoring one stray point.
+
+        Cells with ≥ 4 points drop their lowest and highest point; smaller
+        cells, where one stray point could be either, report their median.
+        """
+        last = self.starts + self.counts - 1
+        few = self.counts < 4
+        middle = self.starts + self.counts // 2
+        low = np.where(few, middle, self.starts + 1)
+        high = np.where(few, middle, last - 1)
+        return self.heights[low], self.heights[high]
+
+    def raster(self, values: FloatArray, fill: float) -> FloatArray:
+        """Per-cell ``values`` as a dense (rows, columns) array; empty cells hold ``fill``."""
+        out = np.full(self.shape, fill)
+        out[self.ij[:, 0], self.ij[:, 1]] = values
+        return out
 
 
 def _plane_normals(points: FloatArray, rng: np.random.Generator, n_planes: int) -> list[FloatArray]:
@@ -349,103 +378,132 @@ def _plane_normals(points: FloatArray, rng: np.random.Generator, n_planes: int) 
     return normals
 
 
-def _ransac_height_plane(
-    xy: FloatArray,
-    h: FloatArray,
-    rng: np.random.Generator,
-    max_slope: float,
-    tol: float = _FLAT_TOL_M,
-) -> tuple[NDArray[np.bool_], int]:
-    """Inliers (within 5 cm) of the best plane ``h = a x + b y + c`` with a gentle slope."""
-    n = len(h)
-    if n < 3:
-        return np.zeros(n, dtype=bool), 0
-    idx = rng.integers(0, n, size=(200, 3))
-    a_mat = np.stack([xy[idx, 0], xy[idx, 1], np.ones(idx.shape)], axis=2)
-    det = np.linalg.det(a_mat)
-    ok = np.abs(det) > 1e-9
-    if not ok.any():
-        return np.zeros(n, dtype=bool), 0
-    coef = np.linalg.solve(a_mat[ok], h[idx[ok]][..., None])[..., 0]
-    gentle = np.hypot(coef[:, 0], coef[:, 1]) <= max_slope
-    if not gentle.any():
-        return np.zeros(n, dtype=bool), 0
-    coef = coef[gentle]
-    resid = np.abs(xy @ coef[:, :2].T + coef[:, 2] - h[:, None])
-    counts = (resid <= tol).sum(axis=0)
-    best = int(np.argmax(counts))
-    return resid[:, best] <= tol, int(counts[best])
-
-
 @dataclass(frozen=True, slots=True)
 class SignCues:
-    """Evidence in [-1, 1] that ``+d`` points up (negative: ``-d``), from three trench cues.
+    """What tells ``+d`` from ``-d``: flat ground cells at the bottom or the top of steps.
 
-    ``None`` marks a cue without enough support to say anything.
+    Seen with ``+d`` up, a trench floor is a *valley*: flat, with the walls
+    rising more than 0.2 m above it on two opposite sides within 2 m. Seen
+    upside down the same floor is a *ridge*. Both counts are numbers of grid
+    cells, so the evidence is weighted by area.
     """
 
-    #: A flat level parallel to the ground below it (the floor) rather than above.
-    floor: float | None
-    #: Vertical surfaces (multi-layer cells) reaching below the ground (walls) rather than above.
-    walls: float | None
-    #: More volume missing below the ground (excavation) than standing above it (heaps).
-    volume: float | None
-
-    #: Weights of the cues; the volume cue is weak because a spoil heap holds
-    #: more volume than the trench it came from.
-    WEIGHTS = (0.4, 0.4, 0.2)
+    valleys: int
+    ridges: int
 
     def combined(self) -> float:
-        """Weighted mean of the available cues (0 when none is available)."""
-        pairs = [
-            (w, c)
-            for w, c in zip(self.WEIGHTS, (self.floor, self.walls, self.volume), strict=True)
-            if c is not None
+        """Evidence in [-1, 1] that ``+d`` points up, scaled down when few cells support it."""
+        total = self.valleys + self.ridges
+        if total == 0:
+            return 0.0
+        support = min(1.0, total / _FULL_SUPPORT_CELLS)
+        return support * (self.valleys - self.ridges) / total
+
+
+def _dominant_plane(xy: FloatArray, h: FloatArray) -> FloatArray:
+    """Heights, at ``xy``, of the plane ``h = a x + b y + c`` (slope ≤ 30°) most cells lie on.
+
+    RANSAC over cell medians (5 cm tolerance, fixed seed), refined by least
+    squares on its inliers. Returns zeros when no such plane holds 10 cells.
+    """
+    n = len(h)
+    flat_trend = np.zeros(n)
+    if n < 10:
+        return flat_trend
+    rng = np.random.default_rng(1)
+    idx = rng.integers(0, n, size=(200, 3))
+    a_mat = np.stack([xy[idx, 0], xy[idx, 1], np.ones(idx.shape)], axis=2)
+    solvable = np.abs(np.linalg.det(a_mat)) > 1e-9
+    if not solvable.any():
+        return flat_trend
+    coef = np.linalg.solve(a_mat[solvable], h[idx[solvable]][..., None])[..., 0]
+    coef = coef[np.hypot(coef[:, 0], coef[:, 1]) <= _MAX_GROUND_SLOPE]
+    if len(coef) == 0:
+        return flat_trend
+    inliers = np.abs(xy @ coef[:, :2].T + coef[:, 2] - h[:, None]) <= _PLANE_TOL_M
+    best = inliers[:, int(np.argmax(inliers.sum(axis=0)))]
+    if best.sum() < 10:
+        return flat_trend
+    design = np.column_stack([xy[best], np.ones(int(best.sum()))])
+    refined, *_ = np.linalg.lstsq(design, h[best], rcond=None)
+    return np.asarray(xy @ refined[:2] + refined[2], dtype=np.float64)
+
+
+def _shifted(a: FloatArray, di: int, dj: int, fill: float) -> FloatArray:
+    """``out[i, j] = a[i + di, j + dj]``, with ``fill`` where that falls outside ``a``."""
+    rows, cols = a.shape
+    out = np.full_like(a, fill)
+    if abs(di) < rows and abs(dj) < cols:
+        out[max(0, -di) : rows - max(0, di), max(0, -dj) : cols - max(0, dj)] = a[
+            max(0, di) : rows - max(0, -di), max(0, dj) : cols - max(0, -dj)
         ]
-        total = sum(w for w, _ in pairs)
-        return sum(w * c for w, c in pairs) / total if total else 0.0
+    return out
 
 
-def _ratio(below: float, above: float, minimum: float) -> float | None:
-    return (below - above) / (below + above) if below + above >= minimum else None
+def _two_sided(
+    level: FloatArray, other: FloatArray, cell: float, *, higher: bool
+) -> NDArray[np.bool_]:
+    """Cells with a step of more than 0.2 m up (``higher``) or down on two opposite sides.
+
+    Looks along the four grid directions (rows, columns, both diagonals) up to
+    :data:`_RELIEF_RADIUS_M` on either side; ``other`` holds the robust top
+    (``higher``) or bottom of every cell, ±inf where a cell is empty.
+    """
+    sign = 1.0 if higher else -1.0
+    target = sign * level + _RELIEF_STEP_M  # NaN (empty cell) compares False
+    found = np.zeros(level.shape, dtype=bool)
+    for a, b in ((1, 0), (0, 1), (1, 1), (1, -1)):
+        steps = math.ceil(_RELIEF_RADIUS_M / (cell * math.hypot(a, b)))
+        sides = []
+        for direction in (1, -1):
+            extreme = np.full(level.shape, -np.inf)
+            for k in range(1, steps + 1):
+                np.maximum(
+                    extreme,
+                    _shifted(sign * other, direction * k * a, direction * k * b, -np.inf),
+                    out=extreme,
+                )
+            sides.append(extreme > target)
+        found |= sides[0] & sides[1]
+    return found
 
 
 def sign_cues(points: FloatArray, d: FloatArray, cell: float) -> SignCues:
-    """The trench cues that tell ``+d`` from ``-d`` (see :class:`SignCues`).
+    """Count the flat cells that look like a trench floor seen from ``+d`` and from ``-d``.
 
-    Builds the height field along ``d`` and takes its largest gently sloping
-    plane as the ground. Cells farther than 0.2 m from it are the trench (or a
-    heap); cells whose heights span more than 0.15 m hold vertical surfaces.
+    A cell is flat when its points form one layer and at least 4 of its 8
+    neighbours lie at its height (within a 15° slope, at least 2 cm). A floor
+    cell beside a wall or a pipe still has 5 such neighbours; the crest of a
+    spoil heap, level only along its length, has 2. A flat cell
+    is a valley when some grid direction shows a step of more than 0.2 m *up*
+    on both sides within 2 m, a ridge when it shows a step *down* on both
+    sides. Only the floor of an excavation (a pit, a trench, any ground cut)
+    is a valley; ground beside a trench sees a step on one side only. The test
+    needs no ground plane, so scans that hold little or no ground around the
+    trench (the floor then is the largest flat level) are judged like any other.
     """
-    rng = np.random.default_rng(1)
     grid = _Grid.build(points, d, cell)
-    xy, h = grid.centres, grid.medians()
-    ground, n_ground = _ransac_height_plane(xy, h, rng, max_slope=math.tan(math.radians(30.0)))
-    if n_ground < 10:
-        return SignCues(None, None, None)
-    design = np.column_stack([xy[ground], np.ones(n_ground)])
-    coef, *_ = np.linalg.lstsq(design, h[ground], rcond=None)
-    plane = xy @ coef[:2] + coef[2]
-    resid = h - plane
-    below, above = resid < -_DEPRESSION_M, resid > _DEPRESSION_M
-    flat = [
-        _ransac_height_plane(xy[side], resid[side], rng, _FLOOR_MAX_TILT, _FLOOR_TOL_M)[1]
-        if side.sum() >= 3
-        else 0
-        for side in (below, above)
-    ]
-    low = grid.heights[grid.starts] - plane
-    high = grid.heights[grid.starts + grid.counts - 1] - plane
-    # Vertical surfaces: steeper than _WALL_DEG across a cell's diagonal (heap slopes are not).
-    steep = max(_THIN_M, cell * math.sqrt(2.0) * math.tan(math.radians(_WALL_DEG)))
-    thick = (grid.counts >= 3) & (high - low > steep)
-    wall_below = float(np.clip(-low[thick], 0.0, None).sum())
-    wall_above = float(np.clip(high[thick], 0.0, None).sum())
-    return SignCues(
-        floor=_ratio(flat[0], flat[1], 20),
-        walls=_ratio(wall_below, wall_above, 20 * _THIN_M),
-        volume=_ratio(float(-resid[below].sum()), float(resid[above].sum()), 1e-9),
-    )
+    if grid.shape[0] * grid.shape[1] > _MAX_GRID_CELLS:  # sparse giant scan: coarser cells
+        cell *= math.sqrt(grid.shape[0] * grid.shape[1] / _MAX_GRID_CELLS) * 1.01
+        grid = _Grid.build(points, d, cell)
+    # Heights above the dominant gentle plane (ground, or floor when little ground was
+    # scanned), so that a sloping street does not look like a step down behind the trench.
+    median = grid.medians()
+    trend = _dominant_plane((grid.ij + 0.5) * cell, median)
+    low, high = (h - trend for h in grid.robust_range())
+    level = grid.raster(median - trend, np.nan)
+    thin = grid.raster((high - low <= _THIN_M).astype(np.float64), 0.0) > 0
+    level_neighbours = np.zeros(level.shape, dtype=np.intp)
+    for di in (-1, 0, 1):
+        for dj in (-1, 0, 1):
+            if di or dj:
+                tolerance = max(_FLAT_MIN_TOL_M, cell * math.hypot(di, dj) * _FLAT_SLOPE)
+                gap = np.abs(_shifted(level, di, dj, np.nan) - level)
+                level_neighbours += np.where(np.isnan(gap), False, gap <= tolerance)
+    flat = thin & (level_neighbours >= _FLAT_NEIGHBOURS)
+    valley = flat & _two_sided(level, grid.raster(high, -np.inf), cell, higher=True)
+    ridge = flat & _two_sided(level, grid.raster(low, np.inf), cell, higher=False)
+    return SignCues(int(np.sum(valley & ~ridge)), int(np.sum(ridge & ~valley)))
 
 
 def estimate_up(world: FloatArray, *, convention: str = "z") -> UpEstimate:
@@ -454,12 +512,15 @@ def estimate_up(world: FloatArray, *, convention: str = "z") -> UpEstimate:
     Args:
         world: ``(N, 3)`` coordinates in metres (any origin, any orientation).
         convention: The format's default up axis (``"y"`` for phone OBJ
-            exports, ``"z"`` otherwise), used when the geometry is inconclusive
-            and to break a sign tie.
+            exports, ``"z"`` otherwise), used when the geometry shows no
+            vertical axis at all.
 
     Returns:
-        The estimate; ``method`` is ``"geometry"`` when the scan decided both
-        the axis and its sign, else ``"convention"``.
+        The estimate. ``method`` is ``"geometry"`` when the scan decided both
+        the axis and its sign, ``"axis"`` when it showed the vertical axis but
+        not which way along it is up (the positive direction is then taken, as
+        every scanning app writes it), and ``"convention"`` when it showed
+        neither.
     """
     fallback = UpEstimate(axis_vector(convention), "convention", 0.0)
     if len(world) < MIN_POINTS:
@@ -471,8 +532,10 @@ def estimate_up(world: FloatArray, *, convention: str = "z") -> UpEstimate:
         else world
     )
     sample = sample - np.median(sample, axis=0)
-    dist, _ = cKDTree(sample).query(sample[: min(len(sample), 3000)], k=2)
-    nn = float(np.median(np.asarray(dist)[:, 1]))
+    # Isolated points (stray returns, outliers) say nothing about the surfaces: drop them.
+    dist = np.asarray(cKDTree(sample).query(sample, k=4)[0])
+    sample = sample[dist[:, 3] <= _ISOLATED * max(float(np.median(dist[:, 3])), 1e-12)]
+    nn = float(np.median(dist[:, 1]))
     cell = float(np.clip(5.0 * nn, 0.03, 0.5))
 
     candidates: list[tuple[FloatArray, bool]] = [(vec, True) for vec in _AXES.values()]
@@ -499,17 +562,18 @@ def estimate_up(world: FloatArray, *, convention: str = "z") -> UpEstimate:
     s1, s2 = float(scores[best]), max(other, default=0.0)
     axis_evidence = float(np.clip((s1 - s2) / max(s1, 1e-9), 0.0, 1.0))
     if s1 < MIN_LAYER_SCORE or axis_evidence < MIN_AXIS_MARGIN:
-        return UpEstimate(fallback.up, "convention", 0.0, axis_evidence, 0.0)
+        return UpEstimate(fallback.up, "convention", 0.0, round(axis_evidence, 3), 0.0)
 
     sign = sign_cues(sample, direction, cell).combined()
     if abs(sign) < MIN_SIGN_EVIDENCE:
-        # Tie: keep the sign closest to the convention (+axis for coordinate axes).
+        # The axis is clear, its sign is not: take the direction closest to the
+        # convention, i.e. the positive axis (no scanning app writes a negative up axis).
         prior = axis_vector(convention)
         flip = float(direction @ prior) < 0 or (
             abs(float(direction @ prior)) < 1e-9 and float(direction.sum()) < 0
         )
         up = -direction if flip else direction
-        return UpEstimate(up + 0.0, "convention", 0.0, axis_evidence, abs(sign))
+        return UpEstimate(up + 0.0, "axis", 0.0, round(axis_evidence, 3), round(abs(sign), 3))
     up = direction if sign > 0 else -direction
     return UpEstimate(
         up + 0.0,

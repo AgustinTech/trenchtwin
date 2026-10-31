@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from trenchtwin.io import LOW_CONFIDENCE, Y_UP_TO_Z_UP, Scan, load_scan, write_cloud
+from trenchtwin.io import Y_UP_TO_Z_UP, Scan, load_scan, write_cloud
 from trenchtwin.io._orient import (
     MIN_POINTS,
     SNAP_DEG,
@@ -122,19 +122,69 @@ class TestEstimateUp:
         assert estimate.confidence == 0.0
         assert abs(estimate.up[1]) == 1.0  # the axis is right; only the sign is a guess
 
-    def test_spoil_heap_keeps_the_sign_but_lowers_confidence(self) -> None:
-        # A heap bigger than the trench, beside it: the volume cue points the wrong way,
-        # floor and walls still point the right way, and the confidence says it is close.
+    @pytest.mark.parametrize(
+        ("name", "params"),
+        [
+            # Phone scans rarely hold much ground: the floor is then the largest flat level.
+            ("ground rim 0.3 m", {"length": 8.0, "width": 1.0, "depth": 1.3, "ground_extent": 0.3}),
+            ("no ground at all", {"length": 8.0, "width": 1.0, "depth": 1.3, "ground_extent": 0.0}),
+            (
+                "house-connection pit",
+                {"length": 1.6, "width": 1.5, "depth": 1.2, "ground_extent": 0.8},
+            ),
+            ("deep and narrow", {"length": 8.0, "width": 0.5, "depth": 1.8, "ground_extent": 0.6}),
+        ],
+    )
+    @pytest.mark.parametrize("axis", ["y", "-y", "z", "-z"])
+    def test_sign_without_much_ground(self, name, params, axis) -> None:
+        cloud, _ = generate_trench(density=1200.0, seed=9, **params)
+        world = cloud.world - np.round(cloud.world.mean(axis=0), 1)
+        estimate = estimate_up(_as_file(world, axis), convention="y")
+        assert (estimate.method, estimate.label) == ("geometry", _label(axis)), name
+        assert estimate.confidence >= 0.8, name
+
+    def test_spoil_heap_does_not_flip_the_scan(self) -> None:
+        # A heap four times the excavated volume, beside the trench: its crest is no flat
+        # level, so it neither looks like a trench floor nor like one seen from below.
         world = _trench_with_heap(height=1.5, base=4.0)
-        cues = sign_cues(world - np.median(world, axis=0), np.array([0, 0, 1.0]), 0.13)
-        assert cues.volume is not None
-        assert cues.volume < 0
-        assert cues.walls is not None
-        assert cues.walls > 0.5
         for axis in ("y", "-y"):
             estimate = estimate_up(_as_file(world, axis), convention="y")
             np.testing.assert_array_equal(estimate.up, axis_vector(axis))
-            assert 0.0 < estimate.confidence < LOW_CONFIDENCE
+            assert estimate.method == "geometry"
+            assert estimate.confidence >= 0.8
+
+    def test_flat_topped_box_beside_the_trench_lowers_confidence(self) -> None:
+        # A parked van (flat roof, 2 m x 5 m, 2 m high) looks like a floor seen from below:
+        # the trench still wins, and the confidence says that something disagreed.
+        cloud, _, truth = generate_trench_labeled(
+            length=8.0, width=1.0, depth=1.3, ground_extent=4.0, density=900.0, seed=12
+        )
+        centre, axis, lateral = (np.asarray(truth[k]) for k in ("centre", "axis", "lateral"))
+        rng = np.random.default_rng(4)
+        s, t = rng.uniform(-2.5, 2.5, 9000), rng.uniform(-1.0, 1.0, 9000)
+        roof = centre + s[:, None] * axis + (2.5 + t)[:, None] * lateral
+        roof[:, 2] = truth["ground_z"] + 2.0
+        world = np.vstack([cloud.world, roof])
+        for file_axis in ("y", "-y"):
+            estimate = estimate_up(_as_file(world, file_axis), convention="y")
+            np.testing.assert_array_equal(estimate.up, axis_vector(file_axis))
+            assert 0.0 < estimate.sign_evidence < 0.9
+
+    def test_sign_cues_count_valleys_and_ridges(self, trench) -> None:
+        centred = trench - np.median(trench, axis=0)
+        up = sign_cues(centred, np.array([0.0, 0.0, 1.0]), 0.1)
+        down = sign_cues(centred, np.array([0.0, 0.0, -1.0]), 0.1)
+        # The floor (0.8 m x 5 m = 400 cells of 10 cm, minus edges) is a valley seen from
+        # above and a ridge seen from below; nothing else in the scene is either.
+        assert up.valleys > 200
+        assert up.ridges < 0.02 * up.valleys
+        assert (down.valleys, down.ridges) == (up.ridges, up.valleys)
+        assert up.combined() == pytest.approx(-down.combined())
+        assert up.combined() > 0.95
+
+
+def _label(axis: str) -> str:
+    return axis if axis.startswith("-") else "+" + axis
 
 
 def _trench_with_heap(height: float, base: float) -> FloatArray:
