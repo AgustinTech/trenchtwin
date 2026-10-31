@@ -85,6 +85,51 @@ def test_upload_obj_phone_scan_is_analysed_z_up(client: TestClient) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Download buttons: every one works, and every documented export has one
+# ---------------------------------------------------------------------------
+
+# Other encodings of the classified cloud the viewer offers as PLY (LAS needs laspy).
+_EXPORTS_NOT_OFFERED = {"classified.las", "classified.laz"}
+
+
+def _viewer_export_names() -> list[str]:
+    app_js = (VIEWER / "js" / "app.js").read_text()
+    block = re.search(r"const EXPORTS = \[(.*?)\n\];", app_js, re.S)
+    assert block, "EXPORTS list not found in viewer/js/app.js"
+    return re.findall(r"\['([\w.]+)',", block.group(1))
+
+
+def _documented_export_names() -> set[str]:
+    api_md = (Path(__file__).resolve().parents[1] / "docs" / "api.md").read_text()
+    table = re.search(r"### Export names\n\n(.*?)\n\n", api_md, re.S)
+    assert table, "export table not found in docs/api.md"
+    rows = [line.split("|")[1] for line in table.group(1).splitlines()[2:]]
+    return {name for cell in rows for name in re.findall(r"`([\w.]+)`", cell)}
+
+
+def test_viewer_download_buttons_are_served(client: TestClient) -> None:
+    names = _viewer_export_names()
+    assert len(names) == len(set(names)) >= 8
+    r = client.post("/api/scans/demo", json={"scenario": "basic"})
+    assert r.status_code == 202, r.text
+    scan_id = r.json()["id"]
+    assert _wait_done(client, scan_id)["status"] == "done"
+    for name in names:
+        resp = client.get(f"/api/scans/{scan_id}/exports/{name}")
+        assert resp.status_code == 200, f"{name}: {resp.status_code} {resp.text[:200]}"
+        assert resp.headers["content-disposition"].startswith("attachment"), name
+        assert resp.content, name
+
+
+def test_viewer_offers_every_documented_export() -> None:
+    """A new export in docs/api.md needs a download button (or a reason not to have one)."""
+    documented = _documented_export_names()
+    assert {"report.html", "drawing.dxf", "classified.ply"} <= documented
+    missing = documented - set(_viewer_export_names()) - _EXPORTS_NOT_OFFERED
+    assert not missing, f"add these to EXPORTS in viewer/js/app.js: {sorted(missing)}"
+
+
+# ---------------------------------------------------------------------------
 # Static assets: everything the viewer loads is served locally (offline)
 # ---------------------------------------------------------------------------
 
