@@ -10,10 +10,11 @@ import numpy as np
 import pytest
 from ezdxf.document import Drawing
 
+from trenchtwin.asbuilt import build_view
 from trenchtwin.core import analyze
 from trenchtwin.export import to_dxf
-from trenchtwin.export._dxf import DXF_LAYERS, SECTION_BLOCK, station_step
-from trenchtwin.model import Analysis, QACheck, Status
+from trenchtwin.export._dxf import DXF_LAYERS, SECTION_BLOCK, section_text_height, station_step
+from trenchtwin.model import Analysis, QACheck, Status, TrenchFrame, Utility
 from trenchtwin.synthetic import default_scene
 
 
@@ -187,3 +188,136 @@ def test_renders_with_ezdxf_drawing_addon(sample_doc: Drawing) -> None:
     out = backend.get_string(page)
     assert out.startswith("<?xml")
     assert out.count("<path") > 50
+
+
+# ---------------------------------------------------------------------------
+# Legibility: upright text, nothing drawn through labels, sized to the view
+# ---------------------------------------------------------------------------
+
+
+def _rotated(analysis: Analysis, deg: float) -> Analysis:
+    """The same trench turned by ``deg`` about the local origin (z up)."""
+    c, s_ = np.cos(np.radians(deg)), np.sin(np.radians(deg))
+    rot = np.array([[c, -s_, 0.0], [s_, c, 0.0], [0.0, 0.0, 1.0]])
+    g = analysis.geometry
+    f = analysis.frame
+    return dataclasses.replace(
+        analysis,
+        frame=TrenchFrame(origin=rot @ f.origin, u=rot @ f.u, v=rot @ f.v, w=f.w),
+        geometry=dataclasses.replace(g, outline=g.outline @ rot.T, centerline=g.centerline @ rot.T),
+        utilities=[
+            dataclasses.replace(u, axis_point=rot @ u.axis_point, direction=rot @ u.direction)
+            for u in analysis.utilities
+        ],
+    )
+
+
+def _reads_upright(rotation_deg: float) -> bool:
+    a = (rotation_deg + 180.0) % 360.0 - 180.0  # (-180, 180]
+    return -90.0 - 1e-6 < a <= 90.0 + 1e-6
+
+
+@pytest.mark.parametrize("heading", [0.0, 37.0, 90.0, 135.0, 180.0, 200.0, 270.0, 315.0])
+def test_every_text_reads_upright_for_any_heading(sample_analysis, heading: float) -> None:
+    doc = _read(to_dxf(_rotated(sample_analysis, heading)))
+    _audit_clean(doc)
+    texts = [e for e in doc.modelspace() if e.dxftype() == "TEXT"]
+    assert texts
+    assert all(_reads_upright(t.dxf.rotation) for t in texts), [
+        (t.dxf.text, t.dxf.rotation) for t in texts if not _reads_upright(t.dxf.rotation)
+    ]
+    for dim in doc.modelspace().query("DIMENSION"):
+        mtexts = [e for e in dim.get_geometry_block() if e.dxftype() == "MTEXT"]
+        assert len(mtexts) == 1
+        assert _reads_upright(mtexts[0].dxf.rotation), (heading, mtexts[0].dxf.rotation)
+
+
+def test_no_station_label_under_the_section_cut(sample_analysis) -> None:
+    """A-A is at station 6 (it cuts U1): the 0+006 label would be struck through."""
+    texts = _texts(_read(to_dxf(sample_analysis)).modelspace())
+    assert "0+006" not in texts
+    assert {"0+004", "0+008"} <= set(texts)
+
+
+def test_length_dimension_text_moves_off_the_section_cut(sample_analysis) -> None:
+    """Without pipes the cut goes to mid-length, exactly where the length is written."""
+    analysis = dataclasses.replace(sample_analysis, utilities=[])
+    view = build_view(analysis)
+    assert view.section.station == pytest.approx(10.0)
+    doc = _read(to_dxf(analysis))
+    (length_dim,) = [
+        d for d in doc.modelspace().query("DIMENSION") if abs(d.get_measurement() - 20.0) < 1e-6
+    ]
+    (mtext,) = [e for e in length_dim.get_geometry_block() if e.dxftype() == "MTEXT"]
+    station, offset = view.to_frame(np.array(mtext.dxf.insert)[:2] - view.offset[:2])
+    th = float(np.clip(0.012 * 20.0, 0.05, 0.5))
+    half_text = 0.5 * 0.68 * th * len("20.00 m")
+    assert abs(float(station) - 10.0) >= half_text  # the cut line clears the text
+    assert 0.0 < float(station) < 20.0  # still between the arrows
+    assert float(offset) > 0.6  # still on the dimension line beside the trench
+
+
+def test_width_text_outside_when_it_does_not_fit_between_arrows(sample_analysis) -> None:
+    doc = _read(to_dxf(sample_analysis))
+    view = build_view(sample_analysis)
+    (width_dim,) = [
+        d for d in doc.modelspace().query("DIMENSION") if abs(d.get_measurement() - 1.2) < 1e-6
+    ]
+    (mtext,) = [e for e in width_dim.get_geometry_block() if e.dxftype() == "MTEXT"]
+    _, offset = view.to_frame(np.array(mtext.dxf.insert)[:2] - view.offset[:2])
+    assert abs(float(offset)) > 0.6  # beyond the extension line at the trench edge
+
+
+def _with_longitudinal_pipe(analysis: Analysis, offset: float) -> Analysis:
+    pipe = Utility(
+        id="U9",
+        kind="pipe",
+        axis_point=np.array([10.0, offset, -1.4]),
+        direction=np.array([1.0, 0.0, 0.0]),
+        radius=0.055,
+        cover=1.29,
+        station=10.0,
+        crossing_angle_deg=0.0,
+        visible_length=18.0,
+        inliers=900,
+        rmse=0.003,
+        confidence=0.9,
+    )
+    return dataclasses.replace(analysis, utilities=[pipe])
+
+
+@pytest.mark.parametrize(("offset", "inside"), [(0.1, True), (0.35, False), (-0.35, False)])
+def test_pipe_label_goes_outside_when_it_does_not_fit_in_the_trench(
+    sample_analysis, offset: float, inside: bool
+) -> None:
+    analysis = _with_longitudinal_pipe(sample_analysis, offset)
+    view = build_view(analysis)
+    doc = _read(to_dxf(analysis))
+    (label,) = [e for e in doc.modelspace().query("TEXT") if e.dxf.text.startswith("U9 ")]
+    _, o = view.to_frame(np.array(label.dxf.align_point)[:2] - view.offset[:2])
+    if inside:
+        assert abs(float(o)) < 0.6
+    else:
+        assert abs(float(o)) > 0.6
+        assert np.sign(float(o)) == np.sign(offset)  # on the pipe's own side
+
+
+def test_section_block_text_is_sized_to_the_section(sample_analysis) -> None:
+    """A 20 m plan needs ~0.24 m text; a 3 m section block would drown in it."""
+    doc = _read(to_dxf(sample_analysis))
+    plan_heights = {round(t.dxf.height, 4) for t in doc.modelspace().query("TEXT")}
+    block_heights = {round(t.dxf.height, 4) for t in doc.blocks.get(SECTION_BLOCK).query("TEXT")}
+    view = build_view(sample_analysis)
+    th_sec = section_text_height(view, 0.244)
+    assert 0.1 < th_sec < 0.15
+    assert max(block_heights) <= 1.3 * th_sec + 1e-3  # section title: 1.3x
+    assert max(block_heights) < 0.55 * max(plan_heights)  # about half the plan's text
+    # Never larger than the plan's own text height on a small drawing.
+    assert section_text_height(view, 0.05) == 0.05
+
+
+def test_zero_offset_is_not_signed(sample_analysis) -> None:
+    texts = " ".join(_texts(_read(to_dxf(sample_analysis)).blocks.get(SECTION_BLOCK)))
+    assert "offset 0.00 m" in texts
+    assert "-0.00" not in texts
+    assert "+0.00" not in texts

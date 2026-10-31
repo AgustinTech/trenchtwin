@@ -26,7 +26,7 @@ from ezdxf.layouts import BaseLayout
 from trenchtwin.asbuilt import PipeView, SectionView, TrenchView, build_view, format_station
 from trenchtwin.model import Analysis, FloatArray, Status
 
-__all__ = ["DXF_LAYERS", "SECTION_BLOCK", "station_step", "to_dxf"]
+__all__ = ["DXF_LAYERS", "SECTION_BLOCK", "section_text_height", "station_step", "to_dxf"]
 
 #: Layer name -> (ACI colour, linetype, lineweight in 1/100 mm, description).
 DXF_LAYERS: dict[str, tuple[int, str, int, str]] = {
@@ -76,6 +76,32 @@ def _readable_deg(dx: float, dy: float) -> float:
 
 def _xy(p: FloatArray) -> tuple[float, float]:
     return float(p[0]), float(p[1])
+
+
+def _signed(value: float, decimals: int = 2) -> str:
+    """``+0.25`` / ``-0.28``; a value that rounds to zero is ``0.00`` (never ``-0.00``)."""
+    if round(value, decimals) == 0:
+        return f"{0.0:.{decimals}f}"
+    return f"{value:+.{decimals}f}"
+
+
+def _text_length(text: str, height: float) -> float:
+    """Generous estimate of the rendered length of single-line ``text`` (sans-serif font)."""
+    return 0.68 * height * len(text)
+
+
+def _upright(
+    p1: FloatArray, p2: FloatArray, distance: float
+) -> tuple[FloatArray, FloatArray, float]:
+    """Order the points of an aligned dimension so that its text never reads upside down.
+
+    ezdxf writes the text along p1 -> p2 and puts the dimension line ``distance`` to the
+    left of that direction; swapping the points and the sign keeps the same line.
+    """
+    dx, dy = float(p2[0] - p1[0]), float(p2[1] - p1[1])
+    if dx < -1e-9 or (abs(dx) <= 1e-9 and dy < 0):
+        return p2, p1, -distance
+    return p1, p2, distance
 
 
 class _Sheet:
@@ -194,10 +220,14 @@ def _plan(sheet: _Sheet, view: TrenchView, outline: FloatArray) -> None:
     rot = _readable_deg(float(view.u[0]), float(view.u[1]))
     step, decimals = station_step(L, 0.8 * th)
     label_o = -(view.half_lateral + 1.8 * th)
+    sa = view.section.station
     for s in np.arange(0.0, L + 1e-6, step):
         sheet.line(w(s, -0.6 * th), w(s, 0.6 * th), "TT_STATIONS")
+        label = format_station(float(s), decimals)
+        if abs(s - sa) < 0.5 * _text_length(label, 0.8 * th) + 0.3 * th:
+            continue  # the section cut line would run through it; A-A names the station
         sheet.text(
-            format_station(float(s), decimals),
+            label,
             w(s, label_o),
             layer="TT_STATIONS",
             height=0.8 * th,
@@ -212,7 +242,6 @@ def _plan(sheet: _Sheet, view: TrenchView, outline: FloatArray) -> None:
 
     # Section cut line A-A with its letters outside the trench.
     # The letters sit beyond the station labels (-v) and the length dimension (+v).
-    sa = view.section.station
     hl = view.half_lateral
     sheet.line(w(sa, -(hl + 3.3 * th)), w(sa, hl + 4.9 * th), "TT_SECTION_MARK")
     for o in (-(hl + 4.3 * th), hl + 5.8 * th):
@@ -228,25 +257,68 @@ def _plan(sheet: _Sheet, view: TrenchView, outline: FloatArray) -> None:
     # Dimensions: length along the left (+v) side, top width before station 0.
     lo, _ = view.station_range
     if L > 1e-3:
-        sheet.layout.add_aligned_dim(
-            p1=w(0.0, wt2),
-            p2=w(L, wt2),
-            distance=view.half_lateral - wt2 + 3.0 * th,
-            text="<> m",
-            dimstyle=_DIMSTYLE,
-            override=_dim_override(th),
-            dxfattribs={"layer": "TT_DIMENSIONS"},
-        ).render()
+        _aligned_dim(
+            sheet,
+            view.world_xy(0.0, wt2),
+            view.world_xy(L, wt2),
+            view.half_lateral - wt2 + 3.0 * th,
+            keep_clear_of=view.world_xy(sa, wt2),
+        )
     if wt2 > 1e-3:
-        sheet.layout.add_aligned_dim(
-            p1=w(0.0, -wt2),
-            p2=w(0.0, wt2),
-            distance=(0.0 - lo) + 3.0 * th,
-            text="<> m",
-            dimstyle=_DIMSTYLE,
-            override=_dim_override(th),
-            dxfattribs={"layer": "TT_DIMENSIONS"},
-        ).render()
+        _aligned_dim(
+            sheet,
+            view.world_xy(0.0, -wt2),
+            view.world_xy(0.0, wt2),
+            (0.0 - lo) + 3.0 * th,
+        )
+
+
+def _aligned_dim(
+    sheet: _Sheet,
+    p1: FloatArray,
+    p2: FloatArray,
+    distance: float,
+    *,
+    keep_clear_of: FloatArray | None = None,
+) -> None:
+    """Aligned dimension of p1-p2, its line ``distance`` to the left of p1 -> p2.
+
+    The text always reads upright. With ``keep_clear_of`` (a point on the measured line,
+    e.g. where the section cut crosses it) the text is moved along the dimension line
+    so that the cut line does not run through it.
+    """
+    th = sheet.th
+    a, b, dist = _upright(np.asarray(p1, float), np.asarray(p2, float), distance)
+    dim = sheet.layout.add_aligned_dim(
+        p1=_xy(a),
+        p2=_xy(b),
+        distance=dist,
+        text="<> m",
+        dimstyle=_DIMSTYLE,
+        override=_dim_override(th),
+        dxfattribs={"layer": "TT_DIMENSIONS"},
+    )
+    length = float(np.linalg.norm(b - a))
+    if length > 1e-9:
+        d = (b - a) / length
+        text_len = _text_length(f"{length:.2f} m", th)
+        half = 0.5 * text_len + 0.5 * th
+        t_new: float | None = None
+        if text_len + 2.0 * 0.8 * th > length:
+            # No room between the arrows: write it beyond the end, as drafters do.
+            t_new = length + 0.5 * text_len + 0.8 * th
+        elif keep_clear_of is not None:
+            t_cut = float((np.asarray(keep_clear_of, float) - a) @ d)
+            if abs(t_cut - 0.5 * length) < half:
+                fits = [t for t in (t_cut - half, t_cut + half) if half <= t <= length - half]
+                if fits:
+                    t_new = min(fits, key=lambda t: abs(t - 0.5 * length))
+        if t_new is not None:
+            left = np.array([-d[1], d[0]])
+            # Where ezdxf would put it (above the line: dimtad=1), shifted along the line.
+            at = a + d * t_new + left * (dist + 0.25 * th + 0.5 * th)
+            dim.set_location(_xy(at), leader=False)
+    dim.render()
 
 
 def station_step(length: float, text_height: float) -> tuple[float, int]:
@@ -282,10 +354,22 @@ def _plan_pipe(sheet: _Sheet, view: TrenchView, p: PipeView, avoid_station: floa
         nrm = np.array([-d[1], d[0]])
         s_q1, s_q3 = (p.s0 + t * (p.s1 - p.s0) for t in (0.25, 0.75))
         t = 0.25 if abs(s_q1 - avoid_station) >= abs(s_q3 - avoid_station) else 0.75
-        side = 1.0 if float(nrm @ view.v) * (1.0 if p.o_mid >= 0 else -1.0) >= 0 else -1.0
+        sign = 1.0 if p.o_mid >= 0 else -1.0
+        side = 1.0 if float(nrm @ view.v) * sign >= 0 else -1.0
+        at = a + t * (b - a) + side * nrm * (p.radius + 0.75 * th)
+        reach = abs(p.o_mid) + p.radius + 0.75 * th + 0.4 * th  # outer edge of the label
+        if reach > 0.5 * view.width_top - 0.1 * th:
+            # Too narrow inside the trench: just outside the top edge. A pipe near the axis
+            # is labelled on the +v side, which has more room (the station labels are on
+            # -v); otherwise on its own side, clear of the station labels.
+            s_at = p.s0 + t * (p.s1 - p.s0)
+            if p.o_mid > -0.25 * view.width_top:
+                at = view.world_xy(s_at, view.half_lateral + 1.2 * th)
+            else:
+                at = view.world_xy(s_at, -(view.half_lateral + 0.65 * th))
         sheet.text(
             label,
-            _xy(a + t * (b - a) + side * nrm * (p.radius + 0.75 * th)),
+            _xy(at),
             height=0.8 * th,
             rotation=_readable_deg(float(d[0]), float(d[1])),
             align=TextEntityAlignment.MIDDLE_CENTER,
@@ -341,8 +425,23 @@ def _north_arrow(sheet: _Sheet, at: tuple[float, float], georeferenced: bool) ->
 # ---------------------------------------------------------------------------
 
 
+def section_text_height(view: TrenchView, plan_height: float) -> float:
+    """Text height of the section block: sized to the section, never above the plan's.
+
+    The section is drawn 1:1 like the plan (so it measures true in CAD), but it is far
+    smaller than a long plan; text sized for the plan would bury it.
+    """
+    wt2 = 0.5 * view.width_top
+    x_reach = max(wt2, view.half_lateral) + max(0.6, 0.6 * view.width_top)
+    extent = max(2.0 * x_reach, view.section.depth + 1.0)
+    return float(min(plan_height, max(0.045 * extent, 0.02)))
+
+
 def _section_block(doc: Drawing, view: TrenchView, th: float) -> None:
-    """Block in section coordinates: x = -offset (looking up-station), y = z - ground on axis."""
+    """Block in section coordinates: x = -offset (looking up-station), y = z - ground on axis.
+
+    ``th`` is the section's own text height (:func:`section_text_height`).
+    """
     blk = doc.blocks.new(name=SECTION_BLOCK)
     sheet = _Sheet(blk, th)
     sec: SectionView = view.section
@@ -417,7 +516,7 @@ def _section_block(doc: Drawing, view: TrenchView, th: float) -> None:
         y -= 1.3 * th
         if p.spans_station(sec.station):
             o, _ = p.at_station(sec.station)
-            where = f"offset {o:+.2f} m, cut by A-A"
+            where = f"offset {_signed(o)} m, cut by A-A"
         else:
             where = f"at {format_station(p.s_mid)}, not cut by A-A"
         sheet.text(
@@ -608,7 +707,7 @@ def to_dxf(analysis: Analysis, *, title: str | None = None) -> str:
 
     _plan(sheet, view, np.asarray(analysis.geometry.outline, dtype=np.float64))
     plan_box = bbox.extents(msp)
-    _section_block(doc, view, th)
+    _section_block(doc, view, section_text_height(view, th))
     blk_box = bbox.extents(doc.blocks.get(SECTION_BLOCK))
     margin = 6.0 * th
     if plan_box.has_data and blk_box.has_data:
