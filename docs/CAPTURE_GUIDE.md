@@ -93,7 +93,8 @@ trenchtwin process scan.xyz --out out/scan --up-axis=-z      # negative axes nee
 trench can have (10 km long, 1 mm deep) is rejected with a message naming the option to set,
 instead of producing numbers.
 
-With control points (local `x, y, z` in TrenchTwin's z-up metre frame, as the viewer shows them):
+With control points (local `x, y, z` in TrenchTwin's z-up metre frame, as in the `classified.ply` of a run
+without control points):
 
 ```bash
 trenchtwin process scan.ply --out out/scan --crs EPSG:25832 --control-points marks.csv
