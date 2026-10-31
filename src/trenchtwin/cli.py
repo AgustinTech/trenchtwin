@@ -22,11 +22,12 @@ def _cmd_demo(args: argparse.Namespace) -> None:
         utilities_csv,
     )
     from trenchtwin.io import write_cloud
-    from trenchtwin.report import render_html
+    from trenchtwin.report import render_html, render_pdf
     from trenchtwin.synthetic import default_scene
+    from trenchtwin.truth import compare_to_truth, format_truth_table
 
     print("Generating synthetic demo scene…")
-    cloud, _ = default_scene()
+    cloud, truth = default_scene()
     print(f"  {len(cloud):,} points")
 
     config = AnalysisConfig()
@@ -45,6 +46,9 @@ def _cmd_demo(args: argparse.Namespace) -> None:
 
     (out / "report.html").write_text(render_html(result, title=f"TrenchTwin — {name}"))
     print("  report.html")
+
+    (out / "report.pdf").write_bytes(render_pdf(result, title=name))
+    print("  report.pdf")
 
     (out / "analysis.json").write_text(json.dumps(analysis_to_dict(result), indent=2))
     print("  analysis.json")
@@ -87,6 +91,9 @@ def _cmd_demo(args: argparse.Namespace) -> None:
     total_ms = result.timings_ms.get("total", 0)
     print(f"  Timing:     {total_ms:.0f} ms")
 
+    print("\nMeasured vs. ground truth (synthetic scene):")
+    print(format_truth_table(compare_to_truth(result, truth)))
+
 
 def _cmd_process(args: argparse.Namespace) -> None:
     from trenchtwin.config import AnalysisConfig
@@ -100,7 +107,7 @@ def _cmd_process(args: argparse.Namespace) -> None:
         utilities_csv,
     )
     from trenchtwin.io import CloudFormatError, read_cloud, write_cloud
-    from trenchtwin.report import render_html
+    from trenchtwin.report import render_html, render_pdf
 
     path = Path(args.file)
     if not path.exists():
@@ -134,6 +141,7 @@ def _cmd_process(args: argparse.Namespace) -> None:
     name = path.stem
 
     (out / "report.html").write_text(render_html(result, title=f"TrenchTwin — {name}"))
+    (out / "report.pdf").write_bytes(render_pdf(result, title=name))
     (out / "analysis.json").write_text(json.dumps(analysis_to_dict(result), indent=2))
     (out / "trench.geojson").write_text(json.dumps(to_geojson(result), indent=2))
     (out / "drawing.dxf").write_text(to_dxf(result))

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -37,6 +38,7 @@ def demo_out(tmp_path_factory: pytest.TempPathFactory) -> object:
 def test_demo_writes_all_outputs(demo_out: object) -> None:
     expected = [
         "report.html",
+        "report.pdf",
         "analysis.json",
         "trench.geojson",
         "drawing.dxf",
@@ -179,3 +181,37 @@ def test_report_no_coordinates_block_without_crs(sample_analysis) -> None:
     # Report is local-coordinate based; CRS absence must not leak a transform
     assert "EPSG" not in html
     assert np.all(np.asarray(sample_analysis.geometry.centerline) < 1000)
+
+
+def test_demo_pdf_is_a_pdf(demo_out: object) -> None:
+    pdf = (demo_out / "report.pdf").read_bytes()  # type: ignore[attr-defined]
+    assert pdf.startswith(b"%PDF-")
+    assert pdf.rstrip().endswith(b"%%EOF")
+
+
+def test_demo_prints_measured_vs_truth_table(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    main(["demo", "--out", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert "Measured vs. ground truth" in out
+    table = out[out.index("Measured vs. ground truth") :]
+    for metric in ("Length (m)", "Mean depth (m)", "Volume, gross (m³)", "Pipes detected"):
+        assert metric in table
+    # The demo scene has two pipes (DN110, DN160); both must be matched, none missed.
+    assert "Missed pipe" not in table
+    assert "U1 diameter (mm)" in table
+    assert "U2 diameter (mm)" in table
+    assert "-0.000" not in table
+
+
+def test_process_writes_pdf_report(tmp_path: Path) -> None:
+    from trenchtwin.io import write_cloud
+    from trenchtwin.synthetic import default_scene
+
+    cloud, _ = default_scene()
+    src = tmp_path / "scan.ply"
+    write_cloud(cloud, src)
+    out = tmp_path / "out"
+    main(["process", str(src), "--out", str(out)])
+    assert (out / "report.pdf").read_bytes().startswith(b"%PDF-")
