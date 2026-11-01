@@ -6,9 +6,14 @@ height above the frame origin (ground level at the trench centre).
 
 Design notes
 ------------
-* **Each side wall is fitted on its own** (``v = a + b h``, trimmed least squares) from points at
-  mid height (15-85 % of the local depth) in a lateral window that scales with the trench width,
-  so the opposite wall never enters the fit, from 0.25 m slot trenches to 3 m wide pits.
+* **Each side wall is fitted on its own** as a plane ``v = a + b h + c u`` from the points on
+  its side of the axis, so the opposite wall never enters the fit, from 0.25 m slot trenches
+  to 3 m wide pits. Nothing is seen behind a wall, so its seed is the outermost dense layer of
+  mid-height points (15-85 % of the local depth) in cells along the axis and up the wall, in a
+  frame sheared until the wall is vertical and parallel to the axis there (a pipe flank beside
+  the wall, a 45 deg batter or a slightly turned detector axis cannot move it). The final
+  plane is a trimmed fit around the wall's measured relief, so a rough wall is averaged, not
+  enveloped. The drift ``c`` of the two walls turns the frame onto them.
 * **The floor is measured between the walls, not in a fixed central strip.** Floor candidates are
   inset from each fitted wall by its own noise and exclude the neighbourhood of every detected
   pipe, so a pipe lying on the centre line of a narrow trench leaves the floor on both of its
@@ -59,6 +64,18 @@ _MIN_WALL_BINS = 4
 #: outermost layer must reach (a wall behind a denser pipe flank still counts).
 _MIN_BIN_POINTS = 8
 _OUTER_PEAK_FRACTION = 0.3
+#: Passes of the wall seed: each measures the outer layer in a frame sheared by the batter and
+#: drift of the previous one (the first assumes a vertical wall parallel to the axis).
+_WALL_SEED_PASSES = 3
+#: Along-axis slabs of the wall cells: at least this long (m), about this many points per cell
+#: on average, and at most this many slabs.
+_WALL_SLAB = 0.3
+_WALL_CELL_POINTS = 40
+_MAX_WALL_SLABS = 24
+#: Thin slabs that follow the relief of a wall along the axis: at least this long (m) and about
+#: this many points each.
+_WALL_FINE_SLAB = 0.05
+_WALL_SLAB_POINTS = 60
 #: Minimum floor points for a station to count as measured.
 _MIN_STATION_POINTS = 5
 #: The floor layer is the lowest height bin reaching this fraction of the densest one (and
@@ -143,12 +160,18 @@ class GroundModel:
 
 @dataclass(frozen=True, slots=True)
 class WallLine:
-    """Side wall ``v = a + b h`` in the trench frame; ``n == 0`` marks a fallback (not fitted)."""
+    """Side wall ``v = a + b h`` in the trench frame; ``n == 0`` marks a fallback (not fitted).
+
+    ``c`` is the lateral drift ``dv/du`` of the fitted wall plane: the angle (``atan c``) at
+    which the wall runs against the frame axis. It is measured to align the frame with the
+    walls and is not part of :meth:`at`.
+    """
 
     a: float
     b: float
     sigma: float
     n: int
+    c: float = 0.0
 
     def at(self, h: np.ndarray | float) -> np.ndarray:
         """Lateral position of the wall at height ``h``."""
@@ -290,51 +313,98 @@ def _repeated_median_line(x: np.ndarray, y: np.ndarray) -> tuple[float, float]:
     return float(np.median(y - b * x)), b
 
 
-def _outer_layer(
-    s: np.ndarray, h: np.ndarray, rel: np.ndarray, reach: float, bin_w: float, gate: float
-) -> tuple[np.ndarray, np.ndarray]:
-    """Outermost dense layer of ``s`` (outward distance) in each wall height bin.
+def _outer_cells(t: np.ndarray, cell: np.ndarray, n_cells: int, bin_w: float) -> np.ndarray:
+    """Position of the outermost dense layer of ``t`` (outward distance, ``>= 0``) per cell.
 
-    Returns ``(height, position)`` for the ``_WALL_BINS`` bins of ``rel`` across
-    :data:`_WALL_FRAC` (NaN where a bin has too few points or no layer): the median height of
-    the bin's points and the position of its outer layer. In each bin the smoothed histogram
-    of ``s`` is walked from the outside in to the first bin reaching
-    :data:`_OUTER_PEAK_FRACTION` of the bin's highest one, then a few median steps within
-    ``gate`` settle on that layer.
+    In each cell the smoothed histogram of ``t`` is walked from the outside in to the first bin
+    reaching :data:`_OUTER_PEAK_FRACTION` of the cell's highest one (so a wall behind a denser
+    pipe flank still counts, and stray points behind the wall never do); a few mean-shift steps
+    with a flat kernel of one bin settle on that layer. NaN where a cell holds fewer than
+    :data:`_MIN_BIN_POINTS` points or has no layer. Vectorised over all cells.
     """
-    lo, hi = _WALL_FRAC
-    k = np.clip(((rel - lo) / (hi - lo) * _WALL_BINS).astype(np.intp), 0, _WALL_BINS - 1)
-    n_s = max(1, math.ceil(reach / bin_w))
-    j = np.clip((s / bin_w).astype(np.intp), 0, n_s - 1)
-    hist = np.bincount(k * n_s + j, minlength=_WALL_BINS * n_s).reshape(_WALL_BINS, n_s)
+    n_t = max(1, math.ceil(float(t.max()) / bin_w) + 1) if t.size else 1
+    j = np.minimum((t / bin_w).astype(np.intp), n_t - 1)
+    hist = np.bincount(cell * n_t + j, minlength=n_cells * n_t).reshape(n_cells, n_t)
     sm = 2 * hist
     sm[:, 1:] += hist[:, :-1]
     sm[:, :-1] += hist[:, 1:]
-    h_bin = np.full(_WALL_BINS, np.nan)
-    pos = np.full(_WALL_BINS, np.nan)
-    order = np.argsort(k, kind="stable")
-    bounds = np.searchsorted(k[order], np.arange(_WALL_BINS + 1))
-    for b in range(_WALL_BINS):
-        if bounds[b + 1] - bounds[b] < _MIN_BIN_POINTS:
-            continue
-        row = sm[b]
-        dense = np.flatnonzero(row >= max(_OUTER_PEAK_FRACTION * row.max(), 5))
-        if dense.size == 0:
-            continue
-        idx = order[bounds[b] : bounds[b + 1]]
-        sb = s[idx]
-        m = (dense[-1] + 0.5) * bin_w
-        for _ in range(4):
-            sel = np.abs(sb - m) < gate
-            if int(sel.sum()) < 3:
-                break
-            m = float(np.median(sb[sel]))
-        pos[b] = m
-        h_bin[b] = float(np.median(h[idx]))
-    return h_bin, pos
+    dense = sm >= np.maximum(_OUTER_PEAK_FRACTION * sm.max(axis=1), 5)[:, None]
+    has = dense.any(axis=1) & (np.bincount(cell, minlength=n_cells) >= _MIN_BIN_POINTS)
+    m = (n_t - 0.5 - np.argmax(dense[:, ::-1], axis=1)) * bin_w
+    for _ in range(4):
+        d = t - m[cell]
+        sel = np.abs(d) < bin_w
+        n_sel = np.bincount(cell[sel], minlength=n_cells)
+        shift = np.bincount(cell[sel], weights=d[sel], minlength=n_cells)
+        m = m + np.where(n_sel >= 3, shift / np.maximum(n_sel, 1), 0.0)
+    return np.where(has, m, np.nan)
+
+
+def _nanmedian_rows(x: np.ndarray) -> np.ndarray:
+    """Median of each row ignoring NaN (NaN for an all-NaN row), without the warning."""
+    out = np.full(x.shape[0], np.nan)
+    ok = np.isfinite(x).any(axis=1)
+    if ok.any():
+        out[ok] = np.nanmedian(x[ok], axis=1)
+    return out
+
+
+def _two_way_plane(
+    pos: np.ndarray, hk: np.ndarray, uk: np.ndarray
+) -> tuple[float, float, float] | None:
+    """Robust plane ``pos = a + b h + c u`` through a (height bin x slab) grid of positions.
+
+    Median-polish style: ``c`` is a repeated-median line through the slab medians of
+    ``pos - b h``, then ``(a, b)`` one through the height-bin medians of ``pos - c u``. A row
+    or column that is wrong as a whole (the flank of a large pipe filling the lower bins, a
+    stretch of wall hidden by spoil) is outvoted, not averaged in. ``None`` when fewer than
+    :data:`_MIN_WALL_BINS` height bins hold a position.
+    """
+    ok = np.isfinite(pos)
+    rows = np.flatnonzero(ok.sum(axis=1) > 0)
+    if rows.size < _MIN_WALL_BINS:
+        return None
+    hk = np.where(ok, hk, np.nan)
+    uk = np.where(ok, uk, np.nan)
+    cols = np.flatnonzero(ok.sum(axis=0) >= 2)
+    h_row = _nanmedian_rows(hk)[rows]
+    u_col = _nanmedian_rows(uk.T)[cols]
+    a = b = c = 0.0
+    for _ in range(3):
+        if cols.size >= 2 and float(np.ptp(u_col)) > 0.0:
+            _, c = _repeated_median_line(u_col, _nanmedian_rows((pos - b * hk).T)[cols])
+        a, b = _repeated_median_line(h_row, _nanmedian_rows(pos - c * uk)[rows])
+    return a, b, c
+
+
+def _robust_plane(
+    h: np.ndarray, u: np.ndarray, y: np.ndarray, iters: int = 4
+) -> tuple[float, float, float, float]:
+    """``y = a + b h + c u`` by iteratively trimmed least squares; returns ``(a, b, c, sigma)``.
+
+    The plane counterpart of :func:`robust_line` (same trimming at ``max(3 sigma, 4 mm)``),
+    solved on centred coordinates so it stays well conditioned at any offset.
+    """
+    h0, u0 = float(np.mean(h)), float(np.mean(u))
+    design = np.column_stack([np.ones(h.size), h - h0, u - u0])
+    keep = np.ones(h.size, dtype=bool)
+    coef = np.array([float(np.median(y)), 0.0, 0.0])
+    sigma = 1e-4
+    for _ in range(iters):
+        sol, *_ = np.linalg.lstsq(design[keep], y[keep], rcond=None)
+        coef = sol
+        res = y - design @ coef
+        sigma = float(1.4826 * np.median(np.abs(res[keep])))
+        new_keep = np.abs(res) < max(3.0 * sigma, 0.004)
+        if int(new_keep.sum()) < 10:
+            break
+        keep = new_keep
+    a = float(coef[0] - coef[1] * h0 - coef[2] * u0)
+    return a, float(coef[1]), float(coef[2]), max(sigma, 1e-4)
 
 
 def _fit_side_wall(
+    u: np.ndarray,
     v: np.ndarray,
     h: np.ndarray,
     rel: np.ndarray,
@@ -343,34 +413,89 @@ def _fit_side_wall(
     side: float,
     reach: float,
     noise: float,
+    core_half: float,
 ) -> WallLine | None:
-    """One side wall ``v = a + b h`` from the outer envelope of the trench interior.
+    """One side wall ``v = a + b h (+ c u)`` from the outer envelope of the trench interior.
 
     Nothing is seen behind a wall: at every height the wall is the outermost dense layer of
     points on its side, whatever lies inside the trench (a pipe flank next to the wall, a pipe
-    crossing at mid height, debris). The outer layer is found in each of a few height bins of
-    the mid-height band, a repeated-median line through those positions seeds the wall, and a
-    trimmed least-squares fit over every point of the full height within a noise gate of the
-    seed gives the final line. The gate follows the spread of the points *behind* the seed
-    line (only wall noise lies there), so a pipe a few centimetres inside the wall stays out.
+    crossing at mid height, debris). The mid-height band on this side is cut into cells (a few
+    height bins times slabs along the axis), the outer layer is located in each cell, and a
+    robust two-way fit through the cell positions (:func:`_two_way_plane`) seeds the wall
+    plane. The cells are taken in a frame sheared by the seed of the previous pass, so in the
+    end the wall is vertical and parallel to the axis in that frame: the outer layer of a
+    cell is then the wall itself, not the outer edge of a slanted strip of it (half a bin
+    height times the batter further out, 6 cm for a 45 deg wall) or of a wall the detector's
+    axis is slightly turned against (both walls 2-4 cm out over an 11 m trench at 0.5 deg).
+
+    A trimmed least-squares plane over every point of the full height within a gate of the
+    seed gives the final wall. The gate follows the spread of the points *behind* the seed
+    (only the wall itself lies there: its noise and roughness), so a pipe a few centimetres
+    inside a smooth wall stays out while a rough wall is averaged and not enveloped.
+    The returned line carries the plane's lateral drift ``c`` (``dv/du``) for the frame.
     """
     s = side * v
-    on_side = band & (s > 0.0) & (s < reach)
-    gate0 = max(0.015, 3.0 * noise)
-    hk, pos = _outer_layer(
-        s[on_side], h[on_side], rel[on_side], reach, max(0.01, 2.0 * noise), gate0
-    )
-    ok = np.isfinite(pos)
-    if int(ok.sum()) < _MIN_WALL_BINS:
+    on = np.flatnonzero(band & (s > 0.0) & (s < reach))
+    if on.size < _MIN_WALL_POINTS:
         return None
-    a0, b0 = _repeated_median_line(hk[ok], pos[ok])
+    s_on, h_on, u_on = s[on], h[on], u[on]
+    lo, hi = _WALL_FRAC
+    k = np.clip(((rel[on] - lo) / (hi - lo) * _WALL_BINS).astype(np.intp), 0, _WALL_BINS - 1)
+    n_slab = int(
+        np.clip(
+            on.size // (_WALL_BINS * _WALL_CELL_POINTS),
+            1,
+            max(1, min(_MAX_WALL_SLABS, int(2.0 * core_half / _WALL_SLAB))),
+        )
+    )
+    slab = np.clip(((u_on + core_half) / (2.0 * core_half) * n_slab).astype(np.intp), 0, n_slab - 1)
+    cell = k * n_slab + slab
+    n_cells = _WALL_BINS * n_slab
+    cnt = np.maximum(np.bincount(cell, minlength=n_cells), 1)
+    hk = (np.bincount(cell, weights=h_on, minlength=n_cells) / cnt).reshape(_WALL_BINS, n_slab)
+    uk = (np.bincount(cell, weights=u_on, minlength=n_cells) / cnt).reshape(_WALL_BINS, n_slab)
+    a0, b0, c0 = 0.0, 0.0, 0.0
+    for _ in range(_WALL_SEED_PASSES):
+        stretch = math.sqrt(1.0 + b0 * b0)  # lateral thickness of a wall layer of normal noise
+        t = s_on - b0 * h_on - c0 * u_on
+        t0 = float(np.min(t))
+        pos = _outer_cells(t - t0, cell, n_cells, max(0.01, 2.0 * noise * stretch)) + t0
+        plane = _two_way_plane(pos.reshape(_WALL_BINS, n_slab), hk, uk)
+        if plane is None:
+            return None
+        da, db, dc = plane
+        a0, b0, c0 = da, b0 + db, c0 + dc
+        if abs(db) < 0.005 and abs(dc) * core_half < 0.005:
+            break
+    stretch = math.sqrt(1.0 + b0 * b0)
+    bin_w = max(0.01, 2.0 * noise * stretch)
+    # The wall's own relief along the axis (a rough or wavy face): the outer layer of thin
+    # slabs over the whole band height, in the frame where the seed plane is vertical and
+    # parallel to the axis. Gating around this local surface instead of the plane keeps the
+    # hollows of a rough wall in the final fit (a plane gated on the bumps envelopes it).
+    t = s_on - b0 * h_on - c0 * u_on
+    t0 = float(np.min(t))
+    n_fine = int(
+        np.clip(on.size // _WALL_SLAB_POINTS, 1, max(1, int(2.0 * core_half / _WALL_FINE_SLAB)))
+    )
+    fine = np.clip(((u_on + core_half) / (2.0 * core_half) * n_fine).astype(np.intp), 0, n_fine - 1)
+    local = _outer_cells(t - t0, fine, n_fine, bin_w) + t0 - a0
+    seen = np.isfinite(local)
+    centres = -core_half + (np.arange(n_fine) + 0.5) * (2.0 * core_half / n_fine)
     cand = np.flatnonzero(full & (s > 0.0))
-    res = s[cand] - (a0 + b0 * h[cand])
+    res = s[cand] - (a0 + b0 * h[cand] + c0 * u[cand])
+    if int(seen.sum()) >= 2:
+        res = res - np.interp(u[cand], centres[seen], local[seen])
     behind = res[(res > 0.0) & (res < 0.1)]
     spread = 1.4826 * float(np.median(behind)) if behind.size >= _MIN_WALL_POINTS else noise
-    gate = max(0.012, 3.0 * spread, 3.0 * noise)
+    gate = max(0.012, 3.0 * spread, 3.0 * noise * stretch)
     near = cand[np.abs(res) < gate]
-    return _fit_one_wall(v[near], h[near])
+    if near.size < _MIN_WALL_POINTS or float(np.ptp(h[near])) < _MIN_WALL_SPAN:
+        return None
+    a, b, c, sigma = _robust_plane(h[near], u[near], v[near])
+    if not (math.isfinite(a) and math.isfinite(b) and math.isfinite(c)):
+        return None
+    return WallLine(a=a, b=b, sigma=sigma, n=int(near.size), c=c)
 
 
 def fit_walls(
@@ -383,9 +508,10 @@ def fit_walls(
 ) -> tuple[WallLine, WallLine]:
     """Fit the left (+v) and right (-v) side walls independently.
 
-    Each wall is the outer envelope of the points on its own side of the axis (see
-    :func:`_fit_side_wall`), so neither the opposite wall nor anything inside the trench enters
-    its fit, from 0.25 m slot trenches to 3 m wide pits and battered walls.
+    Each wall is seeded on the outer layer of the points on its own side of the axis and
+    fitted around its own relief (see :func:`_fit_side_wall`), so neither the opposite wall
+    nor anything inside the trench enters its fit, from 0.25 m slot trenches to 3 m wide pits,
+    and from vertical walls to 45 deg batters.
 
     Args:
         suv: (N, 3) points in the trench frame ``(u, v, h)``.
@@ -394,11 +520,10 @@ def fit_walls(
         width, length: detector footprint; they bound the search, they do not place the walls.
 
     Returns:
-        ``(left, right)``. A wall that cannot be fitted (too few points, too little height
-        span, implausible batter) falls back to a vertical line through the detector's wall
-        position with ``n == 0`` and the ground noise as its sigma. The detector measures the
-        walls at mid depth, so for a wall of constant batter that line still gives the true
-        mean width and cross-section area (and volume); only the batter is lost.
+        ``(left, right)``, each with the lateral drift ``c`` of its plane. A wall that cannot
+        be fitted (too few points, too little height span, implausible batter) falls back to
+        a vertical line at half the detector's width with ``n == 0`` and the ground noise as
+        its sigma; the pipeline reports it.
     """
     u, v, h = suv[:, 0], suv[:, 1], suv[:, 2]
     corner = min(0.25, 0.2 * length)
@@ -419,7 +544,9 @@ def fit_walls(
     reach = width / 2 + 0.3 + _MAX_WALL_BATTER * 0.5 * (hi - lo) * max(depth, 0.0)
     out: list[WallLine] = []
     for side in (1.0, -1.0):
-        line = _fit_side_wall(v, h, rel, band, full, side, reach, ground.sigma)
+        line = _fit_side_wall(
+            u, v, h, rel, band, full, side, reach, ground.sigma, length / 2 - corner
+        )
         ok = line is not None and abs(line.b) <= _MAX_WALL_BATTER and side * line.a > 0.0
         if ok and line is not None:
             out.append(line)
@@ -603,13 +730,13 @@ def _lowest_layer(z: np.ndarray, noise: float) -> float:
     k_pt = ((z - lo) / bw).astype(np.intp)
     hist = np.bincount(k_pt).astype(np.float64)
     sm = np.convolve(hist, [1.0, 2.0, 3.0, 2.0, 1.0], mode="same")
-    above = np.flatnonzero(sm >= max(_LAYER_FRACTION * float(sm.max()), _LAYER_MIN_COUNT))
+    above = np.flatnonzero(sm >= max(_LAYER_FRACTION * float(np.max(sm)), _LAYER_MIN_COUNT))
     if above.size == 0:
         return float("nan")
     k = int(above[0])
     while True:
         ahead = sm[k + 1 : k + 4]
-        if ahead.size == 0 or float(ahead.max()) <= sm[k]:
+        if ahead.size == 0 or float(np.max(ahead)) <= sm[k]:
             break
         k = k + 1 + int(np.argmax(ahead))
     return _layer_mean(z, lo + (k + 0.5) * bw, noise)

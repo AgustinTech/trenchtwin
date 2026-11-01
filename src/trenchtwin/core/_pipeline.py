@@ -44,6 +44,10 @@ from trenchtwin.model import (
 _LOG = logging.getLogger(__name__)
 __all__ = ["AnalysisError", "run_pipeline"]
 
+#: Largest mean lateral drift ``dv/du`` of the fitted side walls left uncorrected (2e-4 is
+#: 2 mm over 10 m); above it the frame is turned onto the walls and they are fitted again.
+_MAX_AXIS_DRIFT = 2e-4
+
 
 class AnalysisError(ValueError):
     """Cloud cannot be turned into an analysis (bad input or no trench found)."""
@@ -205,6 +209,20 @@ def _refine_frame(
     suv = frame.to_frame(xyz)
     floor_h0 = det.floor_z - float(frame.origin[2])
     left, right = fit_walls(suv, gm, floor_h0, det.floor_slope, det.width, det.length)
+    drifts = [w.c for w in (left, right) if w.n > 0]
+    if drifts and abs(float(np.mean(drifts))) > _MAX_AXIS_DRIFT:
+        # The walls run at an angle to the detector's axis: turn the frame onto their bisector
+        # (about its origin) and fit them again, square to the new axis.
+        theta = math.atan(float(np.mean(drifts)))
+        ux, uy = float(frame.u[0]), float(frame.u[1])
+        cos_t, sin_t = math.cos(theta), math.sin(theta)
+        frame = TrenchFrame.from_axis(
+            frame.origin, np.array([ux * cos_t - uy * sin_t, ux * sin_t + uy * cos_t])
+        )
+        det = replace(det, frame=frame)
+        gm = GroundModel.from_plane(det.ground, frame, det.ground_sigma)
+        suv = frame.to_frame(xyz)
+        left, right = fit_walls(suv, gm, floor_h0, det.floor_slope, det.width, det.length)
     if left.n == 0 or right.n == 0:
         return det, gm, suv, left, right
     ends = fit_end_walls(suv, gm, floor_h0, det.floor_slope, left, right, det.length)
