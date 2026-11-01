@@ -45,7 +45,7 @@ Interactive docs at `/api/docs` after `trenchtwin serve`.
 
 | Name | Format | Content |
 |------|--------|---------|
-| `report.pdf` | PDF (A4) | As-built report: plan and section drawn to scale, profile, measurements, utilities, QA, coordinates |
+| `report.pdf` | PDF (A4) | As-built report: plan and section at standard scales (a narrow trench's plan is widened across the axis, as noted on the sheet), profile, measurements, utilities, QA, coordinates |
 | `report.html` | HTML | Self-contained printable inspection report |
 | `analysis.json` | JSON | Full analysis (world + local coords) |
 | `trench.geojson` | GeoJSON | Outline, centerline and utilities (WGS84 when CRS known) |

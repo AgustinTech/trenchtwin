@@ -521,3 +521,42 @@ def test_store_list_scans_skips_dirs_without_meta(
 
 def test_store_max_upload_bytes_default() -> None:
     assert store.max_upload_bytes() == store._MAX_MB * 1024 * 1024
+
+
+def test_exports_render_off_the_event_loop(client: TestClient) -> None:
+    """PDF/DXF rendering takes 50-300 ms: a sync endpoint runs in the thread pool."""
+    import inspect
+
+    (route,) = [
+        r
+        for r in client.app.routes
+        if getattr(r, "path", "") == "/api/scans/{scan_id}/exports/{export_name}"
+    ]
+    assert not inspect.iscoroutinefunction(route.endpoint)
+
+
+@pytest.mark.parametrize(
+    ("name", "title"),
+    [("Graben A&B.ply", "Graben A&B"), ("Musterstr. 12", "Musterstr. 12"), ("scan.LAZ", "scan")],
+)
+def test_documents_are_titled_without_the_file_suffix(
+    client: TestClient, done_scan: str, name: str, title: str
+) -> None:
+    meta = store.load_meta(done_scan)
+    assert meta is not None
+    meta["name"] = name
+    store.save_meta(done_scan, meta)
+    dxf = client.get(f"/api/scans/{done_scan}/exports/drawing.dxf").text
+    assert f"TRENCHTWIN AS-BUILT - {title}\n" in dxf
+    html = client.get(f"/api/scans/{done_scan}/exports/report.html").text
+    assert f"<title>TrenchTwin — {title.replace('&', '&amp;')}</title>" in html
+    pdf = client.get(f"/api/scans/{done_scan}/exports/report.pdf").content
+    raw = re.search(rb"/Title \(((?:\\.|[^\\)])*)\)", pdf)
+    assert raw is not None
+
+    def octal(m: re.Match[bytes]) -> bytes:
+        return bytes([int(m.group(1), 8)]) if m.group(1)[:1].isdigit() else m.group(1)
+
+    text = re.sub(rb"\\([0-7]{1,3}|.)", octal, raw.group(1))
+    shown = text[2:].decode("utf-16-be") if text.startswith(b"\xfe\xff") else text.decode("cp1252")
+    assert shown == title
