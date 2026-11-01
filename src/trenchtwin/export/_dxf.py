@@ -59,6 +59,10 @@ DXF_LAYERS: dict[str, tuple[int, str, int, str]] = {
 SECTION_BLOCK = "TT_SECTION_A"
 _DIMSTYLE = "TT"
 _MAX_QA_LINES = 12
+#: Title block rows: characters per row, and rows for the list of utilities at most (the
+#: section block lists every utility).
+_TITLE_ROW_CHARS = 110
+_MAX_UTILITY_LINES = 6
 _STATUS_ORDER = {Status.FAIL: 0, Status.WARN: 1, Status.PASS: 2}
 
 
@@ -71,7 +75,20 @@ def _clean(text: object, limit: int = 160) -> str:
     """Single-line printable TEXT content (no control characters)."""
     out = re.sub(r"[\x00-\x1f\x7f]", " ", str(text))
     out = " ".join(out.split())
-    return out if len(out) <= limit else out[: limit - 3] + "..."
+    # A cut never ends in the middle of an escape (see _literal): "^." would be a control code.
+    return out if len(out) <= limit else out[: limit - 3].rstrip("%^") + "..."
+
+
+def _literal(text: object) -> str:
+    """``text`` as it must be written into a DXF TEXT to be shown as is.
+
+    CAD programs read ``%%`` codes (``%%u`` underline, ``%%c`` diameter...) and caret
+    notation (``^J``) in TEXT content. Names and messages from outside the drawing code
+    (the title, utility ids, QA messages) go through here: a ``%`` next to another ``%``
+    becomes ``%%%`` (a literal percent sign) and ``^`` becomes ``^ `` (a literal caret).
+    """
+    out = re.sub(r"%(?=%)|(?<=%)%", "%%%", str(text))
+    return out.replace("^", "^ ")
 
 
 def _readable_deg(dx: float, dy: float) -> float:
@@ -425,7 +442,7 @@ def _plan_pipe(sheet: _Sheet, view: TrenchView, p: PipeView, avoid_station: floa
     else:
         sheet.layout.add_lwpolyline(ring, format="xyb", close=True, dxfattribs={"layer": "TT_PIPE"})
         d = (b - a) / float(np.linalg.norm(b - a))
-    label = f"{p.id} %%c{p.diameter_mm:.0f} mm  cover {p.cover:.2f} m"
+    label = f"{_literal(p.id)} %%c{p.diameter_mm:.0f} mm  cover {p.cover:.2f} m"
     if p.is_longitudinal:
         # Beside the pipe, away from the trench axis, at the quarter point farther
         # from the section cut line so that label and cut line never cross.
@@ -605,7 +622,7 @@ def _section_block(doc: Drawing, view: TrenchView, th: float) -> None:
         else:
             detail = f"(at {format_station(p.s_mid)}, not cut by A-A)"
         sheet.text(
-            f"{p.id}  %%c{p.diameter_mm:.0f} mm  {detail}",
+            f"{_literal(p.id)}  %%c{p.diameter_mm:.0f} mm  {detail}",
             (-x_reach, y),
             height=0.75 * th,
         )
@@ -690,6 +707,27 @@ def _three_d(msp: BaseLayout, analysis: Analysis, view: TrenchView) -> None:
         )
 
 
+def _wrap_items(prefix: str, items: list[str]) -> list[str]:
+    """``prefix`` and the ``items`` joined by "; ", wrapped into title block rows.
+
+    Rows hold up to :data:`_TITLE_ROW_CHARS` characters (an item is never split); beyond
+    :data:`_MAX_UTILITY_LINES` rows the rest is counted.
+    """
+    rows: list[tuple[str, int]] = []  # text, number of items so far
+    row = prefix
+    for i, item in enumerate(items):
+        text = item + (";" if i < len(items) - 1 else "")
+        if row.strip() != prefix.strip() and len(row) + len(text) > _TITLE_ROW_CHARS:
+            rows.append((row.rstrip(), i))
+            row = ""
+        row += text + " "
+    rows.append((row.rstrip(), len(items)))
+    if len(rows) > _MAX_UTILITY_LINES:
+        rows = rows[: _MAX_UTILITY_LINES - 1]
+        rows.append((f"... {len(items) - rows[-1][1]} more: see section A-A", len(items)))
+    return [text for text, _ in rows]
+
+
 def _title_lines(analysis: Analysis, view: TrenchView, title: str | None) -> list[str]:
     g = analysis.geometry
     zoff = float(view.offset[2])
@@ -715,13 +753,13 @@ def _title_lines(analysis: Analysis, view: TrenchView, title: str | None) -> lis
             f"floor {pf[i1] + zoff:.3f}"
         )
     if analysis.utilities:
-        lines.append(
-            "Utilities: "
-            + "; ".join(
-                f"{u.id} %%c{u.diameter_mm:.0f} mm at {format_station(u.station)}, "
+        lines += _wrap_items(
+            "Utilities: ",
+            [
+                f"{_literal(u.id)} %%c{u.diameter_mm:.0f} mm at {format_station(u.station)}, "
                 f"cover {u.cover:.2f} m"
                 for u in analysis.utilities
-            )
+            ],
         )
         lines.append(
             "Cover = ground level at the trench centre minus pipe crown "
@@ -739,7 +777,7 @@ def _title_lines(analysis: Analysis, view: TrenchView, title: str | None) -> lis
         key=lambda q: _STATUS_ORDER[q.status],
     )
     for q in issues[:_MAX_QA_LINES]:
-        lines.append(f"   [{q.status.value.upper()}] {q.id}: {q.message}")
+        lines.append(f"   [{q.status.value.upper()}] {_literal(q.id)}: {_literal(q.message)}")
     if len(issues) > _MAX_QA_LINES:
         lines.append(f"   ... {len(issues) - _MAX_QA_LINES} more")
     lines += [
@@ -749,7 +787,7 @@ def _title_lines(analysis: Analysis, view: TrenchView, title: str | None) -> lis
         "True 3-D geometry on layers TT_3D_* (off by default).",
         "Measured from a point cloud; accuracy validated on synthetic scenes only.",
     ]
-    head = "TRENCHTWIN AS-BUILT" + (f" - {title}" if title else "")
+    head = "TRENCHTWIN AS-BUILT" + (f" - {_literal(title)}" if title else "")
     return [head, *lines]
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import io
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -15,6 +16,7 @@ import pytest
 from ezdxf.document import Drawing
 from ezdxf.tools.text import plain_text
 
+from crowded import with_pipes
 from trenchtwin.asbuilt import build_view
 from trenchtwin.core import analyze
 from trenchtwin.export import to_dxf
@@ -472,3 +474,45 @@ def test_header_extents_cover_the_drawing(sample_doc: Drawing) -> None:
             assert x + n * h <= hi[0] + 1e-6, e.dxf.text
             assert lo[1] - 1e-6 <= y - 0.3 * h, e.dxf.text
             assert y + h <= hi[1] + 1e-6, e.dxf.text
+
+
+# ---------------------------------------------------------------------------
+# Names from outside the drawing are written literally; long lists are wrapped
+# ---------------------------------------------------------------------------
+
+
+def test_title_and_messages_are_written_literally(sample_analysis) -> None:
+    """'%%u' would switch on underlining in CAD and '^J' is a line feed in caret notation."""
+    qa = [
+        dataclasses.replace(sample_analysis.qa[2], message="slope 5%% over ^J limit"),
+        *sample_analysis.qa[3:],
+    ]
+    doc = _read(to_dxf(dataclasses.replace(sample_analysis, qa=qa), title="Graben %%u A^B 50%"))
+    shown = [plain_text(t) for t in _texts(doc.modelspace())]
+    assert "TRENCHTWIN AS-BUILT - Graben %%u A^B 50%" in shown
+    assert any(t.endswith("slope 5%% over ^J limit") for t in shown)
+    _audit_clean(doc)
+
+
+def test_long_utility_lists_are_wrapped_in_the_title_block(sample_analysis) -> None:
+    pipes = [(-0.5 + 0.2 * i, 110, 0.0) for i in range(6)]
+    doc = _read(to_dxf(with_pipes(sample_analysis, 1.6, pipes)))
+
+    def rows(doc: Drawing) -> list[str]:
+        """Title block rows of the utilities list (the section block is not in modelspace)."""
+        return [
+            t
+            for t in _texts(doc.modelspace())
+            if re.match(r"(Utilities: )?U\d+ %%c\d+ mm at ", t) or " more: see section" in t
+        ]
+
+    listed = rows(doc)
+    assert len(listed) >= 2
+    assert all(len(r) <= 110 for r in listed)
+    assert set(re.findall(r"U\d+", " ".join(listed))) == {f"U{i}" for i in range(1, 7)}
+    many = [(-0.5 + 1.0 * i / 59, 110, 0.0) for i in range(60)]
+    listed = rows(_read(to_dxf(with_pipes(sample_analysis, 1.6, many))))
+    assert len(listed) == 6
+    n_listed = len(re.findall(r"U\d+ %%c", " ".join(listed)))
+    (more,) = [int(m.group(1)) for r in listed if (m := re.fullmatch(r"\.\.\. (\d+) more: .*", r))]
+    assert n_listed + more == 60
