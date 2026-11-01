@@ -7,6 +7,7 @@ generator (exact ground truth), with realistic noise and outliers.
 import numpy as np
 import pytest
 
+from scene_builder import shaped_trench
 from trenchtwin.config import AnalysisConfig, QAConfig
 from trenchtwin.core import analyze
 from trenchtwin.model import Label, Status
@@ -198,3 +199,26 @@ def test_floor_mostly_covered_by_pipes_is_still_the_floor():
     assert result.geometry.depth_mean == pytest.approx(depth, abs=0.01)
     diameters = sorted(u.diameter_mm for u in result.utilities)
     assert diameters == pytest.approx([110.0, 110.0], abs=6.0)
+
+
+@pytest.mark.parametrize("design", [1.5, -1.5])
+def test_design_fall_verdict_does_not_depend_on_the_scan_heading(design):
+    """Regression: the design slope was compared signed along +u, whose direction follows the
+    detector's axis; the same trench (falling 1.5 %) at 89 deg passed and at 91 deg failed.
+    The fall is compared by magnitude and its lower end is named in the message."""
+    statuses, messages = set(), set()
+    for yaw in (0.0, 89.0, 91.0, 180.0, 271.0):
+        cloud, truth = shaped_trench(
+            length=6.0, width=0.8, depth=1.2, floor_slope=0.015, density=900.0, yaw_deg=yaw, seed=6
+        )
+        cfg = AnalysisConfig(qa=QAConfig(design_slope_pct=design, slope_tolerance_pct=0.2))
+        result = analyze(cloud, cfg)
+        check = _qa(result, "floor.slope_design")
+        assert check.value == pytest.approx(truth["floor_slope_pct"], abs=0.05)
+        statuses.add(check.status)
+        messages.add(check.message.startswith("OK (lowest at station"))
+    assert statuses == {Status.PASS}
+    assert messages == {True}
+    cloud, _ = shaped_trench(length=6.0, width=0.8, depth=1.2, floor_slope=0.015, seed=6)
+    wrong = analyze(cloud, AnalysisConfig(qa=QAConfig(design_slope_pct=0.5)))
+    assert _qa(wrong, "floor.slope_design").status == Status.FAIL

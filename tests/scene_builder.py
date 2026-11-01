@@ -6,8 +6,8 @@ surface, Gaussian noise, a few outliers, any heading and a UTM-like offset. Noth
 shared with the analysis code.
 
 Local frame: ``u`` along the axis, ``v`` across it (+v left), ``z`` up with the ground at
-``z = slope * u`` (0 at the trench centre) and the floor at ``z = -depth``. Pipes rest on the
-floor along the axis.
+``z = ground_slope * u`` (0 at the trench centre) and the floor at
+``z = -depth + floor_slope * u``. Pipes rest on the floor along the axis.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ def shaped_trench(
     relief: float = 0.0,
     relief_wavelength: float = 1.2,
     ground_slope: float = 0.0,
+    floor_slope: float = 0.0,
     pipes: tuple[tuple[float, float], ...] = (),
     density: float = 1500.0,
     noise: float = 0.005,
@@ -50,10 +51,16 @@ def shaped_trench(
     tan_r = math.tan(math.radians(batter_r_deg))
     phase = rng.uniform(0.0, 2.0 * math.pi, 2)
 
+    def floor_z(u: np.ndarray | float) -> np.ndarray:
+        return np.asarray(-depth + floor_slope * np.asarray(u))
+
     def wall_v(side: float, u: np.ndarray, z: np.ndarray) -> np.ndarray:
         tan_b, ph = (tan_l, phase[0]) if side > 0 else (tan_r, phase[1])
         bulge = relief * np.sin(2.0 * math.pi * u / relief_wavelength + ph)
-        return side * (width / 2.0 + tan_b * (z + depth) + bulge)
+        return side * (width / 2.0 + tan_b * (z - floor_z(u)) + bulge)
+
+    def wall_height(u: np.ndarray | float) -> np.ndarray:
+        return np.asarray(ground_slope * np.asarray(u) - floor_z(u))
 
     def count(area: float) -> int:
         return int(rng.poisson(max(area, 0.0) * density))
@@ -65,19 +72,19 @@ def shaped_trench(
     hidden = np.zeros(n, dtype=bool)
     for r, off in pipes:
         hidden |= np.abs(v - off) < r
-    parts.append(np.column_stack([u, v, np.full(n, -depth)])[~hidden])
+    parts.append(np.column_stack([u, v, floor_z(u)])[~hidden])
     # side walls from the floor to the ground
     for side, tan_b in ((1.0, tan_l), (-1.0, tan_r)):
         n = count(length * depth * math.hypot(1.0, tan_b))
         u = rng.uniform(-half_l, half_l, n)
-        z = -depth + rng.uniform(0.0, 1.0, n) * (depth + ground_slope * u)
+        z = floor_z(u) + rng.uniform(0.0, 1.0, n) * wall_height(u)
         parts.append(np.column_stack([u, wall_v(side, u, z), z]))
     # end walls, between the side walls at every height
     top_w = width + depth * (tan_l + tan_r)
     for end in (-1.0, 1.0):
         u_end = end * half_l
-        n = count(0.5 * (width + top_w) * (depth + ground_slope * u_end))
-        z = -depth + rng.uniform(0.0, 1.0, n) * (depth + ground_slope * u_end)
+        n = count(0.5 * (width + top_w) * float(wall_height(u_end)))
+        z = floor_z(u_end) + rng.uniform(0.0, 1.0, n) * wall_height(u_end)
         uu = np.full(n, u_end)
         lo, hi = wall_v(-1.0, uu, z), wall_v(1.0, uu, z)
         parts.append(np.column_stack([uu, lo + rng.uniform(0.0, 1.0, n) * (hi - lo), z]))
@@ -85,7 +92,8 @@ def shaped_trench(
     for r, off in pipes:
         n = count(math.pi * r * length)
         u, phi = rng.uniform(-half_l, half_l, n), rng.uniform(0.0, math.pi, n)
-        parts.append(np.column_stack([u, off + r * np.cos(phi), -depth + r + r * np.sin(phi)]))
+        z = floor_z(u) + r + r * np.sin(phi)
+        parts.append(np.column_stack([u, off + r * np.cos(phi), z]))
     # ground around the opening
     margin = 1.5
     v_lo = -(width / 2 + depth * tan_r + relief) - margin
@@ -111,13 +119,14 @@ def shaped_trench(
     world = local @ rot.T + np.array([*rng.uniform(-50.0, 50.0, 2), rng.uniform(-2.0, 2.0)])
     # cross-section area at station u (ground over a planar-walled trapezoid), integrated
     us = np.linspace(-half_l, half_l, 2001)
-    d_u = depth + ground_slope * us
+    d_u = wall_height(us)
     area = d_u * (width + 0.5 * d_u * (tan_l + tan_r))
     truth = {
         "length": length,
         "width_bottom": width,
         "width_top": top_w,
         "depth": depth,
+        "floor_slope_pct": 100.0 * floor_slope,
         "volume": float(np.trapezoid(area, us)),
         "wall_angle_left_deg": 90.0 - batter_l_deg,
         "wall_angle_right_deg": 90.0 - batter_r_deg,

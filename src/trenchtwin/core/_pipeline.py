@@ -674,20 +674,23 @@ def _run_qa(
     )
 
     if cfg.design_slope_pct is not None:
-        # signed: a fall in the wrong direction is a failure even when its magnitude is right
-        slope = geom.floor_slope_pct
-        diff = abs(slope - cfg.design_slope_pct)
+        # The stations run along the detector's axis, whose direction (which end is station 0)
+        # is arbitrary: the same trench turned by a few degrees can number its stations the
+        # other way. So the fall is checked by magnitude, and the message names the lower end
+        # for a check of the direction against the drawings.
+        fall, design = abs(geom.floor_slope_pct), abs(cfg.design_slope_pct)
+        ok = abs(fall - design) <= cfg.slope_tolerance_pct
+        lowest = f"lowest at station {0.0 if geom.floor_slope_pct > 0 else geom.length:.2f} m"
         add(
             "floor.slope_design",
-            "Design floor slope",
-            slope,
-            f"{cfg.design_slope_pct:+.2f} ± {cfg.slope_tolerance_pct:.2f} %",
+            "Design floor fall",
+            fall,
+            f"{design:.2f} ± {cfg.slope_tolerance_pct:.2f} %",
             "%",
-            _st(diff > cfg.slope_tolerance_pct),
-            "OK"
-            if diff <= cfg.slope_tolerance_pct
-            else f"Floor slope {slope:+.2f} % vs design {cfg.design_slope_pct:+.2f} % "
-            "(signed along the trench stations).",
+            _st(not ok),
+            f"OK ({lowest})."
+            if ok
+            else f"Floor falls {fall:.2f} % vs design {design:.2f} % ({lowest}).",
         )
 
     fr = geom.floor_roughness
