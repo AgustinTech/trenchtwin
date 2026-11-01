@@ -199,9 +199,10 @@ def _refine_frame(
 
     The detector's footprint comes from a density grid refined by the walls; when the walls
     are sparse (low density, very narrow trenches) its length and centre keep the grid's
-    resolution. The side walls (fitted independently) give the lateral centre and the end
-    walls the length and the longitudinal centre. Re-centring only translates the frame, so
-    the wall lines are carried over exactly (no refit). Returns ``(detection, ground model,
+    resolution. The side walls (fitted independently, the frame first turned onto them) give
+    the lateral centre at the trench bottom, and the end walls the length and the
+    longitudinal centre. Re-centring only translates the frame, so the wall lines are carried
+    over exactly (no refit). Returns ``(detection, ground model,
     frame coords, left, right)``.
     """
     frame = det.frame
@@ -229,8 +230,11 @@ def _refine_frame(
     length, c_u = det.length, 0.0
     if ends is not None:
         length, c_u = ends[1] - ends[0], 0.5 * (ends[0] + ends[1])
-    h_mid = 0.5 * (floor_h0 + gm.h0)
-    c_v = 0.5 * float(left.at(h_mid) + right.at(h_mid))
+    # The centre line runs along the middle of the trench bottom, where pipes lie and depth is
+    # measured; with unequal batters the middle at mid depth is off to one side, and on a
+    # ground falling across the trench its depth differs (1.5 cm for a 14 deg batter on one
+    # side of a 2 m deep trench with a 12 % cross-fall).
+    c_v = 0.5 * float(left.at(floor_h0) + right.at(floor_h0))
     xy = frame.origin[:2] + c_u * frame.u[:2] + c_v * frame.v[:2]
     gz = float(det.ground.z_at(xy[0], xy[1]))
     dz = gz - float(frame.origin[2])
@@ -458,8 +462,19 @@ def _measure_geometry(
     wall_h = np.concatenate([rim_l - floor_h, rim_r - floor_h])
     depth_min = float(max(np.min(wall_h), 0.0))
     depth_max = float(max(np.max(wall_h), 0.0))
-    # Trapezoidal cross-section (battered walls) integrated along the axis.
-    area = depth_arr * 0.5 * (np.clip(wt_arr, 0.0, None) + np.clip(wb_arr, 0.0, None))
+    # Cross-section: the quadrilateral of the two wall feet and the two rim points (exact for
+    # planar walls under a ground that falls across the trench, where centre depth times mean
+    # width is not), integrated along the axis.
+    area = np.clip(
+        _quad_area(
+            (off_r + right.b * floor_h, floor_h),
+            (off_l + left.b * floor_h, floor_h),
+            (off_l + left.b * rim_l, rim_l),
+            (off_r + right.b * rim_r, rim_r),
+        ),
+        0.0,
+        None,
+    )
     volume = float(np.sum(0.5 * (area[1:] + area[:-1]) * np.diff(stations)))
 
     # --- cross-sections ----------------------------------------------------------------------
@@ -535,6 +550,14 @@ def _measure_geometry(
         profile=profile,
         sections=sections,
     )
+
+
+def _quad_area(*corners: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
+    """Signed area (shoelace) of the quadrilaterals with these ``(v, h)`` corners in order."""
+    total = np.zeros_like(np.asarray(corners[0][0], dtype=np.float64))
+    for (x0, y0), (x1, y1) in zip(corners, corners[1:] + corners[:1], strict=True):
+        total = total + (x0 * y1 - x1 * y0)
+    return np.asarray(0.5 * total)
 
 
 def _make_outline(

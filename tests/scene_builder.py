@@ -29,6 +29,7 @@ def shaped_trench(
     relief: float = 0.0,
     relief_wavelength: float = 1.2,
     ground_slope: float = 0.0,
+    ground_cross_slope: float = 0.0,
     floor_slope: float = 0.0,
     pipes: tuple[tuple[float, float], ...] = (),
     density: float = 1500.0,
@@ -39,28 +40,36 @@ def shaped_trench(
 ) -> tuple[PointCloud, dict]:
     """A trench with walls battered ``batter_*_deg`` from vertical and an optional wavy relief.
 
-    ``relief`` is the amplitude (m) of a sinusoidal bulge of each side wall along the axis
-    (wavelength ``relief_wavelength``, random phase per wall); the walls' mean surfaces are the
-    planar ones, so the truth widths are those of the planes. ``pipes`` are ``(radius,
-    lateral offset)`` pairs. Returns ``(cloud, truth)`` with ``width_bottom``, ``width_top``
-    (at the trench centre), ``depth``, ``volume`` and the wall angles from horizontal.
+    The ground is the plane ``z = ground_slope * u + ground_cross_slope * v``. ``relief`` is
+    the amplitude (m) of a sinusoidal bulge of each side wall along the axis (wavelength
+    ``relief_wavelength``, random phase per wall); the walls' mean surfaces are the planar
+    ones, and the truth is that of the planes. ``pipes`` are ``(radius, lateral offset)``
+    pairs. Returns ``(cloud, truth)``: ``width_bottom``, ``width_top`` (at the trench centre,
+    between the two rim points), ``depth`` (on the centre line of the bottom), ``volume``,
+    ``floor_slope_pct`` and the wall angles from horizontal.
     """
     rng = np.random.default_rng(seed)
     half_l = length / 2.0
-    tan_l = math.tan(math.radians(batter_l_deg))
-    tan_r = math.tan(math.radians(batter_r_deg))
-    phase = rng.uniform(0.0, 2.0 * math.pi, 2)
+    tans = {1.0: math.tan(math.radians(batter_l_deg)), -1.0: math.tan(math.radians(batter_r_deg))}
+    phase = dict(zip((1.0, -1.0), rng.uniform(0.0, 2.0 * math.pi, 2), strict=True))
 
     def floor_z(u: np.ndarray | float) -> np.ndarray:
         return np.asarray(-depth + floor_slope * np.asarray(u))
 
-    def wall_v(side: float, u: np.ndarray, z: np.ndarray) -> np.ndarray:
-        tan_b, ph = (tan_l, phase[0]) if side > 0 else (tan_r, phase[1])
-        bulge = relief * np.sin(2.0 * math.pi * u / relief_wavelength + ph)
-        return side * (width / 2.0 + tan_b * (z - floor_z(u)) + bulge)
+    def ground_z(u: np.ndarray, v: np.ndarray) -> np.ndarray:
+        return np.asarray(ground_slope * u + ground_cross_slope * v)
 
-    def wall_height(u: np.ndarray | float) -> np.ndarray:
-        return np.asarray(ground_slope * np.asarray(u) - floor_z(u))
+    def wall_v(side: float, u: np.ndarray, z: np.ndarray, bulge: bool = True) -> np.ndarray:
+        wave = relief * np.sin(2.0 * math.pi * u / relief_wavelength + phase[side]) if bulge else 0
+        return side * (width / 2.0 + tans[side] * (z - floor_z(u)) + wave)
+
+    def rim_z(side: float, u: np.ndarray) -> np.ndarray:
+        """Height where the planar wall meets the ground."""
+        t, zf = tans[side], floor_z(u)
+        return np.asarray(
+            (ground_slope * u + ground_cross_slope * side * (width / 2.0 - t * zf))
+            / (1.0 - ground_cross_slope * side * t)
+        )
 
     def count(area: float) -> int:
         return int(rng.poisson(max(area, 0.0) * density))
@@ -74,20 +83,27 @@ def shaped_trench(
         hidden |= np.abs(v - off) < r
     parts.append(np.column_stack([u, v, floor_z(u)])[~hidden])
     # side walls from the floor to the ground
-    for side, tan_b in ((1.0, tan_l), (-1.0, tan_r)):
-        n = count(length * depth * math.hypot(1.0, tan_b))
+    for side in (1.0, -1.0):
+        u = rng.uniform(-half_l, half_l, 2001)
+        mean_h = float(np.mean(rim_z(side, u) - floor_z(u)))
+        n = count(length * mean_h * math.hypot(1.0, tans[side]))
         u = rng.uniform(-half_l, half_l, n)
-        z = floor_z(u) + rng.uniform(0.0, 1.0, n) * wall_height(u)
+        z = floor_z(u) + rng.uniform(0.0, 1.0, n) * (rim_z(side, u) - floor_z(u))
         parts.append(np.column_stack([u, wall_v(side, u, z), z]))
-    # end walls, between the side walls at every height
-    top_w = width + depth * (tan_l + tan_r)
+    # end walls: the cross-section between the side walls and under the ground
     for end in (-1.0, 1.0):
-        u_end = end * half_l
-        n = count(0.5 * (width + top_w) * float(wall_height(u_end)))
-        z = floor_z(u_end) + rng.uniform(0.0, 1.0, n) * wall_height(u_end)
-        uu = np.full(n, u_end)
-        lo, hi = wall_v(-1.0, uu, z), wall_v(1.0, uu, z)
-        parts.append(np.column_stack([uu, lo + rng.uniform(0.0, 1.0, n) * (hi - lo), z]))
+        u_end = np.array(end * half_l)
+        z_top = float(max(rim_z(1.0, u_end), rim_z(-1.0, u_end)))
+        v_lo, v_hi = (
+            float(wall_v(-1.0, u_end, z_top, False)),
+            float(wall_v(1.0, u_end, z_top, False)),
+        )
+        n = count((v_hi - v_lo) * (z_top - float(floor_z(u_end))))
+        z = rng.uniform(float(floor_z(u_end)), z_top, n)
+        v = rng.uniform(v_lo, v_hi, n)
+        uu = np.full(n, float(u_end))
+        inside = (v < wall_v(1.0, uu, z)) & (v > wall_v(-1.0, uu, z)) & (z < ground_z(uu, v))
+        parts.append(np.column_stack([uu, v, z])[inside])
     # pipes: the upper half of each cylinder, seen from above
     for r, off in pipes:
         n = count(math.pi * r * length)
@@ -96,12 +112,11 @@ def shaped_trench(
         parts.append(np.column_stack([u, off + r * np.cos(phi), z]))
     # ground around the opening
     margin = 1.5
-    v_lo = -(width / 2 + depth * tan_r + relief) - margin
-    v_hi = width / 2 + depth * tan_l + relief + margin
-    n = count((length + 2 * margin) * (v_hi - v_lo))
+    reach = width / 2 + 2.0 * depth * max(tans.values()) + relief + margin
+    n = count((length + 2 * margin) * 2 * reach)
     u = rng.uniform(-half_l - margin, half_l + margin, n)
-    v = rng.uniform(v_lo, v_hi, n)
-    z = ground_slope * u
+    v = rng.uniform(-reach, reach, n)
+    z = ground_z(u, v)
     opening = (np.abs(u) < half_l) & (v < wall_v(1.0, u, z)) & (v > wall_v(-1.0, u, z))
     parts.append(np.column_stack([u, v, z])[~opening])
 
@@ -117,15 +132,26 @@ def shaped_trench(
         [[math.cos(yaw), -math.sin(yaw), 0.0], [math.sin(yaw), math.cos(yaw), 0.0], [0, 0, 1.0]]
     )
     world = local @ rot.T + np.array([*rng.uniform(-50.0, 50.0, 2), rng.uniform(-2.0, 2.0)])
-    # cross-section area at station u (ground over a planar-walled trapezoid), integrated
+    # cross-section: the quadrilateral of the wall feet and the rim points, integrated
     us = np.linspace(-half_l, half_l, 2001)
-    d_u = wall_height(us)
-    area = d_u * (width + 0.5 * d_u * (tan_l + tan_r))
+    zf, zl, zr = floor_z(us), rim_z(1.0, us), rim_z(-1.0, us)
+    quad = [
+        (wall_v(-1.0, us, zf, False), zf),
+        (wall_v(1.0, us, zf, False), zf),
+        (wall_v(1.0, us, zl, False), zl),
+        (wall_v(-1.0, us, zr, False), zr),
+    ]
+    area = 0.5 * sum(
+        x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(quad, quad[1:] + quad[:1], strict=True)
+    )
+    u0 = np.array(0.0)
     truth = {
         "length": length,
         "width_bottom": width,
-        "width_top": top_w,
-        "depth": depth,
+        "width_top": float(
+            wall_v(1.0, u0, rim_z(1.0, u0), False) - wall_v(-1.0, u0, rim_z(-1.0, u0), False)
+        ),
+        "depth": float(np.mean(ground_slope * us - zf)),
         "floor_slope_pct": 100.0 * floor_slope,
         "volume": float(np.trapezoid(area, us)),
         "wall_angle_left_deg": 90.0 - batter_l_deg,

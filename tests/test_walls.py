@@ -99,3 +99,26 @@ def test_frame_is_turned_onto_walls_the_detector_axis_misses():
     angle = math.degrees(math.acos(min(1.0, abs(float(det.frame.u @ truth["axis"])))))
     assert angle < 0.03
     assert left.a - right.a == pytest.approx(width, abs=0.004)
+
+
+def test_depth_and_volume_with_one_battered_wall_under_a_cross_fall():
+    """Regression: the centre line sat midway between the walls at mid depth, off the middle
+    of the bottom when only one wall is battered; with the ground falling across the trench
+    the centre-line depth came out 1.5 cm deep (fresh harness scene rand_05). Volume used
+    centre depth x mean width, which a cross-fall also biases; it is now the area of the
+    quadrilateral between the wall feet and the two rim points."""
+    cloud, truth = shaped_trench(
+        length=7.0,
+        width=1.26,
+        depth=2.07,
+        batter_l_deg=14.0,
+        ground_cross_slope=-0.12,
+        density=900.0,
+        noise=0.007,
+        yaw_deg=70.0,
+        seed=5,
+    )
+    geom = analyze(cloud).geometry
+    assert geom.depth_mean == pytest.approx(truth["depth"], abs=0.004)
+    assert geom.width_top == pytest.approx(truth["width_top"], abs=0.01)
+    assert geom.volume == pytest.approx(truth["volume"], rel=0.004)
