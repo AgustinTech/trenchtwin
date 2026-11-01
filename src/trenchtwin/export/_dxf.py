@@ -27,11 +27,17 @@ from ezdxf.math import BoundingBox, Vec3
 from ezdxf.tools.text import plain_text, unified_alignment
 
 from trenchtwin.asbuilt import (
+    Box,
+    Clearance,
+    Disc,
     PipeView,
     SectionView,
     TrenchView,
     build_view,
+    cover_value_box,
     format_station,
+    inside_convex,
+    place_pipe_label,
     station_marks,
 )
 from trenchtwin.model import Analysis, FloatArray, Status
@@ -535,14 +541,21 @@ def section_text_height(view: TrenchView, plan_height: float) -> float:
 def _section_block(doc: Drawing, view: TrenchView, th: float) -> None:
     """Block in section coordinates: x = -offset (looking up-station), y = z - ground on axis.
 
-    ``th`` is the section's own text height (:func:`section_text_height`).
+    ``th`` is the section's own text height (:func:`section_text_height`). Pipe ids and
+    cover values are placed like the PDF's (:func:`trenchtwin.asbuilt.place_pipe_label`):
+    each clear of the pipes, the profile, the dimensions and the other labels, the ids
+    inside the trench whenever there is room.
     """
     blk = doc.blocks.new(name=SECTION_BLOCK)
     sheet = _Sheet(blk, th)
     sec: SectionView = view.section
     wt2, wb2, d = 0.5 * view.width_top, 0.5 * view.width_bottom, sec.depth
+    wall = max(wt2, wb2)
     ext = max(0.6, 0.6 * view.width_top)
     x_reach = max(wt2, view.half_lateral) + ext
+    cut = [p for p in view.pipes if p.spans_station(sec.station)]
+    cut.sort(key=lambda p: -p.at_station(sec.station)[0])  # left to right
+    deepest = max([d] + [sec.ground_z - (p.at_station(sec.station)[1] - p.radius) for p in cut])
 
     profile = [(-x_reach, 0.0), (-wt2, 0.0), (-wb2, -d), (wb2, -d), (wt2, 0.0), (x_reach, 0.0)]
     sheet.poly(profile, "TT_SECTION")
@@ -550,14 +563,18 @@ def _section_block(doc: Drawing, view: TrenchView, th: float) -> None:
     for x, y in sec.points[keep]:
         blk.add_point((float(x), float(y)), dxfattribs={"layer": "TT_SECTION_POINTS"})
 
-    for p in view.pipes:
-        if p.spans_station(sec.station):
-            _section_pipe(sheet, sec, p)
+    label_h = 0.75 * th  # pipe ids and cover values
+    clear = Clearance(pad=0.185 * label_h)
+    clear.add_polyline(profile)
+    shapes = [(p, *_section_pipe(sheet, sec, p, clear)) for p in cut]
 
+    # Width (top), bottom width (when different) and depth (right of the trench). Their
+    # lines and values (estimated generously) are kept clear by the labels.
     over = _dim_override(th)
     if wt2 > 1e-3:
+        yd = 2.5 * th
         blk.add_linear_dim(
-            base=(0.0, 2.5 * th),
+            base=(0.0, yd),
             p1=(-wt2, 0.0),
             p2=(wt2, 0.0),
             text="<> m",
@@ -565,9 +582,13 @@ def _section_block(doc: Drawing, view: TrenchView, th: float) -> None:
             override=over,
             dxfattribs={"layer": "TT_DIMENSIONS"},
         ).render()
+        half = 0.5 * _CHAR_WIDTH_MAX * th * len(f"{view.width_top:.2f} m")
+        clear.boxes.append((-half, yd, half, yd + 1.6 * th))
+        clear.segments += [(-wt2, yd, wt2, yd), (-wt2, 0.0, -wt2, yd), (wt2, 0.0, wt2, yd)]
     if wb2 > 1e-3 and abs(wt2 - wb2) > 0.0025 and d > 1e-3:
+        yd = -d - 2.5 * th
         blk.add_linear_dim(
-            base=(0.0, -d - 2.5 * th),
+            base=(0.0, yd),
             p1=(-wb2, -d),
             p2=(wb2, -d),
             text="<> m",
@@ -575,9 +596,13 @@ def _section_block(doc: Drawing, view: TrenchView, th: float) -> None:
             override=over,
             dxfattribs={"layer": "TT_DIMENSIONS"},
         ).render()
+        half = 0.5 * _CHAR_WIDTH_MAX * th * len(f"{view.width_bottom:.2f} m")
+        clear.boxes.append((-half, yd, half, yd + 1.6 * th))
+        clear.segments += [(-wb2, yd, wb2, yd), (-wb2, -d, -wb2, yd), (wb2, -d, wb2, yd)]
     if d > 1e-3:
+        xd = wall + 3.0 * th
         blk.add_linear_dim(
-            base=(max(wt2, wb2) + 3.0 * th, -0.5 * d),
+            base=(xd, -0.5 * d),
             p1=(wt2, 0.0),
             p2=(wb2, -d),
             angle=90,
@@ -586,6 +611,63 @@ def _section_block(doc: Drawing, view: TrenchView, th: float) -> None:
             override=over,
             dxfattribs={"layer": "TT_DIMENSIONS"},
         ).render()
+        half = 0.5 * _CHAR_WIDTH_MAX * th * len(f"{d:.2f} m")
+        clear.boxes.append((xd - 1.6 * th, -0.5 * d - half, xd, -0.5 * d + half))
+        clear.segments += [(xd, -d, xd, 0.0), (wt2, 0.0, xd, 0.0), (wb2, -d, xd, -d)]
+
+    # Cover of each cut pipe at the cut: crown up to the ground on the axis. Measured text:
+    # the value is the length drawn (sec.cover_of(p)), so it measures true in CAD; the
+    # block's notes say how this differs from the analysis cover. A dimension that would
+    # run through another pipe or a value is left out (the notes list every cover).
+    for _, cx, cy, r, _ in shapes:
+        crown = cy + r
+        if crown >= -1e-3 or not clear.segment_is_free((cx, crown + 1.01 * clear.pad, cx, 0.0)):
+            continue
+        length = _CHAR_WIDTH_MAX * label_h * len(f"{-crown:.2f} m")
+        box = cover_value_box(cx, crown, 0.0, length, 1.3 * label_h, 0.3 * label_h, clear)
+        if box is None:
+            continue
+        dim = blk.add_linear_dim(
+            base=(cx, 0.5 * crown),
+            p1=(cx, crown),
+            p2=(cx, 0.0),
+            angle=90,
+            text="<> m",
+            dimstyle=_DIMSTYLE,
+            # The dimension line runs through both measured points: no extension lines.
+            override={**_dim_override(label_h), "dimse1": 1, "dimse2": 1},
+            dxfattribs={"layer": "TT_DIMENSIONS"},
+        )
+        dim.set_location((0.5 * (box[0] + box[2]), 0.5 * (box[1] + box[3])), leader=False)
+        dim.render()
+        clear.boxes.append(box)
+        clear.segments.append((cx, crown, cx, 0.0))
+
+    # Pipe ids, last: inside the trench when there is room, else beside it; a leader line
+    # ties an id that had to move away to its pipe.
+    trench = [(-wt2, 0.0), (-wb2, -d), (wb2, -d), (wt2, 0.0)]
+    y_low = -deepest - 2.0 * th
+
+    def in_drawing(box: Box) -> bool:
+        return -x_reach <= box[0] and box[2] <= x_reach and y_low <= box[1] and box[3] <= 0.0
+
+    def in_trench(box: Box) -> bool:
+        return inside_convex(trench, box, clear.pad)
+
+    for p, cx, cy, _, anchors in shapes:
+        text = _literal(p.id)
+        box, leader = place_pipe_label(
+            _CHAR_WIDTH_MAX * label_h * len(plain_text(text)),
+            1.3 * label_h,  # cap height and descender
+            anchors,
+            clear,
+            unit=label_h,
+            in_drawing=in_drawing,
+            in_trench=in_trench if inside_convex(trench, (cx, cy, cx, cy)) else None,
+        )
+        if leader is not None:
+            sheet.line(leader[:2], leader[2:], "TT_TEXT")
+        sheet.text(text, (box[0], box[1] + 0.3 * label_h), height=label_h)
 
     title_y = 2.5 * th + 2.5 * th
     sheet.text(
@@ -599,7 +681,7 @@ def _section_block(doc: Drawing, view: TrenchView, th: float) -> None:
         (-x_reach, title_y),
         height=0.75 * th,
     )
-    y = -max(d, 0.0) - 5.0 * th
+    y = min(-max(d, 0.0) - 5.0 * th, y_low - 1.5 * th)  # below the pipes and dimensions
     gz = sec.ground_z
     sheet.text(
         f"Ground {gz + float(view.offset[2]):.3f}  floor {sec.floor_z + float(view.offset[2]):.3f}"
@@ -628,16 +710,20 @@ def _section_block(doc: Drawing, view: TrenchView, th: float) -> None:
         )
 
 
-def _section_pipe(sheet: _Sheet, sec: SectionView, p: PipeView) -> None:
+def _section_pipe(
+    sheet: _Sheet, sec: SectionView, p: PipeView, clear: Clearance
+) -> tuple[float, float, float, list[Disc]]:
     """A pipe cut by the section: hatched circle, or a hatched band when it lies in the plane.
 
     A pipe crossing the section obliquely is drawn with its true radius at the cut
     point; one lying in the section plane (perpendicular crossing) as the band it
-    projects to.
+    projects to. The shape is added to ``clear``. Returns the centre of the cut, the
+    radius and the circles its label is placed around.
     """
-    blk, th = sheet.layout, sheet.th
+    blk = sheet.layout
     o, z = p.at_station(sec.station)
     centre = np.array([-o, z - sec.ground_z])
+    cx, cy = float(centre[0]), float(centre[1])
     ring = None
     if abs(p.s1 - p.s0) < p.radius:  # lies in the section plane
         a = np.array([-p.o0, p.z0 - sec.ground_z])
@@ -646,33 +732,17 @@ def _section_pipe(sheet: _Sheet, sec: SectionView, p: PipeView) -> None:
     hatch = blk.add_hatch(color=256, dxfattribs={"layer": "TT_PIPE_HATCH"})
     hatch.set_pattern_fill("ANSI31", scale=max(p.radius / 3.0, 0.004) / 3.175)
     if ring is None:
-        blk.add_circle(_xy(centre), p.radius, dxfattribs={"layer": "TT_PIPE"})
-        hatch.paths.add_edge_path().add_arc(_xy(centre), p.radius, 0.0, 360.0)
-        right = float(centre[0]) + p.radius
-    else:
-        blk.add_lwpolyline(ring, format="xyb", close=True, dxfattribs={"layer": "TT_PIPE"})
-        hatch.paths.add_polyline_path(ring, is_closed=True)
-        right = max(r[0] for r in ring) + p.radius
-    sheet.text(
-        p.id,
-        (right + 0.3 * th, float(centre[1])),
-        height=0.75 * th,
-        align=TextEntityAlignment.MIDDLE_LEFT,
-    )
-    crown = float(centre[1]) + p.radius
-    if crown < -1e-3:
-        # Measured text: the label is the length drawn (sec.cover_of(p)), so it measures
-        # true in CAD; the block's notes say how this differs from the analysis cover.
-        blk.add_linear_dim(
-            base=(float(centre[0]), 0.5 * crown),
-            p1=(float(centre[0]), crown),
-            p2=(float(centre[0]), 0.0),
-            angle=90,
-            text="<> m",
-            dimstyle=_DIMSTYLE,
-            override=_dim_override(0.75 * th),
-            dxfattribs={"layer": "TT_DIMENSIONS"},
-        ).render()
+        blk.add_circle((cx, cy), p.radius, dxfattribs={"layer": "TT_PIPE"})
+        hatch.paths.add_edge_path().add_arc((cx, cy), p.radius, 0.0, 360.0)
+        clear.discs.append((cx, cy, p.radius))
+        return cx, cy, p.radius, [(cx, cy, p.radius)]
+    blk.add_lwpolyline(ring, format="xyb", close=True, dxfattribs={"layer": "TT_PIPE"})
+    hatch.paths.add_polyline_path(ring, is_closed=True)
+    ends = sorted([(float(a[0]), float(a[1])), (float(b[0]), float(b[1]))])
+    xs, ys = [q[0] for q in ends], [q[1] for q in ends]
+    r = p.radius
+    clear.boxes.append((min(xs) - r, min(ys) - r, max(xs) + r, max(ys) + r))
+    return cx, cy, r, [(ends[1][0], ends[1][1], r), (ends[0][0], ends[0][1], r)]
 
 
 # ---------------------------------------------------------------------------

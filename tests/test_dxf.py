@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import itertools
 import os
 import re
 import subprocess
@@ -16,7 +17,7 @@ import pytest
 from ezdxf.document import Drawing
 from ezdxf.tools.text import plain_text
 
-from crowded import with_pipes
+from crowded import CROWDED, with_pipes
 from trenchtwin.asbuilt import build_view
 from trenchtwin.core import analyze
 from trenchtwin.export import to_dxf
@@ -516,3 +517,74 @@ def test_long_utility_lists_are_wrapped_in_the_title_block(sample_analysis) -> N
     n_listed = len(re.findall(r"U\d+ %%c", " ".join(listed)))
     (more,) = [int(m.group(1)) for r in listed if (m := re.fullmatch(r"\.\.\. (\d+) more: .*", r))]
     assert n_listed + more == 60
+
+
+# ---------------------------------------------------------------------------
+# Section block with many pipes: ids clear of each other, the pipes, walls and dimensions
+# ---------------------------------------------------------------------------
+
+_Box = tuple[float, float, float, float]
+
+
+def _overlap(p: _Box, q: _Box) -> bool:
+    return p[0] < q[2] and q[0] < p[2] and p[1] < q[3] and q[1] < p[3]
+
+
+def _meets(seg: tuple[float, float, float, float], box: _Box) -> bool:
+    t = np.linspace(0.0, 1.0, 401)
+    x, y = seg[0] + t * (seg[2] - seg[0]), seg[1] + t * (seg[3] - seg[1])
+    return bool(np.any((x > box[0]) & (x < box[2]) & (y > box[1]) & (y < box[3])))
+
+
+@pytest.mark.parametrize("case", sorted(CROWDED))
+def test_section_block_labels_stay_clear_with_many_pipes(sample_analysis, case: str) -> None:
+    """Text measured at one cap height per character (any CAD font is narrower)."""
+    width, pipes = CROWDED[case]
+    blk = _read(to_dxf(with_pipes(sample_analysis, width, pipes))).blocks.get(SECTION_BLOCK)
+    ids = {f"U{i + 1}" for i in range(len(pipes))}
+    labels = [e for e in blk.query("TEXT") if e.dxf.text in ids]
+    assert sorted(e.dxf.text for e in labels) == sorted(ids)
+
+    def text_box(e) -> _Box:  # left aligned on the baseline
+        x, y, h = e.dxf.insert.x, e.dxf.insert.y, e.dxf.height
+        return x, y - 0.3 * h, x + h * len(e.dxf.text), y + h
+
+    boxes = [text_box(e) for e in labels]
+    circles = [(c.dxf.center.x, c.dxf.center.y, c.dxf.radius) for c in blk.query("CIRCLE")]
+    assert len(circles) == len(pipes)
+    (profile,) = blk.query('LWPOLYLINE[layer=="TT_SECTION"]')
+    xy = [(float(x), float(y)) for x, y in profile.get_points("xy")]
+    segments = [(*a, *b) for a, b in itertools.pairwise(xy)]
+    wall_l, wall_r = xy[1][0], xy[4][0]
+    dim_texts: list[_Box] = []
+    dim_lines: list[tuple[float, float, float, float]] = []
+    for dim in blk.query("DIMENSION"):
+        for v in dim.virtual_entities():
+            if v.dxftype() == "MTEXT":
+                h, n = v.dxf.char_height, len(v.plain_text())
+                along, across = 0.5 * n * h, 0.65 * h
+                x, y = v.dxf.insert.x, v.dxf.insert.y
+                vertical = abs(abs(v.get_rotation()) - 90.0) < 1.0
+                dx, dy = (across, along) if vertical else (along, across)
+                dim_texts.append((x - dx, y - dy, x + dx, y + dy))
+            elif v.dxftype() == "LINE":
+                dim_lines.append((v.dxf.start.x, v.dxf.start.y, v.dxf.end.x, v.dxf.end.y))
+    for i, box in enumerate(dim_texts):  # cover values clear of the pipes and of each other
+        assert not any(np.hypot(min(max(cx, box[0]), box[2]) - cx,
+                                min(max(cy, box[1]), box[3]) - cy) < r
+                       for cx, cy, r in circles), (case, box)  # fmt: skip
+        assert not any(_overlap(box, other) for other in dim_texts[i + 1 :]), (case, box)
+
+    for e, box in zip(labels, boxes, strict=True):
+        where = f"{case}: {e.dxf.text} at {tuple(round(v, 3) for v in box)}"
+        # Within the walls (inside the trench, or below its floor when the pipes leave no
+        # room), never across the profile.
+        assert wall_l <= box[0], where
+        assert box[2] <= wall_r, where
+        assert box[3] <= 0.0, where
+        assert not any(_overlap(box, b) for b in boxes if b is not box), where
+        for cx, cy, r in circles:
+            nx, ny = min(max(cx, box[0]), box[2]), min(max(cy, box[1]), box[3])
+            assert np.hypot(nx - cx, ny - cy) >= r, where
+        assert not any(_overlap(box, t) for t in dim_texts), where
+        assert not any(_meets(seg, box) for seg in segments + dim_lines), where
