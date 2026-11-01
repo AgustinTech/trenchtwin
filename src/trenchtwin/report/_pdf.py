@@ -8,7 +8,9 @@ warnings and the method notes. Drawings come from :func:`trenchtwin.asbuilt.buil
 the same geometry the DXF uses, so the two deliverables agree.
 
 The built-in PDF fonts (Helvetica) keep the file small and need no font files
-at runtime; text is mapped to their WinAnsi character set by :func:`_safe`.
+at runtime; text is mapped to their WinAnsi character set by :func:`_safe`
+(Western European; other letters become their base letter, "Ł" -> "L", "ź" -> "z";
+anything else "?", with a note, while the document properties keep the full title).
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import datetime as _dt
 import io
 import math
 import re
+import unicodedata
 from collections.abc import Callable, Sequence
 from typing import Any
 from xml.sax.saxutils import escape
@@ -134,13 +137,48 @@ _REPLACE = {
 }
 
 
+#: Letters that do not decompose into a WinAnsi letter and accents (see :func:`_fold`).
+_FOLD = {
+    "Ł": "L", "ł": "l", "Đ": "D", "đ": "d", "Ħ": "H", "ħ": "h", "ı": "i", "Ŀ": "L",
+    "ŀ": "l", "Ŧ": "T", "ŧ": "t", "Ŋ": "N", "ŋ": "n", "ĸ": "k", "ſ": "s",
+}  # fmt: skip
+
+
+def _in_winansi(ch: str) -> bool:
+    try:
+        ch.encode("cp1252")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _fold(ch: str) -> str:
+    """The closest WinAnsi text for a character outside it: "ź" -> "z", "Ł" -> "L",
+    "ﬁ" -> "fi"; "?" when there is none (a CJK character, say)."""
+    if ch in _FOLD:
+        return _FOLD[ch]
+    base = "".join(c for c in unicodedata.normalize("NFKD", ch) if not unicodedata.combining(c))
+    return base if base and all(_in_winansi(c) for c in base) else "?"
+
+
 def _safe(text: object) -> str:
-    """Map text onto the WinAnsi (cp1252) set of the built-in fonts; drop control chars."""
+    """Map text onto the WinAnsi (cp1252) set of the built-in fonts; drop control chars.
+
+    Characters outside it become their closest letters (:func:`_fold`), or "?".
+    """
     s = str(text)
     for src, dst in _REPLACE.items():
         s = s.replace(src, dst)
     s = "".join(ch if ch >= " " or ch == "\n" else " " for ch in s)
-    return s.encode("cp1252", "replace").decode("cp1252")
+    return "".join(ch if _in_winansi(ch) else _fold(ch) for ch in s)
+
+
+def _unshowable(text: str) -> bool:
+    """Whether :func:`_safe` has to replace a character of ``text`` by "?"."""
+    s = str(text)
+    for src, dst in _REPLACE.items():
+        s = s.replace(src, dst)
+    return any(not _in_winansi(ch) and _fold(ch) == "?" for ch in s if ch >= " ")
 
 
 def _esc(text: object) -> str:
@@ -1336,8 +1374,14 @@ def _coordinates(
     return _table(data, [0.3 * _W, 0.7 * _W], header=False)
 
 
-def _notes(analysis: Analysis) -> list[str]:
+def _notes(analysis: Analysis, title: str) -> list[str]:
+    notes = [
+        "The title has characters that the report's built-in font (Western European) cannot "
+        "show; they are printed as '?'. The full title is in the document properties of this "
+        "PDF."
+    ] if _unshowable(title) else []  # fmt: skip
     return [
+        *notes,
         "All values are computed by TrenchTwin from the point cloud alone; no design data or "
         "manual picks are used.",
         "Top and bottom width are wall-to-wall distances at ground and floor level. Depth is the "
@@ -1471,7 +1515,7 @@ def render_pdf(
         story.append(Paragraph("Warnings", st["h2"]))
         story += [Paragraph(_esc(f"• {w}"), st["body"]) for w in analysis.warnings]
     coords = _coordinates(analysis, georef, st)
-    notes = [Paragraph(_esc(n), st["note"]) for n in _notes(analysis)]
+    notes = [Paragraph(_esc(n), st["note"]) for n in _notes(analysis, doc_title)]
     story += [
         KeepTogether([Paragraph("Coordinate reference", st["h2"]), coords]),
         KeepTogether([Paragraph("Method and limits", st["h2"]), *notes]),
@@ -1485,7 +1529,7 @@ def render_pdf(
         rightMargin=_MX,
         topMargin=_MT,
         bottomMargin=_MB,
-        title=_safe(doc_title),
+        title=doc_title,  # the metadata is Unicode (UTF-16): the title in full
         author="TrenchTwin",
         subject="Trench as-built report: geometry, utilities, QA",
         creator=f"TrenchTwin {analysis.version}",

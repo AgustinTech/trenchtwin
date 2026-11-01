@@ -33,6 +33,7 @@ from trenchtwin.report._pdf import (
     _plan_exaggeration,
     _qa_limit,
     _qa_value,
+    _safe,
     _section,
 )
 from trenchtwin.synthetic import default_scene
@@ -504,3 +505,51 @@ def test_section_legend_lists_every_pipe_or_says_how_many_more(
     assert drawing.height <= 480.0  # the figure keeps to its share of a page
     if n <= 12:
         assert not any(" more: " in t for t in texts)  # these fit: all listed
+
+
+# ---------------------------------------------------------------------------
+# Text outside the built-in fonts' character set
+# ---------------------------------------------------------------------------
+
+
+def _metadata_title(pdf: bytes) -> str:
+    m = re.search(rb"/Title \(((?:\\.|[^\\)])*)\)", pdf)
+    assert m is not None
+    raw = re.sub(
+        rb"\\([0-7]{1,3}|.)",
+        lambda e: bytes([int(e.group(1), 8)]) if e.group(1)[:1].isdigit() else e.group(1),
+        m.group(1),
+    )
+    return raw[2:].decode("utf-16-be") if raw.startswith(b"\xfe\xff") else raw.decode("cp1252")
+
+
+def test_letters_outside_winansi_print_as_their_base_letters(sample_analysis: Analysis) -> None:
+    """Regression: 'Łódź' printed as '?ód?' (Helvetica is WinAnsi only)."""
+    title = "Graben Łódź, ul. Świętokrzyska"
+    pdf = render_pdf(sample_analysis, title=title, generated_at=STAMP)
+    text = _pdf_text(pdf)
+    assert "Graben Lódz, ul. Swietokrzyska" in text
+    assert "?" not in text.split("Graben", 1)[1][:30]
+    assert "cannot show" not in text  # every letter has a stand-in: no note
+    assert _metadata_title(pdf) == title  # the document properties keep it as written
+
+
+def test_unprintable_title_is_noted_and_kept_in_the_properties(sample_analysis: Analysis) -> None:
+    title = "Leitungsgraben 中文 Nord"
+    pdf = render_pdf(sample_analysis, title=title, generated_at=STAMP)
+    text = _pdf_text(pdf).replace(" ", " ")
+    assert "Leitungsgraben ?? Nord" in text
+    assert "cannot show; they are printed as '?'" in text
+    assert _metadata_title(pdf) == title
+
+
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [
+        ("Musterstraße 12 – Ø 160", "Musterstraße 12 – Ø 160"),
+        ("ﬁt Ħ ı", "fit H i"),
+        ("≥ ⌀", ">= Ø"),
+    ],
+)
+def test_safe_keeps_winansi_and_folds_the_rest(raw: str, shown: str) -> None:
+    assert _safe(raw) == shown
