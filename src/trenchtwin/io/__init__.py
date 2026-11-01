@@ -1,7 +1,7 @@
 """Point cloud file I/O.
 
 Public API: :func:`read_cloud`, :func:`load_scan`, :func:`write_cloud`,
-:func:`read_labels` and :class:`CloudFormatError`.
+:func:`read_labels`, :class:`CloudFormatError` and :class:`AmbiguousScanError`.
 
 ======================  ======  =====  =========================================
 Format                  Read    Write  Notes
@@ -15,8 +15,9 @@ Format                  Read    Write  Notes
 
 :func:`read_cloud` converts exactly as told. :func:`load_scan` is the entry
 point for scans of unknown provenance (the CLI and the API use it): it detects
-the up axis and the length unit from the geometry (see ``_orient``) and
-reports what it found and how sure it is.
+the up axis and the length unit from the geometry (see ``_orient``), reports
+what it found and how sure it is, and refuses to guess (:class:`AmbiguousScanError`)
+when the geometry does not decide.
 
 Conventions
 -----------
@@ -25,7 +26,8 @@ Conventions
   offset; :func:`write_cloud` writes ``cloud.world`` in double precision
   (LAS: 0.001 m resolution).
 * Clouds are z-up and in metres. ``up_axis`` names the file's vertical axis
-  (``"x"``, ``"y"``, ``"z"``, ``"-x"``, ``"-y"``, ``"-z"``) and a proper
+  (``"x"``, ``"y"``, ``"z"``, ``"-x"``, ``"-y"``, ``"-z"``; ``"+y"`` is
+  accepted for ``"y"``, as :meth:`Scan.describe` prints it) and a proper
   rotation turns it into +z (:func:`rotation_to_z`; ``"y"``, the ARKit
   convention of phone apps, is :data:`Y_UP_TO_Z_UP`). In :func:`read_cloud`
   ``"auto"`` is the format's convention: y for OBJ files, z otherwise.
@@ -63,6 +65,7 @@ from trenchtwin.io._crs import normalize_crs
 from trenchtwin.io._las import ASPRS_TO_LABEL, LABEL_TO_ASPRS, read_las, write_las
 from trenchtwin.io._obj import read_obj
 from trenchtwin.io._orient import (
+    MIN_POINTS,
     UNIT_SCALE,
     UNITS,
     UP_AXES,
@@ -74,6 +77,7 @@ from trenchtwin.io._orient import (
     estimate_units,
     estimate_up,
     rotation_to_z,
+    unit_scores,
 )
 from trenchtwin.io._ply import read_ply, write_ply
 from trenchtwin.io._text import read_text, write_xyz
@@ -94,6 +98,53 @@ Y_UP_TO_Z_UP.setflags(write=False)
 LOW_CONFIDENCE: Final = 0.5
 #: Confidence below which an automatic unit choice is reported as a warning.
 LOW_UNIT_CONFIDENCE: Final = 0.9
+#: Confidence below which :func:`load_scan` refuses an automatic unit choice: another unit
+#: fits the scan almost as well (a margin under 0.3 on the log scale of ``unit_scores``).
+MIN_UNIT_CONFIDENCE: Final = 0.3
+#: Accepted spellings of the positive axes (``Scan.describe`` prints ``"+y"``).
+UP_AXIS_ALIASES: Final[dict[str, str]] = {"+x": "x", "+y": "y", "+z": "z"}
+
+_UNIT_NAMES: Final = {"m": "metres", "cm": "centimetres", "mm": "millimetres"}
+_UP_OPTION: Final = "CLI --up-axis, API field 'up_axis'"
+_UNITS_OPTION: Final = "CLI --units, API field 'units'"
+
+
+class AmbiguousScanError(CloudFormatError):
+    """The file was read, but its geometry does not decide its up axis or its units.
+
+    :func:`load_scan` raises it instead of guessing: a wrong guess would
+    produce plausible-looking but wrong measurements. ``setting`` names what
+    must be given explicitly (``"up_axis"`` or ``"units"``); the message, written
+    for end users, says why and how.
+    """
+
+    def __init__(self, message: str, *, setting: str) -> None:
+        super().__init__(message)
+        self.setting = setting
+
+
+def canonical_up_axis(value: object) -> str:
+    """``value`` as one of :data:`UP_AXES` (``"+y"`` → ``"y"``, case and blanks ignored).
+
+    Raises:
+        CloudFormatError: not an up axis.
+    """
+    text = str(value).strip().lower()
+    text = UP_AXIS_ALIASES.get(text, text)
+    _check_choice("up axis", text, UP_AXES, extra=tuple(UP_AXIS_ALIASES))
+    return text
+
+
+def canonical_units(value: object) -> str:
+    """``value`` as one of :data:`UNITS` (case and blanks ignored).
+
+    Raises:
+        CloudFormatError: not a unit.
+    """
+    text = str(value).strip().lower()
+    _check_choice("units", text, UNITS)
+    return text
+
 
 _Reader = Callable[[Path], CloudData]
 
@@ -129,15 +180,16 @@ def read_cloud(
             ``units``, or a file that is empty, damaged or lacks x/y/z coordinates.
         OSError: the file cannot be opened.
     """
-    _check_choice("up axis", up_axis, UP_AXES)
-    _check_choice("units", units, tuple(UNIT_SCALE))
+    axis = canonical_up_axis(up_axis)
+    unit = str(units).strip().lower()
+    _check_choice("units", unit, tuple(UNIT_SCALE))
     override = normalize_crs(crs, strict=True)
     path = Path(path)
     reader = _reader_for(path)
     data = reader(path)
     world = finite_world(data.world)
-    axis = _convention(reader) if up_axis == "auto" else up_axis
-    world = _to_metres_z_up(world, UNIT_SCALE[units], axis_vector(axis))
+    axis = _convention(reader) if axis == "auto" else axis
+    world = _to_metres_z_up(world, UNIT_SCALE[unit], axis_vector(axis))
     return PointCloud.from_world(
         world, crs=override or data.crs, intensity=data.intensity, rgb=data.rgb
     )
@@ -233,9 +285,11 @@ def load_scan(
 ) -> Scan:
     """Read a scan of unknown provenance, detecting its length unit and up axis.
 
-    ``"auto"`` estimates the unit from point spacing and extent
+    ``"auto"`` estimates the unit from point spacing, extent and relief
     (:func:`estimate_units`), then the up axis from the shape of the trench
-    (:func:`estimate_up`; the format's convention breaks ties). Explicit values
+    (:func:`estimate_up`). When the geometry does not decide (another unit
+    fits almost as well, or no direction shows ground or a trench floor), it
+    raises :class:`AmbiguousScanError` rather than guess. Explicit values
     are applied as given. Georeferenced data (a CRS in the file or in ``crs``)
     are z-up metres by definition and are not re-estimated.
 
@@ -249,30 +303,40 @@ def load_scan(
         The z-up metre cloud and the estimates that produced it.
 
     Raises:
+        AmbiguousScanError: ``"auto"`` could not tell the up axis or the units.
         CloudFormatError: as :func:`read_cloud`.
         OSError: the file cannot be opened.
     """
-    _check_choice("up axis", up_axis, UP_AXES)
-    _check_choice("units", units, UNITS)
+    axis = canonical_up_axis(up_axis)
+    unit = canonical_units(units)
     override = normalize_crs(crs, strict=True)
     path = Path(path)
     reader = _reader_for(path)
     data = reader(path)
     world = finite_world(data.world)
     georeferenced = bool(override or data.crs)
-    if units != "auto":
-        unit_estimate = UnitsEstimate(units, "explicit", 1.0)
+    if unit != "auto":
+        unit_estimate = UnitsEstimate(unit, "explicit", 1.0)
     elif georeferenced:
         unit_estimate = UnitsEstimate("m", "crs", 1.0)
     else:
         unit_estimate = estimate_units(world)
+        if unit_estimate.method == "geometry" and unit_estimate.confidence < MIN_UNIT_CONFIDENCE:
+            raise AmbiguousScanError(_ambiguous_units(unit_estimate), setting="units")
     world = _to_metres_z_up(world, unit_estimate.scale, axis_vector("z"))
-    if up_axis != "auto":
-        up_estimate = UpEstimate(axis_vector(up_axis), "explicit", 1.0)
+    if axis != "auto":
+        up_estimate = UpEstimate(axis_vector(axis), "explicit", 1.0)
     elif georeferenced:
         up_estimate = UpEstimate(axis_vector("z"), "crs", 1.0)
     else:
         up_estimate = estimate_up(world, convention=_convention(reader))
+        if up_estimate.method == "convention" and len(world) >= MIN_POINTS:
+            raise AmbiguousScanError(
+                "The shape of the scan does not show which way is up: no direction shows "
+                "the ground or a trench floor clearly. Set the up axis explicitly "
+                f"({_UP_OPTION}): y for phone apps (ARKit exports), z for survey data.",
+                setting="up_axis",
+            )
     world = _to_metres_z_up(world, 1.0, up_estimate.up)
     cloud = PointCloud.from_world(
         world, crs=override or data.crs, intensity=data.intensity, rgb=data.rgb
@@ -280,7 +344,35 @@ def load_scan(
     return Scan(cloud, up_estimate, unit_estimate)
 
 
-_UNIT_NAMES: Final = {"m": "metres", "cm": "centimetres", "mm": "millimetres"}
+def _ambiguous_units(estimate: UnitsEstimate) -> str:
+    """Why the units are in doubt: the scan as it reads in the two closest units."""
+    scores = unit_scores(estimate.spacing, estimate.extent, estimate.relief)
+    best, runner_up = sorted(scores, key=lambda u: (scores[u], u != "m"))[:2]
+
+    def reading(unit: str) -> str:
+        scale = UNIT_SCALE[unit]
+        return (
+            f"in {_UNIT_NAMES[unit]} it spans {_length(estimate.extent * scale)} with a "
+            f"relief of {_length(estimate.relief * scale)} and a point every "
+            f"{_length(estimate.spacing * scale)}"
+        )
+
+    return (
+        f"The size of the scan fits both {_UNIT_NAMES[best]} and {_UNIT_NAMES[runner_up]}: "
+        f"{reading(best)}; {reading(runner_up)}. Set the units explicitly "
+        f"({_UNITS_OPTION}: m, cm or mm)."
+    )
+
+
+def _length(metres: float) -> str:
+    """``12.3 km``, ``8.5 m``, ``42 cm``, ``4.5 mm``: readable at every scale."""
+    if metres >= 1000.0:
+        return f"{metres / 1000.0:.1f} km"
+    if metres >= 1.0:
+        return f"{metres:.1f} m"
+    if metres >= 0.01:
+        return f"{metres * 100.0:.0f} cm"
+    return f"{metres * 1000.0:.1f} mm"
 
 
 def _how(method: str, confidence: float) -> str:
@@ -292,9 +384,12 @@ def _how(method: str, confidence: float) -> str:
     return {"explicit": "as given", "crs": "georeferenced"}.get(method, "format convention")
 
 
-def _check_choice(what: str, value: object, allowed: tuple[str, ...]) -> None:
+def _check_choice(
+    what: str, value: object, allowed: tuple[str, ...], *, extra: tuple[str, ...] = ()
+) -> None:
     if value not in allowed:
-        raise CloudFormatError(f"Unknown {what} {value!r}; use one of: {', '.join(allowed)}.")
+        also = f" (or {', '.join(extra)})" if extra else ""
+        raise CloudFormatError(f"Unknown {what} {value!r}; use one of: {', '.join(allowed)}{also}.")
 
 
 def _convention(reader: _Reader) -> str:
@@ -414,14 +509,18 @@ __all__ = [
     "READ_SUFFIXES",
     "UNITS",
     "UP_AXES",
+    "UP_AXIS_ALIASES",
     "WRITE_SUFFIXES",
     "Y_UP_TO_Z_UP",
+    "AmbiguousScanError",
     "CloudFormatError",
     "Scan",
     "Units",
     "UnitsEstimate",
     "UpAxis",
     "UpEstimate",
+    "canonical_units",
+    "canonical_up_axis",
     "estimate_units",
     "estimate_up",
     "load_scan",

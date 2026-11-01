@@ -12,19 +12,28 @@ A trench scan seen along gravity is a *height field*: every patch of ground,
 floor or pipe top is a single layer, and only the thin strips under the walls
 hold several heights. Seen along any horizontal direction the scene folds over
 itself: both walls, or the ground on both sides, or the whole trench length,
-project onto the same cells. :func:`estimate_up` therefore scores candidate
-directions (the three coordinate axes, the normals of the largest planes and
-the direction of least spread) by the fraction of single-layer grid cells, and
+project onto the same cells. :func:`estimate_up` scores candidate directions
+(the three coordinate axes, the normals of the largest planes and the
+direction of least spread) by the fraction of single-layer grid cells, and
 snaps to a coordinate axis when one scores (nearly) as well as the best
 direction within :data:`SNAP_DEG`: phone apps align their frame with gravity,
 so a sloping street must not tilt the result.
 
-That test cannot tell up from down. The sign comes from what makes a trench a
-trench: its floor is flat ground with a step *up* on two opposite sides (the
-walls). Seen upside down, the same floor has a step *down* on both sides, like
-the roof of a box. :func:`sign_cues` counts such valley and ridge cells; the
-test needs no ground plane, so it also holds for phone scans that show little
-or no ground beside the trench, where the floor is the largest flat level.
+That *layer* cue has a blind spot: a house façade or a garden wall seen
+face-on is a large single layer too, as large as the ground of a typical
+house-connection scan, and the two directions tie. The *floor* cue breaks the
+tie. A trench floor is flat ground with a step *up* on two opposite sides
+(the walls); :func:`sign_cues` counts such valley cells, and the ridge cells
+of the same floor seen upside down. Only the vertical axis shows the floor
+(a façade seen from any side has no floor between walls), so a direction
+showing clearly more of it than any direction 45° or more away
+(:data:`MIN_FLOOR_MARGIN`) fixes the cone in which the layer cue then picks
+the exact direction. Without a floor in view, the layer cue decides alone.
+
+The layer cue cannot tell up from down. The floor cue can: seen upside down,
+the floor has a step *down* on both sides, like the roof of a box. The test
+needs no ground plane, so it also holds for phone scans that show little or
+no ground beside the trench, where the floor is the largest flat level.
 Ground beside a trench sees a step on one side only, and spoil heaps are too
 steep to count as flat. Flat-topped things beside the trench (a parked van)
 count against it, and the confidence says so. Scanning apps write y-up or
@@ -37,11 +46,14 @@ scene upside down looks the same, and only the prior can decide.
 
 Units
 -----
-:func:`estimate_units` compares two scale-dependent statistics with what a
-phone trench scan looks like: the median point spacing (millimetres to a few
-centimetres) and the scan extent (decimetres to a few hundred metres). Metres
-win whenever they are plausible; otherwise the more typical of centimetres and
-millimetres is chosen.
+:func:`estimate_units` reads the scan in each unit and scores how far its
+median point spacing, extent and relief (thickness) then lie outside what a
+phone trench scan looks like (:func:`unit_scores`; metres, the unit of nearly
+every file, get a head start). Spacing and extent alone cannot tell a dense
+pit in millimetres from a sparse trench in centimetres; the relief can, since
+a trench is decimetres to a few metres deep in any unit. The confidence is the
+margin over the runner-up; :func:`~trenchtwin.io.load_scan` refuses to guess
+when it is small.
 """
 
 from __future__ import annotations
@@ -75,6 +87,8 @@ MIN_FLIP_EVIDENCE: Final = 0.5
 #: Single-layer score below this (or an axis margin below MIN_AXIS_MARGIN) is inconclusive.
 MIN_LAYER_SCORE: Final = 0.6
 MIN_AXIS_MARGIN: Final = 0.25
+#: Floor-cue margin at which the trench floor alone decides the vertical axis.
+MIN_FLOOR_MARGIN: Final = 0.5
 #: Fewer points than this are too few to estimate anything; conventions apply.
 MIN_POINTS: Final = 500
 
@@ -199,9 +213,11 @@ class UnitsEstimate:
     #: or ``"crs"`` (georeferenced data are in the CRS unit, metres).
     method: str
     confidence: float
-    #: Median nearest-neighbour spacing and robust extent, in file units (0 if unknown).
+    #: Median nearest-neighbour spacing, robust extent and relief (see
+    #: :func:`scan_statistics`), in file units (0 if unknown).
     spacing: float = 0.0
     extent: float = 0.0
+    relief: float = 0.0
 
     @property
     def scale(self) -> float:
@@ -213,76 +229,111 @@ class UnitsEstimate:
 # Units
 # ---------------------------------------------------------------------------
 
-#: Plausible median point spacing and extent of a phone trench scan, in metres.
+#: Hard limits: a phone trench scan's median point spacing and extent, in metres, lie within
+#: these in its true unit; a unit that puts either outside is not considered.
 _SPACING_RANGE: Final = (2e-4, 0.25)
 _EXTENT_RANGE: Final = (0.3, 2000.0)
-#: Typical values (geometric centre of the score).
-_SPACING_TYPICAL: Final = 0.01
-_EXTENT_TYPICAL: Final = 10.0
+#: Typical bands of a phone trench scan, in metres: median point spacing (iPhone LiDAR exports
+#: hold a point every few millimetres to few centimetres), extent (a pit to a long trench) and
+#: relief (the trench depth with the ground beside it, perhaps a spoil heap or a wall). Inside
+#: a band a statistic says nothing; outside, it counts against a unit by how far it lies out.
+_SPACING_BAND: Final = (0.0025, 0.04)
+_EXTENT_BAND: Final = (1.5, 300.0)
+_RELIEF_BAND: Final = (0.3, 6.0)
+#: Most files are in metres (ARKit, LAS): their score gets this head start (log units).
+_METRE_PRIOR: Final = 0.5
+#: Score margin (log units) at which a unit is chosen with full confidence.
+_FULL_UNIT_MARGIN: Final = 1.0
 
 
-def scan_statistics(world: FloatArray) -> tuple[float, float]:
-    """Median nearest-neighbour spacing and robust extent of a cloud, in its own units.
+def scan_statistics(world: FloatArray) -> tuple[float, float, float]:
+    """Median nearest-neighbour spacing, robust extent and relief of a cloud, in its own units.
 
     The extent is the largest 1st–99th percentile span over the three axes
-    (orientation-free and blind to stray outliers). The spacing is the median
-    distance to the nearest *distinct* point of 2 000 sample points, measured
-    in a random subset of at most 200 000 points and corrected to full density
-    assuming points on surfaces (spacing ∝ 1/√density).
+    (blind to stray outliers). The relief is the smallest 0.5th–99.5th
+    percentile span over the cloud's principal axes: the scan's thickness,
+    which for a trench scan is its depth with the ground beside it (or its
+    width, for a deep trench scanned without ground); the trench's walls and
+    floor hold far more than 0.5 % of the points even in wide scans. The
+    spacing is the median distance to the nearest *distinct* point of 2 000
+    sample points, measured in a random subset of at most 200 000 points and
+    corrected to full density assuming points on surfaces (spacing ∝ 1/√density).
     """
     n = len(world)
     lo, hi = np.percentile(world, [1.0, 99.0], axis=0)
     extent = float(np.max(hi - lo))
     if n < 2:
-        return 0.0, extent
+        return 0.0, extent, 0.0
     rng = np.random.default_rng(0)
     n_tree = min(n, 200_000)
     sub = world[np.sort(rng.choice(n, n_tree, replace=False))] if n_tree < n else world
     sub = sub - np.median(sub, axis=0)
+    principal = sub @ np.linalg.eigh(np.cov(sub, rowvar=False))[1]
+    p_lo, p_hi = np.percentile(principal, [0.5, 99.5], axis=0)
+    relief = float(np.min(p_hi - p_lo))
     queries = sub[rng.choice(len(sub), min(len(sub), 2000), replace=False)]
     dist, _ = cKDTree(sub).query(queries, k=min(len(sub), 8))
     dist = np.asarray(dist).reshape(len(queries), -1)[:, 1:]
     positive = np.where(dist > 0, dist, np.inf).min(axis=1)
     positive = positive[np.isfinite(positive)]
     if len(positive) == 0:
-        return 0.0, extent
-    return float(np.median(positive)) * math.sqrt(n_tree / n), extent
+        return 0.0, extent, relief
+    return float(np.median(positive)) * math.sqrt(n_tree / n), extent, relief
 
 
-def estimate_units(world: FloatArray) -> UnitsEstimate:
-    """Guess the length unit of a scan from its point spacing and extent.
+def _outside(value: float, band: tuple[float, float]) -> float:
+    """How far ``value`` lies outside ``band``, on a log scale (0 inside)."""
+    return max(0.0, math.log(band[0] / value), math.log(value / band[1]))
 
-    Metres are chosen whenever both statistics are plausible in metres (most
-    files are in metres); otherwise the plausible unit closest to a typical
-    phone scan (1 cm spacing, 10 m extent, compared on a log scale). Without a
-    plausible unit, or with fewer than :data:`MIN_POINTS` points, the result is
-    metres by convention with confidence 0 (the analysis then rejects absurd
-    sizes with a message naming the units option).
+
+def unit_scores(spacing: float, extent: float, relief: float) -> dict[str, float]:
+    """Atypicality (≥ 0, lower is better) of each unit that keeps the scan within the hard limits.
+
+    The sum of how far spacing, extent and relief, read in that unit, lie
+    outside the typical bands of a phone trench scan (log scale; a relief of 0,
+    a perfectly flat cloud, says nothing). Metres get :data:`_METRE_PRIOR` off.
     """
-    if len(world) < MIN_POINTS:
-        return UnitsEstimate("m", "convention", 0.0)
-    spacing, extent = scan_statistics(world)
-    if spacing <= 0.0 or extent <= 0.0:
-        return UnitsEstimate("m", "convention", 0.0, spacing, extent)
-    plausible: dict[str, float] = {}
+    scores: dict[str, float] = {}
     for unit, scale in UNIT_SCALE.items():
-        s, e = spacing * scale, extent * scale
-        if (
+        s, e, r = spacing * scale, extent * scale, relief * scale
+        if not (
             _SPACING_RANGE[0] <= s <= _SPACING_RANGE[1]
             and _EXTENT_RANGE[0] <= e <= _EXTENT_RANGE[1]
         ):
-            plausible[unit] = abs(math.log(s / _SPACING_TYPICAL)) + abs(
-                math.log(e / _EXTENT_TYPICAL)
-            )
-    if not plausible:
-        return UnitsEstimate("m", "convention", 0.0, spacing, extent)
-    if "m" in plausible:
-        confidence = 1.0 if len(plausible) == 1 else 0.6
-        return UnitsEstimate("m", "geometry", confidence, spacing, extent)
-    ranked = sorted(plausible, key=plausible.__getitem__)
-    margin = plausible[ranked[1]] - plausible[ranked[0]] if len(ranked) > 1 else math.inf
-    confidence = 1.0 if math.isinf(margin) else float(min(1.0, 0.5 + margin / 4.0))
-    return UnitsEstimate(ranked[0], "geometry", confidence, spacing, extent)
+            continue
+        score = _outside(s, _SPACING_BAND) + _outside(e, _EXTENT_BAND)
+        if r > 0.0:
+            score += _outside(r, _RELIEF_BAND)
+        scores[unit] = max(0.0, score - _METRE_PRIOR) if unit == "m" else score
+    return scores
+
+
+def estimate_units(world: FloatArray) -> UnitsEstimate:
+    """Guess the length unit of a scan from its point spacing, extent and relief.
+
+    Each unit that keeps spacing and extent within the hard limits is scored by
+    :func:`unit_scores`; the lowest score wins. The confidence is the margin
+    over the runner-up, reaching 1 at :data:`_FULL_UNIT_MARGIN` (1 when no
+    other unit is plausible). Spacing alone cannot tell a dense pit in
+    millimetres from a sparse trench in centimetres (both have, say, 5 mm and
+    5 cm spacing in either reading); the relief does: a 1 m deep pit read as
+    centimetres is 10 m deep, a 1.2 m deep trench read as millimetres 12 cm.
+    Without a plausible unit, or with fewer than :data:`MIN_POINTS` points, the
+    result is metres by convention with confidence 0 (the analysis then rejects
+    absurd sizes with a message naming the units option).
+    """
+    if len(world) < MIN_POINTS:
+        return UnitsEstimate("m", "convention", 0.0)
+    spacing, extent, relief = scan_statistics(world)
+    if spacing <= 0.0 or extent <= 0.0:
+        return UnitsEstimate("m", "convention", 0.0, spacing, extent, relief)
+    scores = unit_scores(spacing, extent, relief)
+    if not scores:
+        return UnitsEstimate("m", "convention", 0.0, spacing, extent, relief)
+    ranked = sorted(scores, key=lambda u: (scores[u], u != "m"))
+    margin = scores[ranked[1]] - scores[ranked[0]] if len(ranked) > 1 else math.inf
+    confidence = round(min(1.0, margin / _FULL_UNIT_MARGIN), 3)
+    return UnitsEstimate(ranked[0], "geometry", confidence, spacing, extent, relief)
 
 
 # ---------------------------------------------------------------------------
@@ -488,7 +539,10 @@ def sign_cues(points: FloatArray, d: FloatArray, cell: float) -> SignCues:
     """Count the flat cells that look like a trench floor seen from ``+d`` and from ``-d``.
 
     A cell is flat when its points form one layer and at least 4 of its 8
-    neighbours lie at its height (within a 15° slope, at least 2 cm). A floor
+    neighbours lie at its height (within a 15° slope, at least 2 cm). The slope
+    is measured across ``d`` itself, not relative to the dominant plane, so
+    only surfaces facing ``d`` count: a house façade seen from the side (a
+    plane sloping steeply across a horizontal ``d``) never does. A floor
     cell beside a wall or a pipe still has 5 such neighbours; the crest of a
     steep spoil heap, level only along its length, mostly has 2 or 3 (where it
     straddles two cells, it can have 5: heaps weaken the evidence). A flat cell
@@ -511,19 +565,21 @@ def _cue_masks(
     if grid.shape[0] * grid.shape[1] > _MAX_GRID_CELLS:  # sparse giant scan: coarser cells
         cell *= math.sqrt(grid.shape[0] * grid.shape[1] / _MAX_GRID_CELLS) * 1.01
         grid = _Grid.build(points, d, cell)
-    # Heights above the dominant gentle plane (ground, or floor when little ground was
-    # scanned), so that a sloping street does not look like a step down behind the trench.
+    # Steps are measured above the dominant gentle plane (ground, or floor when little ground
+    # was scanned), so that a sloping street does not look like a step down behind the
+    # trench. Flatness is not: a steep plane would pass as level once its own slope is gone.
     median = grid.medians()
     trend = _dominant_plane(np.asarray((grid.ij + 0.5) * cell, dtype=np.float64), median)
     low, high = (h - trend for h in grid.robust_range())
     level = grid.raster(median - trend, np.nan)
+    heights = grid.raster(median, np.nan)
     thin = grid.raster((high - low <= _THIN_M).astype(np.float64), 0.0) > 0
     level_neighbours = np.zeros(level.shape, dtype=np.intp)
     for di in (-1, 0, 1):
         for dj in (-1, 0, 1):
             if di or dj:
                 tolerance = max(_FLAT_MIN_TOL_M, cell * math.hypot(di, dj) * _FLAT_SLOPE)
-                gap = np.abs(_shifted(level, di, dj, np.nan) - level)
+                gap = np.abs(_shifted(heights, di, dj, np.nan) - heights)
                 level_neighbours += np.where(np.isnan(gap), False, gap <= tolerance)
     flat = thin & (level_neighbours >= _FLAT_NEIGHBOURS)
     valley = flat & _two_sided(level, grid.raster(high, -np.inf), cell, higher=True)
@@ -531,13 +587,35 @@ def _cue_masks(
     return valley, ridge
 
 
+def _positive(d: FloatArray) -> FloatArray:
+    """``d`` or ``-d``, whichever has a positive largest component (the end apps write)."""
+    return d if d[int(np.argmax(np.abs(d)))] > 0 else -d
+
+
+def _margin(best: float, rival: float) -> float:
+    """How much ``best`` beats ``rival``, as a fraction of ``best`` in [0, 1]."""
+    return float(np.clip((best - rival) / best, 0.0, 1.0)) if best > 0 else 0.0
+
+
 def estimate_up(world: FloatArray, *, convention: str = "z") -> UpEstimate:
     """Detect the up direction of a trench scan given in metres.
+
+    Two cues compete for the vertical axis. The *floor* cue counts, along each
+    candidate direction, the cells that look like a trench floor seen from
+    above or below (:func:`sign_cues`); only the vertical axis shows the
+    floor between its walls, so a direction that shows clearly the most
+    floor (twice as many cells as any direction more than 45° away) wins,
+    whatever else is in the scan. A house façade or a garden wall is a large
+    flat surface too and can match the ground in the *layer* cue (single-layer
+    cells, see the module docstring), but it shows no floor. The layer cue then
+    picks the exact direction within the floor's 45° cone (snapping to a
+    coordinate axis, see :data:`SNAP_DEG`), and decides alone when no
+    direction shows a floor (flat ground, a scan without a visible floor).
 
     Args:
         world: ``(N, 3)`` coordinates in metres (any origin, any orientation).
         convention: The format's default up axis (``"y"`` for phone OBJ
-            exports, ``"z"`` otherwise), used when the geometry shows no
+            exports, ``"z"`` otherwise), reported when the geometry shows no
             vertical axis at all.
 
     Returns:
@@ -545,7 +623,8 @@ def estimate_up(world: FloatArray, *, convention: str = "z") -> UpEstimate:
         the axis and its sign, ``"axis"`` when it showed the vertical axis but
         not which way along it is up (the positive direction is then taken, as
         every scanning app writes it), and ``"convention"`` when it showed
-        neither.
+        neither (:func:`~trenchtwin.io.load_scan` then asks for the up axis).
+        ``axis_evidence`` is the larger of the two cues' margins.
     """
     fallback = UpEstimate(axis_vector(convention), "convention", 0.0)
     if len(world) < MIN_POINTS:
@@ -563,37 +642,47 @@ def estimate_up(world: FloatArray, *, convention: str = "z") -> UpEstimate:
     nn = float(np.median(dist[:, 1]))
     cell = float(np.clip(5.0 * nn, 0.03, 0.5))
 
-    candidates: list[tuple[FloatArray, bool]] = [(vec, True) for vec in _AXES.values()]
-    candidates += [(n, False) for n in _plane_normals(sample, rng, 3)]
+    # Candidates: the three axes first, then the largest planes' normals and the direction
+    # of least spread (for scans not aligned with gravity), all with their positive end.
+    directions = [*_AXES.values(), *_plane_normals(sample, rng, 3)]
     centred = sample - sample.mean(axis=0)
-    candidates.append((np.linalg.eigh(centred.T @ centred)[1][:, 0], False))
-    scores = np.array([_Grid.build(sample, d, cell).single_layer_fraction() for d, _ in candidates])
+    directions.append(np.linalg.eigh(centred.T @ centred)[1][:, 0])
+    dirs = np.array([_positive(d) for d in directions])
+    layers = np.array([_Grid.build(sample, d, cell).single_layer_fraction() for d in dirs])
+    cues = [sign_cues(sample, d, cell) for d in dirs]
+    floors = np.array([c.valleys + c.ridges for c in cues], dtype=np.float64)
+    near = np.abs(dirs @ dirs.T) >= math.cos(math.radians(45.0))  # same cone as each other
 
-    best = int(np.argmax(scores))
-    direction = candidates[best][0]
-    axis_scores = scores[:3]
-    best_axis = int(np.argmax(axis_scores))
-    axis_vec = candidates[best_axis][0]
-    if abs(float(direction @ axis_vec)) >= math.cos(math.radians(SNAP_DEG)) and (
-        axis_scores[best_axis] >= scores[best] - 0.05
-    ):
-        best, direction = best_axis, axis_vec
-    # Margin over the best direction that is clearly different (> 45° away).
-    other = [
-        s
-        for (d, _), s in zip(candidates, scores, strict=True)
-        if abs(float(d @ direction)) < math.cos(math.radians(45.0))
-    ]
-    s1, s2 = float(scores[best]), max(other, default=0.0)
-    axis_evidence = float(np.clip((s1 - s2) / max(s1, 1e-9), 0.0, 1.0))
-    if s1 < MIN_LAYER_SCORE or axis_evidence < MIN_AXIS_MARGIN:
-        return UpEstimate(fallback.up, "convention", 0.0, round(axis_evidence, 3), 0.0)
+    def floor_margin(i: int) -> float:
+        here = float(floors[near[i]].max())
+        rival = float(floors[~near[i]].max(initial=0.0))
+        return min(1.0, here / _FULL_SUPPORT_CELLS) * _margin(here, rival)
+
+    # The floor cue restricts the choice to its cone when it is clear; the layer cue picks.
+    allowed = np.ones(len(dirs), dtype=bool)
+    i_floor = int(np.argmax(floors))
+    if floor_margin(i_floor) >= MIN_FLOOR_MARGIN:
+        allowed = near[i_floor]
+    best = int(np.flatnonzero(allowed)[np.argmax(layers[allowed])])
+    axes = np.flatnonzero(allowed[:3])
+    if len(axes):
+        best_axis = int(axes[np.argmax(layers[axes])])
+        if abs(float(dirs[best] @ dirs[best_axis])) >= math.cos(math.radians(SNAP_DEG)) and (
+            layers[best_axis] >= layers[best] - 0.05
+        ):
+            best = best_axis
+    s1 = float(layers[best])
+    layer_margin = _margin(s1, float(layers[~near[best]].max(initial=0.0)))
+    axis_evidence = round(
+        max(layer_margin if s1 >= MIN_LAYER_SCORE else 0.0, floor_margin(best)), 3
+    )
+    if axis_evidence < MIN_AXIS_MARGIN:
+        return UpEstimate(fallback.up, "convention", 0.0, axis_evidence, 0.0)
 
     # Scanning apps write a positive up axis (ARKit +y, or +z): that end of the axis is
     # the prior. Geometry confirms it with modest evidence, overturns it only with strong.
-    positive = direction if direction[int(np.argmax(np.abs(direction)))] > 0 else -direction
-    sign = sign_cues(sample, positive, cell).combined()
-    axis_evidence = round(axis_evidence, 3)
+    positive = dirs[best]
+    sign = cues[best].combined()
     if sign >= MIN_SIGN_EVIDENCE or sign <= -MIN_FLIP_EVIDENCE:
         up = positive if sign > 0 else -positive
         confidence = round(min(axis_evidence, abs(sign)), 3)
@@ -603,6 +692,7 @@ def estimate_up(world: FloatArray, *, convention: str = "z") -> UpEstimate:
 
 __all__ = [
     "MIN_FLIP_EVIDENCE",
+    "MIN_FLOOR_MARGIN",
     "MIN_POINTS",
     "MIN_SIGN_EVIDENCE",
     "SNAP_DEG",
@@ -618,4 +708,6 @@ __all__ = [
     "estimate_up",
     "rotation_to_z",
     "scan_statistics",
+    "sign_cues",
+    "unit_scores",
 ]
