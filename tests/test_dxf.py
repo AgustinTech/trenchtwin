@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import ezdxf
 import numpy as np
 import pytest
 from ezdxf.document import Drawing
+from ezdxf.tools.text import plain_text
 
 from trenchtwin.asbuilt import build_view
 from trenchtwin.core import analyze
@@ -390,9 +395,80 @@ def test_end_station_is_labelled(sample_analysis) -> None:
     assert "0+019.37" in labels
 
 
-def test_header_extents_are_the_drawing_extents(sample_doc: Drawing) -> None:
-    from ezdxf import bbox
+# ---------------------------------------------------------------------------
+# Text is measured without font files: no warnings, same drawing on every host
+# ---------------------------------------------------------------------------
 
-    box = bbox.extents(sample_doc.modelspace())
-    np.testing.assert_allclose(sample_doc.header["$EXTMIN"], box.extmin, atol=1e-6)
-    np.testing.assert_allclose(sample_doc.header["$EXTMAX"], box.extmax, atol=1e-6)
+
+def _drawn(dxf: str) -> tuple[str, str, object, object]:
+    """What a DXF draws: its BLOCKS and ENTITIES sections and its header extents.
+
+    (The CLASSES section lists the entity classes the ezdxf process has registered, and
+    the GUIDs change with every run; neither is drawn.)
+    """
+
+    def section(name: str) -> str:
+        start = dxf.index(f"  2\n{name}\n")
+        return dxf[start : dxf.index("ENDSEC", start)]
+
+    doc = _read(dxf)
+    return section("BLOCKS"), section("ENTITIES"), doc.header["$EXTMIN"], doc.header["$EXTMAX"]
+
+
+def test_drafting_looks_up_no_fonts(sample_analysis, monkeypatch) -> None:
+    """ezdxf's bbox measures TEXT with the host's font files; to_dxf must not need them."""
+    from ezdxf.fonts import fonts
+
+    def no_fonts(*args: object, **kwargs: object) -> None:
+        raise AssertionError("to_dxf looked up a font")
+
+    monkeypatch.setattr(fonts, "make_font", no_fonts)
+    doc = _read(to_dxf(sample_analysis, title="x"))
+    assert doc.blocks.get(SECTION_BLOCK) is not None
+
+
+def test_drawing_is_the_same_on_a_host_without_fonts(sample_analysis, tmp_path) -> None:
+    """Regression: in the font-less python:3.12-slim image every DXF printed ~50 'no default
+    font found' warnings and its layout (section block, extents) moved by ~2 m."""
+    cache = tmp_path / "ezdxf"
+    cache.mkdir()
+    (cache / "font_manager_cache.json").write_text('{"version": 2, "font-faces": []}')
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); "
+        "from conftest import build_sample_analysis; from trenchtwin.export import to_dxf; "
+        "sys.stdout.write(to_dxf(build_sample_analysis(), title='x'))"
+    )
+    import trenchtwin
+
+    src = str(Path(trenchtwin.__file__).parents[1])  # the same trenchtwin as this process
+    path = os.pathsep.join([src, os.environ.get("PYTHONPATH", "")])
+    run = subprocess.run(
+        [sys.executable, "-c", code, str(Path(__file__).parent)],
+        env={**os.environ, "XDG_CACHE_HOME": str(tmp_path), "PYTHONPATH": path},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=True,
+    )
+    assert run.stderr == ""  # not one font warning
+    assert _drawn(run.stdout) == _drawn(to_dxf(sample_analysis, title="x"))
+
+
+def test_header_extents_cover_the_drawing(sample_doc: Drawing) -> None:
+    """$EXTMIN/$EXTMAX enclose all geometry, and text estimated at one height per character."""
+    from ezdxf import bbox, disassemble
+
+    lo = np.asarray(sample_doc.header["$EXTMIN"])[:2]
+    hi = np.asarray(sample_doc.header["$EXTMAX"])[:2]
+    flat = list(disassemble.recursive_decompose(sample_doc.modelspace()))
+    shapes = bbox.extents(e for e in flat if e.dxftype() not in ("TEXT", "MTEXT"))
+    assert np.all(lo <= np.asarray(shapes.extmin)[:2] + 1e-6)
+    assert np.all(hi >= np.asarray(shapes.extmax)[:2] - 1e-6)
+    for e in flat:
+        if e.dxftype() == "TEXT" and abs(e.dxf.rotation) < 1e-9 and e.dxf.halign == 0:
+            x, y = e.dxf.insert.x, e.dxf.insert.y  # left aligned: the text runs to the right
+            h, n = e.dxf.height, len(plain_text(e.dxf.text))
+            assert lo[0] - 1e-6 <= x, e.dxf.text
+            assert x + n * h <= hi[0] + 1e-6, e.dxf.text
+            assert lo[1] - 1e-6 <= y - 0.3 * h, e.dxf.text
+            assert y + h <= hi[1] + 1e-6, e.dxf.text

@@ -18,10 +18,13 @@ from typing import Any
 
 import ezdxf
 import numpy as np
-from ezdxf import bbox, zoom
+from ezdxf import bbox, disassemble, zoom
 from ezdxf.document import Drawing
+from ezdxf.entities import DXFEntity, MText, Text
 from ezdxf.enums import TextEntityAlignment
 from ezdxf.layouts import BaseLayout
+from ezdxf.math import BoundingBox, Vec3
+from ezdxf.tools.text import plain_text, unified_alignment
 
 from trenchtwin.asbuilt import (
     PipeView,
@@ -95,6 +98,71 @@ def _signed(value: float, decimals: int = 2) -> str:
 def _text_length(text: str, height: float) -> float:
     """Generous estimate of the rendered length of single-line ``text`` (sans-serif font)."""
     return 0.68 * height * len(text)
+
+
+#: Upper estimate of the advance width of a character, as a fraction of the text height,
+#: for keeping labels clear and for the drawing extents. TEXT uses the Standard style
+#: ("txt"): each CAD program draws it with its own font, from a stroke font close to
+#: monospace to a sans-serif TrueType (Arial digits: 0.78). One cap height per character,
+#: ezdxf's own monospace measure, covers them all.
+_CHAR_WIDTH_MAX = 1.0
+
+
+def _text_corners(entity: Text | MText) -> list[Vec3]:
+    """Corners of a TEXT or MTEXT entity, estimated without font files (generously)."""
+    if isinstance(entity, MText):
+        lines = [str(t) for t in entity.plain_text(split=True)]
+        cap = float(entity.dxf.char_height)
+        spacing = float(entity.dxf.get("line_spacing_factor", 1.0))
+        height = cap * (1.0 + (len(lines) - 1) * 5.0 / 3.0 * spacing)
+        descender = 0.0
+        insert = Vec3(entity.dxf.insert)
+        angle = math.radians(entity.get_rotation())
+    else:
+        lines = [plain_text(entity.dxf.text)]
+        cap = height = float(entity.dxf.height)
+        descender = 0.3 * cap
+        _, p1, _ = entity.get_placement()
+        insert = Vec3(entity.ocs().to_wcs(Vec3(p1)))
+        angle = math.radians(float(entity.dxf.rotation))
+    width = max((_CHAR_WIDTH_MAX * cap * len(t) for t in lines), default=0.0)
+    if width <= 0.0:
+        return []
+    halign, valign = unified_alignment(entity)
+    x0 = -0.5 * width * halign  # left, center, right
+    y0 = {
+        0: -descender,  # baseline
+        1: 0.0,  # bottom
+        3: -height - descender,  # top
+    }.get(valign, -0.5 * height - descender)  # middle
+    c, s = math.cos(angle), math.sin(angle)
+    return [
+        insert + Vec3(x * c - y * s, x * s + y * c, 0.0)
+        for x in (x0, x0 + width)
+        for y in (y0, y0 + height + descender)
+    ]
+
+
+def _extents(entities: Iterable[DXFEntity], cache: bbox.Cache | None = None) -> BoundingBox:
+    """Bounding box of ``entities``, blocks and dimensions included, with text estimated.
+
+    ``ezdxf.bbox`` measures TEXT and MTEXT with the fonts installed on the host: it loads
+    (or first builds) a font cache, logs a warning for every text where there are no fonts
+    (the python:3.12-slim image) and makes the layout (where the section block and the
+    title block go) and the header extents depend on the host. Text is estimated here
+    instead (:data:`_CHAR_WIDTH_MAX`), so the drawing is the same everywhere.
+    """
+    box = BoundingBox()
+    rest: list[DXFEntity] = []
+    for entity in disassemble.recursive_decompose(entities):
+        if isinstance(entity, Text | MText):  # Text covers ATTRIB and ATTDEF
+            box.extend(_text_corners(entity))
+        else:
+            rest.append(entity)
+    other = bbox.extents(rest, cache=cache)
+    if other.has_data:
+        box.extend([other.extmin, other.extmax])
+    return box
 
 
 def _upright(
@@ -730,9 +798,9 @@ def to_dxf(analysis: Analysis, *, title: str | None = None) -> str:
 
     _plan(sheet, view, np.asarray(analysis.geometry.outline, dtype=np.float64))
     boxes = bbox.Cache()  # entities do not change once drawn: measure each one once
-    plan_box = bbox.extents(msp, cache=boxes)
+    plan_box = _extents(msp, cache=boxes)
     _section_block(doc, view, section_text_height(view, th))
-    blk_box = bbox.extents(doc.blocks.get(SECTION_BLOCK))
+    blk_box = _extents(doc.blocks.get(SECTION_BLOCK))
     margin = 6.0 * th
     if plan_box.has_data and blk_box.has_data:
         insert = (
@@ -755,7 +823,7 @@ def to_dxf(analysis: Analysis, *, title: str | None = None) -> str:
     # Drawing extents in the header (CAD tools and viewers read them before regenerating),
     # and the initial view zoomed to them. ezdxf copies the modelspace layout's extents
     # into $EXTMIN/$EXTMAX when it writes, so they are set there.
-    extents = bbox.extents(msp, cache=boxes)
+    extents = _extents(msp, cache=boxes)
     if extents.has_data:
         msp.dxf.extmin = extents.extmin
         msp.dxf.extmax = extents.extmax
