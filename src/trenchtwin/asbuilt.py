@@ -4,7 +4,9 @@ The DXF drawing and the PDF report draw the same things: the trench in plan,
 the pipes, a cross-section and a longitudinal profile. :func:`build_view`
 derives everything they need from an :class:`~trenchtwin.model.Analysis` once,
 in a frame aligned with the trench, so both outputs agree by construction and
-work for any trench heading.
+work for any trench heading. Both also place the labels of a cross-section the
+same way (:func:`place_pipe_label`, :func:`cover_value_box`): each at the
+nearest spot clear of pipes, lines and other text.
 
 Conventions
 -----------
@@ -20,6 +22,7 @@ Conventions
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -29,12 +32,26 @@ import numpy as np
 from trenchtwin.model import Analysis, CrossSection, FloatArray, Utility
 
 __all__ = [
+    "LABEL_DIRECTIONS",
+    "LABEL_GAPS",
+    "Box",
+    "Clearance",
+    "Disc",
     "PipeView",
     "SectionView",
+    "Segment",
     "TrenchView",
+    "box_hits_disc",
+    "boxes_overlap",
     "build_view",
+    "cover_value_box",
     "format_station",
+    "inside_convex",
     "nice_step",
+    "place_label",
+    "place_pipe_label",
+    "segment_hits_box",
+    "segment_hits_disc",
     "station_marks",
 ]
 
@@ -387,3 +404,205 @@ def build_view(analysis: Analysis, *, max_section_points: int = 1500) -> TrenchV
         profile_ground=np.asarray(prof.ground_z, dtype=np.float64),
         profile_floor=np.asarray(prof.floor_z, dtype=np.float64),
     )
+
+
+# ---------------------------------------------------------------------------
+# Label placement, shared by the PDF and DXF sections (any length unit)
+# ---------------------------------------------------------------------------
+
+#: An axis-aligned box: x0, y0, x1, y1.
+Box = tuple[float, float, float, float]
+#: A line segment: x0, y0, x1, y1.
+Segment = tuple[float, float, float, float]
+#: A circle: centre x, centre y, radius.
+Disc = tuple[float, float, float]
+
+
+def boxes_overlap(a: Box, b: Box) -> bool:
+    """Whether two boxes share interior points."""
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def box_hits_disc(box: Box, disc: Disc) -> bool:
+    """Whether a box reaches into a circle."""
+    cx, cy, r = disc
+    nx, ny = min(max(cx, box[0]), box[2]), min(max(cy, box[1]), box[3])
+    return math.hypot(nx - cx, ny - cy) < r
+
+
+def segment_hits_box(seg: Segment, box: Box) -> bool:
+    """Whether a segment meets a box (Liang-Barsky clipping)."""
+    x0, y0, x1, y1 = seg
+    dx, dy = x1 - x0, y1 - y0
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, x0 - box[0]), (dx, box[2] - x0), (-dy, y0 - box[1]), (dy, box[3] - y0)):
+        if p == 0.0:
+            if q < 0.0:
+                return False
+            continue
+        t = q / p
+        if p < 0.0:
+            t0 = max(t0, t)
+        else:
+            t1 = min(t1, t)
+        if t0 > t1:
+            return False
+    return True
+
+
+def segment_hits_disc(seg: Segment, disc: Disc) -> bool:
+    """Whether a segment passes through a circle."""
+    x0, y0, x1, y1 = seg
+    cx, cy, r = disc
+    dx, dy = x1 - x0, y1 - y0
+    n2 = dx * dx + dy * dy
+    t = 0.0 if n2 == 0.0 else min(max(((cx - x0) * dx + (cy - y0) * dy) / n2, 0.0), 1.0)
+    return math.hypot(x0 + t * dx - cx, y0 + t * dy - cy) < r
+
+
+def inside_convex(poly: list[tuple[float, float]], box: Box, pad: float = 0.0) -> bool:
+    """Whether ``box``, grown by ``pad``, lies inside the counter-clockwise convex ``poly``."""
+    corners = [(x, y) for x in (box[0] - pad, box[2] + pad) for y in (box[1] - pad, box[3] + pad)]
+    for (ax, ay), (bx, by) in zip(poly, [*poly[1:], poly[0]], strict=True):
+        for x, y in corners:
+            if (bx - ax) * (y - ay) - (by - ay) * (x - ax) < 0.0:
+                return False
+    return True
+
+
+class Clearance:
+    """What a label must keep clear of in a drawing: text boxes, circles and line segments.
+
+    Every test keeps ``pad`` of white space around the label.
+    """
+
+    def __init__(self, pad: float) -> None:
+        self.pad = pad
+        self.boxes: list[Box] = []
+        self.discs: list[Disc] = []
+        self.segments: list[Segment] = []
+
+    def add_polyline(self, pts: list[tuple[float, float]]) -> None:
+        """Add the segments of an open polyline."""
+        for (x0, y0), (x1, y1) in itertools.pairwise(pts):
+            self.segments.append((x0, y0, x1, y1))
+
+    def box_is_free(self, box: Box) -> bool:
+        """Whether ``box`` (with the pad) meets no box, circle or segment."""
+        p = self.pad
+        b = (box[0] - p, box[1] - p, box[2] + p, box[3] + p)
+        return not (
+            any(boxes_overlap(b, o) for o in self.boxes)
+            or any(box_hits_disc(b, c) for c in self.discs)
+            or any(segment_hits_box(s, b) for s in self.segments)
+        )
+
+    def segment_is_free(self, seg: Segment, *, may_cross_discs: bool = False) -> bool:
+        """A leader or a dimension line: it may cross lines, but no text and (unless
+        ``may_cross_discs``) no circle."""
+        if any(segment_hits_box(seg, o) for o in self.boxes):
+            return False
+        if may_cross_discs:
+            return True
+        return not any(segment_hits_disc(seg, (cx, cy, r + self.pad)) for cx, cy, r in self.discs)
+
+
+#: Directions tried around a shape, in order of preference: right, upper right, upper
+#: left, left, above, lower right, lower left, below.
+LABEL_DIRECTIONS = ((1, 0), (1, 1), (-1, 1), (-1, 0), (0, 1), (1, -1), (-1, -1), (0, -1))
+#: Distances from the shape tried in turn, nearest first, in label text heights. A label
+#: farther away than the second one is tied to its shape by a leader line.
+LABEL_GAPS = (0.3, 0.7, 1.25, 2.0, 2.9, 4.2, 5.7, 7.7)
+
+
+def place_label(
+    w: float,
+    h: float,
+    anchors: list[Disc],
+    clear: Clearance,
+    accept: Callable[[Box], bool],
+    *,
+    unit: float,
+    gaps: tuple[float, ...] = LABEL_GAPS,
+    leader_may_cross_discs: bool = False,
+) -> tuple[Box, Segment | None] | None:
+    """The nearest free ``w`` x ``h`` box beside one of the circles ``anchors``.
+
+    ``gaps`` are the distances tried, in multiples of ``unit`` (the label's text height).
+    Returns the box and the leader line from the shape to it (None when the label sits
+    right beside the shape, within the second of :data:`LABEL_GAPS`), or None when no
+    candidate is free and ``accept``-ed. The leader never crosses text, and crosses other
+    circles only with ``leader_may_cross_discs`` (the way out of a bundle of pipes).
+    """
+    for g in gaps:
+        gap = g * unit
+        for cx, cy, r in anchors:
+            for dx, dy in LABEL_DIRECTIONS:
+                n = math.hypot(dx, dy)
+                ux, uy = dx / n, dy / n
+                px, py = cx + (r + gap) * ux, cy + (r + gap) * uy
+                x0, y0 = px - 0.5 * w * (1 - dx), py - 0.5 * h * (1 - dy)
+                box = (x0, y0, x0 + w, y0 + h)
+                if not accept(box) or not clear.box_is_free(box):
+                    continue
+                if g <= LABEL_GAPS[1]:
+                    return box, None
+                start = r + 1.01 * clear.pad  # a leader starts on its shape, not inside it
+                leader = (cx + start * ux, cy + start * uy, px, py)
+                if clear.segment_is_free(leader, may_cross_discs=leader_may_cross_discs):
+                    return box, (cx + r * ux, cy + r * uy, px, py)
+    return None
+
+
+def place_pipe_label(
+    w: float,
+    h: float,
+    anchors: list[Disc],
+    clear: Clearance,
+    *,
+    unit: float,
+    in_drawing: Callable[[Box], bool],
+    in_trench: Callable[[Box], bool] | None,
+) -> tuple[Box, Segment | None]:
+    """Where a pipe's label goes in a cross-section, and its leader line (if any).
+
+    The nearest free spot wins; at the same distance, a spot inside the trench
+    (``in_trench``, for a pipe in the trench) comes before one elsewhere in the drawing
+    (``in_drawing``). Failing all, a leader may cross other pipes (out of a bundle). The
+    chosen box and leader are added to ``clear``. Should no spot be free at all, the label
+    goes right beside its pipe.
+    """
+    accepts = [in_drawing] if in_trench is None else [in_trench, in_drawing]
+    attempts = [(g, accept, False) for g in LABEL_GAPS for accept in accepts]
+    attempts += [(g, in_drawing, True) for g in LABEL_GAPS if g > LABEL_GAPS[1]]
+    for g, accept, cross in attempts:
+        placed = place_label(
+            w, h, anchors, clear, accept, unit=unit, gaps=(g,), leader_may_cross_discs=cross
+        )
+        if placed is not None:
+            break
+    else:
+        cx, cy, r = anchors[0]
+        x0 = cx + r + LABEL_GAPS[0] * unit
+        placed = ((x0, cy - 0.5 * h, x0 + w, cy + 0.5 * h), None)
+    box, leader = placed
+    clear.boxes.append(box)
+    if leader is not None:
+        clear.segments.append(leader)
+    return box, leader
+
+
+def cover_value_box(
+    x: float, crown: float, ground: float, length: float, thickness: float, gap: float,
+    clear: Clearance,
+) -> Box | None:  # fmt: skip
+    """Box of the value of a vertical cover dimension from ``crown`` up to ``ground`` at
+    ``x``: written along the line, ``gap`` beside it; left of it, else right, at mid-height,
+    else a third or two thirds up. None when every spot is taken."""
+    for side, t in ((-1, 0.5), (1, 0.5), (-1, 0.3), (1, 0.3), (-1, 0.7), (1, 0.7)):
+        y = crown + t * (ground - crown)
+        x0 = x - gap - thickness if side < 0 else x + gap
+        box = (x0, y - 0.5 * length, x0 + thickness, y + 0.5 * length)
+        if clear.box_is_free(box):
+            return box
+    return None

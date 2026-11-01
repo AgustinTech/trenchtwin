@@ -52,7 +52,19 @@ from reportlab.platypus import (
     TableStyle,
 )
 
-from trenchtwin.asbuilt import PipeView, TrenchView, build_view, format_station, station_marks
+from trenchtwin.asbuilt import (
+    Box,
+    Clearance,
+    Disc,
+    PipeView,
+    TrenchView,
+    build_view,
+    cover_value_box,
+    format_station,
+    inside_convex,
+    place_pipe_label,
+    station_marks,
+)
 from trenchtwin.georef import Georeference
 from trenchtwin.model import Analysis, QACheck, Status
 
@@ -263,24 +275,30 @@ def _arrow(d: Drawing, x: float, y: float, dx: float, dy: float, size: float = 3
     )
 
 
-def _dim_h(d: Drawing, x1: float, x2: float, y: float, label: str, below: bool = False) -> None:
+def _dim_h(
+    d: Drawing, x1: float, x2: float, y: float, label: str, below: bool = False
+) -> tuple[float, float, float, float]:
+    """Horizontal dimension; returns the box of its value."""
     _line(d, x1, y, x2, y, _INK2, 0.5)
     _arrow(d, x1, y, -1, 0)
     _arrow(d, x2, y, 1, 0)
     ty = y - 8.5 if below else y + 2.6
     _text(d, 0.5 * (x1 + x2), ty, label, 7, "middle", _FB, _INK)
+    return _text_box(0.5 * (x1 + x2), ty, label, 7, "middle", _FB)
 
 
-def _dim_v(d: Drawing, x: float, y1: float, y2: float, label: str, left: bool = True) -> None:
+def _dim_v(
+    d: Drawing, x: float, y1: float, y2: float, label: str, left: bool = True
+) -> tuple[float, float, float, float]:
+    """Vertical dimension; returns the box of its value."""
     lo, hi = min(y1, y2), max(y1, y2)
     _line(d, x, lo, x, hi, _INK2, 0.5)
     _arrow(d, x, lo, 0, -1)
     _arrow(d, x, hi, 0, 1)
     ty = 0.5 * (lo + hi) - 2.4
-    if left:
-        _text(d, x - 3.5, ty, label, 7, "end", _FB, _INK)
-    else:
-        _text(d, x + 3.5, ty, label, 7, "start", _FB, _INK)
+    tx, anchor = (x - 3.5, "end") if left else (x + 3.5, "start")
+    _text(d, tx, ty, label, 7, anchor, _FB, _INK)
+    return _text_box(tx, ty, label, 7, anchor, _FB)
 
 
 def _nice(max_len: float) -> float:
@@ -568,32 +586,98 @@ def _north_arrow(d: Drawing, x: float, y: float, bearing_deg: float, georef: boo
 
 
 # ---------------------------------------------------------------------------
+# Text boxes (for label placement, :func:`trenchtwin.asbuilt.place_pipe_label`)
+# ---------------------------------------------------------------------------
+
+#: Ascent and descent of the built-in Helvetica faces, as fractions of the font size.
+_ASCENT, _DESCENT = 0.718, 0.207
+
+
+def _text_box(
+    x: float,
+    y: float,
+    s: str,
+    size: float,
+    anchor: str = "start",
+    font: str = _F,
+    angle: float = 0.0,
+) -> Box:
+    """Box of the String that :func:`_text` draws with the same arguments."""
+    w = _width(s, size, font)
+    u0 = {"start": 0.0, "middle": -0.5 * w, "end": -w}[anchor]
+    corners = [(u, v) for u in (u0, u0 + w) for v in (-_DESCENT * size, _ASCENT * size)]
+    c, s_ = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+    xs = [x + u * c - v * s_ for u, v in corners]
+    ys = [y + u * s_ + v * c for u, v in corners]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+# ---------------------------------------------------------------------------
 # Cross-section
 # ---------------------------------------------------------------------------
+
+#: Height (pt) of the section drawing itself (soil, trench, pipes) at most.
+_SECTION_PLOT_MAX_H = 300.0
+#: Height (pt) of the whole figure at most: a long legend grows the drawing up to this
+#: height; pipes beyond it are summarised in one line that points to the Utilities table.
+_SECTION_MAX_H = 480.0
+_LEGEND_ROW = 23.0
+
+
+def _section_scale(need: float, wall: float, span_y: float, plot_w: float, gap: float) -> int:
+    """Largest standard drawing of the section that fits the plot.
+
+    ``need`` is the half width (m) that must be drawn (walls with some soil, and the cut
+    pipes), ``wall`` the half width of the trench (m): the depth dimension and its value
+    (about 44 pt) stand right of the wall and may reach into the ``gap`` before the legend.
+    """
+    for n in STANDARD_SCALES + _FALLBACK_SCALES:
+        k = _ppm(n)
+        if (
+            2.0 * need * k <= plot_w
+            and wall * k + 44.0 <= 0.5 * plot_w + gap
+            and span_y * k <= _SECTION_PLOT_MAX_H
+        ):
+            return n
+    return _FALLBACK_SCALES[-1]
 
 
 def _section(view: TrenchView, width: float) -> tuple[Drawing, str]:
     sec = view.section
     wt2, wb2, depth = 0.5 * view.width_top, 0.5 * view.width_bottom, sec.depth
+    wall = max(wt2, wb2)
     cut = [p for p in view.pipes if p.spans_station(sec.station)]
-    # Soil shown beside the trench: enough to read the ground line, not so much that it
-    # pushes the drawing to a smaller scale.
-    reach = max(wt2, wb2) + min(max(0.3 * view.width_top, 0.3), 0.6)
-    for p in cut:
-        o, _ = p.at_station(sec.station)
-        reach = max(reach, abs(o) + p.radius + 0.2)
-    deepest = max([depth] + [sec.ground_z - (p.at_station(sec.station)[1] - p.radius) for p in cut])
+    at = {id(p): p.at_station(sec.station) for p in cut}
+    cut.sort(key=lambda p: -at[id(p)][0])  # left to right in the drawing
+    deepest = max([depth] + [sec.ground_z - (at[id(p)][1] - p.radius) for p in cut])
     y_top, y_bot = 0.35, -(deepest + max(0.25, 0.15 * deepest))
 
     legend_w, left, gap = 150.0, 46.0, 30.0
     top, bottom = 34.0, 30.0
     plot_w = width - legend_w - left - gap
-    scale = _choose_scale(2 * reach, y_top - y_bot, plot_w, 300.0)
+    # Soil beside the trench: at least 0.15 m to read the ground line, up to 0.3-0.6 m when
+    # the drawing has room for it (soil must not push the drawing to a smaller scale).
+    need = max([wall + 0.15] + [abs(at[id(p)][0]) + p.radius + 0.2 for p in cut])
+    want = max(need, wall + min(max(0.3 * view.width_top, 0.3), 0.6))
+    scale = _section_scale(need, wall, y_top - y_bot, plot_w, gap)
     k = _ppm(scale)
-    draw_w = 2 * reach * k
-    height = top + (y_top - y_bot) * k + bottom
+    reach = min(want, max(need, 0.5 * plot_w / k))
+    plot_h = (y_top - y_bot) * k
+
+    # Legend: the cut pipes in drawing order, then the others. It grows the figure up to
+    # _SECTION_MAX_H; what does not fit is counted in a last line.
+    cut_ids = {id(p) for p in cut}
+    entries = cut + [p for p in view.pipes if id(p) not in cut_ids]
+    head_h = 13.0 + (11.0 if sec.measured else 0.0) + 16.0
+    height = top + plot_h + bottom
+    legend_need = top + head_h + _LEGEND_ROW * len(entries) - 10.0
+    if legend_need > height:
+        height = min(legend_need, max(height, _SECTION_MAX_H))
+    rows = int((height - top - head_h + 10.0 + 1e-6) // _LEGEND_ROW)
+    shown = entries if rows >= len(entries) else entries[: max(rows - 1, 0)]
+    bottom = height - top - plot_h  # extra height goes below the drawing, beside the legend
     d = Drawing(width, height)
-    x0 = left + (plot_w - draw_w) / 2.0 + reach * k  # x of the axis
+    x0 = left + 0.5 * plot_w  # x of the axis
     yg = bottom + (-y_bot) * k  # y of the ground on the axis
 
     def X(x: float) -> float:
@@ -609,6 +693,9 @@ def _section(view: TrenchView, width: float) -> tuple[Drawing, str]:
     ground_line += [xr, Y(0)]
     d.add(Polygon([xl, yb, *ground_line, xr, yb], fillColor=_SOIL, strokeColor=None))
     d.add(PolyLine(ground_line, strokeColor=_SOIL_EDGE, strokeWidth=0.9, strokeLineJoin=1))
+    label_size = 6.5  # pipe ids and cover values
+    clear = Clearance(pad=0.185 * label_size)  # 1.2 pt of white around a label
+    clear.add_polyline(list(zip(ground_line[::2], ground_line[1::2], strict=True)))
     # Scanned points on top of the fitted line, so the fit can be judged against the data.
     pts = sec.points
     if len(pts):
@@ -616,15 +703,15 @@ def _section(view: TrenchView, width: float) -> tuple[Drawing, str]:
         for x, y in pts[keep]:
             d.add(Circle(X(float(x)), Y(float(y)), 0.6, fillColor=_POINTS, strokeColor=None))
 
-    # Pipes cut by the section (true size), with cover dimensions to the ground.
+    # Pipes cut by the section (true size): a circle, or the band of a pipe that lies in
+    # the section plane. ``anchors`` are the circles its label is placed around.
+    shapes: list[tuple[PipeView, float, float, float, list[Disc]]] = []
     for p in cut:
-        o, z = p.at_station(sec.station)
+        o, z = at[id(p)]
         cx, cy = X(-o), Y(z - sec.ground_z)
         r = max(p.radius * k, 1.2)
-        right = cx + r  # right-most point of the drawn pipe, for its label
         if abs(p.s1 - p.s0) < p.radius:  # lies in the section plane: draw its band
             xa, xb = sorted((X(-p.o0), X(-p.o1)))
-            right = xb + r
             d.add(
                 Rect(
                     xa - r,
@@ -638,41 +725,64 @@ def _section(view: TrenchView, width: float) -> tuple[Drawing, str]:
                     strokeWidth=0.8,
                 )
             )
+            clear.boxes.append((xa - r, cy - r, xb + r, cy + r))
+            anchors = [(xb, cy, r), (xa, cy, r)]
         else:
             d.add(Circle(cx, cy, r, fillColor=_PIPE_FILL, strokeColor=_PIPE_EDGE, strokeWidth=0.8))
+            clear.discs.append((cx, cy, r))
+            anchors = [(cx, cy, r)]
         _line(d, cx - 1.8, cy, cx + 1.8, cy, _PIPE_EDGE, 0.4)
         _line(d, cx, cy - 1.8, cx, cy + 1.8, _PIPE_EDGE, 0.4)
-        crown = cy + r
-        if Y(0) - crown > 8:
-            # Labelled with the length it spans (cover at the cut), not the analysis cover.
-            _line(d, cx, crown, cx, Y(0), _INK2, 0.45)
-            _arrow(d, cx, crown, 0, -1, 3.0)
-            _arrow(d, cx, Y(0), 0, 1, 3.0)
-            _text(
-                d,
-                cx - 2.5,
-                0.5 * (crown + Y(0)),
-                _num(sec.cover_of(p), 2, "m"),
-                6.5,
-                "middle",
-                _FB,
-                _INK,
-                angle=90,
-            )
-        _text(d, right + 2.5, cy - 2.3, p.id, 6.5, "start", _FB, _PIPE_EDGE)
+        shapes.append((p, cx, cy, r, anchors))
 
     # Width (top), bottom width (when different) and depth (right of the trench).
     yw = Y(0) + 16
     for x in (X(-wt2), X(wt2)):
         _line(d, x, Y(0) + 1.5, x, yw + 2.5, _INK3, 0.35, [1.5, 1.5])
-    _dim_h(d, X(-wt2), X(wt2), yw, _num(view.width_top, 2, "m"))
+        clear.segments.append((x, Y(0) + 1.5, x, yw + 2.5))
+    clear.boxes.append(_dim_h(d, X(-wt2), X(wt2), yw, _num(view.width_top, 2, "m")))
+    clear.segments.append((X(-wt2), yw, X(wt2), yw))
     if abs(wt2 - wb2) > 0.0025 and depth > 0:
-        _dim_h(d, X(-wb2), X(wb2), Y(-depth) - 10, _num(view.width_bottom, 2, "m"), below=True)
+        yw2 = Y(-depth) - 10
+        label = _num(view.width_bottom, 2, "m")
+        clear.boxes.append(_dim_h(d, X(-wb2), X(wb2), yw2, label, below=True))
+        clear.segments.append((X(-wb2), yw2, X(wb2), yw2))
     if depth > 0:
-        xd = X(max(wt2, wb2)) + 16
+        xd = X(wall) + 16
         _line(d, X(wt2) + 1.5, Y(0), xd + 2.5, Y(0), _INK3, 0.35, [1.5, 1.5])
         _line(d, X(wb2) + 1.5, Y(-depth), xd + 2.5, Y(-depth), _INK3, 0.35, [1.5, 1.5])
-        _dim_v(d, xd, Y(-depth), Y(0), _num(depth, 2, "m"), left=False)
+        clear.segments += [
+            (X(wt2) + 1.5, Y(0), xd + 2.5, Y(0)),
+            (X(wb2) + 1.5, Y(-depth), xd + 2.5, Y(-depth)),
+            (xd, Y(-depth), xd, Y(0)),
+        ]
+        clear.boxes.append(_dim_v(d, xd, Y(-depth), Y(0), _num(depth, 2, "m"), left=False))
+
+    # Cover of each cut pipe, dimensioned at the cut: from the crown up to the fitted ground
+    # on the axis, labelled with the length it spans (not the analysis cover). Its value
+    # stands left of the line, else right of it; a dimension that would cross another pipe
+    # or another value is left out (the legend gives every cover).
+    for p, cx, cy, r, _ in shapes:
+        crown = cy + r
+        if Y(0) - crown <= 8:
+            continue
+        if not clear.segment_is_free((cx, crown + clear.pad + 0.1, cx, Y(0))):
+            continue
+        label = _num(sec.cover_of(p), 2, "m")
+        thickness = (_ASCENT + _DESCENT) * label_size  # the value is written along the line
+        box = cover_value_box(
+            cx, crown, Y(0), _width(label, label_size, _FB), thickness, 1.15, clear
+        )
+        if box is None:
+            continue
+        _line(d, cx, crown, cx, Y(0), _INK2, 0.45)
+        _arrow(d, cx, crown, 0, -1, 3.0)
+        _arrow(d, cx, Y(0), 0, 1, 3.0)
+        # Rotated 90 degrees: the baseline runs up the box, the descent on its right side.
+        tx, ty = box[2] - _DESCENT * label_size, 0.5 * (box[1] + box[3])
+        _text(d, tx, ty, label, label_size, "middle", _FB, _INK, angle=90)
+        clear.boxes.append(box)
+        clear.segments.append((cx, crown, cx, Y(0)))
 
     # Elevation marks on the left: ground and floor on the axis (world elevations).
     zoff = float(view.offset[2])
@@ -686,7 +796,34 @@ def _section(view: TrenchView, width: float) -> tuple[Drawing, str]:
         )
         _text(d, tx - 5, yy + 1, label, 6.5, "end", _F, _INK)
 
-    _scale_bar(d, xl, 9.0, k, 0.4 * draw_w, f"Scale 1:{scale} on A4")
+    # Pipe labels, last: each at the nearest spot clear of everything drawn so far, inside
+    # the trench for a pipe in the trench, with a leader line when it had to move away (out
+    # of a bundle of pipes, across them).
+    trench = [(X(-wt2), Y(0)), (X(-wb2), Y(-depth)), (X(wb2), Y(-depth)), (X(wt2), Y(0))]
+
+    def in_drawing(box: Box) -> bool:
+        return xl <= box[0] and box[2] <= xr and yb <= box[1] and box[3] <= Y(y_top)
+
+    def in_trench(box: Box) -> bool:
+        return in_drawing(box) and inside_convex(trench, box, clear.pad)
+
+    h = (_ASCENT + _DESCENT) * label_size
+    for p, cx, cy, _, anchors in shapes:
+        box, leader = place_pipe_label(
+            _width(p.id, label_size, _FB),
+            h,
+            anchors,
+            clear,
+            unit=label_size,
+            in_drawing=in_drawing,
+            in_trench=in_trench if inside_convex(trench, (cx, cy, cx, cy)) else None,
+        )
+        if leader is not None:
+            _line(d, *leader, _INK3, 0.4)
+        x0, y0 = box[0], box[1] + _DESCENT * label_size
+        _text(d, x0, y0, p.id, label_size, "start", _FB, _PIPE_EDGE)
+
+    _scale_bar(d, xl, yb - 21.0, k, 0.4 * (xr - xl), f"Scale 1:{scale} on A4")
 
     # Legend.
     lx, ly = width - legend_w + 6, height - top + 4
@@ -699,8 +836,8 @@ def _section(view: TrenchView, width: float) -> tuple[Drawing, str]:
     _line(d, lx, ly + 2.4, lx + 7, ly + 2.4, _SOIL_EDGE, 1.2)
     _text(d, lx + 10, ly, "fitted trench profile", 6.8, "start", _F, _INK2)
     ly -= 16
-    for p in view.pipes:
-        is_cut = p in cut
+    for p in shown:
+        is_cut = id(p) in cut_ids
         d.add(
             Circle(
                 lx + 3.5,
@@ -713,14 +850,15 @@ def _section(view: TrenchView, width: float) -> tuple[Drawing, str]:
         )
         _text(d, lx + 11, ly, f"{p.id}  Ø{p.diameter_mm:.0f} mm", 7.2, "start", _FB, _INK)
         if is_cut:
-            o, _ = p.at_station(sec.station)
+            o, _ = at[id(p)]
             detail = f"cover {_num(sec.cover_of(p), 2, 'm')}  offset {_num(o, 2, 'm', signed=True)}"
         else:
             detail = f"not in this section ({format_station(p.s_mid)})"
         _text(d, lx + 11, ly - 9, detail, 6.5, "start", _F, _INK2)
-        ly -= 23
-        if ly < 10:
-            break
+        ly -= _LEGEND_ROW
+    if len(shown) < len(entries):
+        more = len(entries) - len(shown)
+        _text(d, lx, ly, f"+ {more} more: see the Utilities table", 6.8, "start", _FI, _INK2)
     caption = (
         "Section perpendicular to the axis, looking towards increasing stations; left of the "
         "axis is drawn on the left. Width and depth are the fitted values. Cover is dimensioned "

@@ -10,8 +10,10 @@ import zlib
 
 import numpy as np
 import pytest
-from reportlab.graphics.shapes import Group, Line, String
+from reportlab.graphics.shapes import Circle, Group, Line, PolyLine, String
+from reportlab.pdfbase.pdfmetrics import getAscentDescent, stringWidth
 
+from crowded import CROWDED, with_pipes
 from trenchtwin.asbuilt import build_view
 from trenchtwin.core import analyze
 from trenchtwin.georef import Georeference
@@ -21,7 +23,10 @@ from trenchtwin.report._pdf import (
     _MB,
     _MT,
     _PAGE_H,
+    _PIPE_EDGE,
+    _PIPE_FILL,
     _PLAN_MAX_EXAGGERATION,
+    _SOIL_EDGE,
     _W,
     _num,
     _plan,
@@ -364,3 +369,138 @@ def test_plan_labels_the_end_station_exactly(sample_analysis: Analysis) -> None:
     geometry = dataclasses.replace(sample_analysis.geometry, length=19.37)
     drawing, _ = _plan(build_view(dataclasses.replace(sample_analysis, geometry=geometry)), _W)
     assert "0+019.37" in _strings(drawing)
+
+
+# ---------------------------------------------------------------------------
+# Cross-section with many pipes: labels clear of each other, of pipes, walls and text
+# ---------------------------------------------------------------------------
+
+_Box = tuple[float, float, float, float]
+_Affine = tuple[float, float, float, float, float, float]
+
+
+def _placed(
+    node: object, m: _Affine = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+) -> list[tuple[object, _Affine]]:
+    """Every shape of a drawing with the transform that places it on the page."""
+    out: list[tuple[object, _Affine]] = []
+    for item in getattr(node, "contents", []):
+        if isinstance(item, Group):
+            a, b, c, d, e, f = item.transform
+            ma, mb, mc, md, me, mf = m
+            inner = (
+                ma * a + mc * b,
+                mb * a + md * b,
+                ma * c + mc * d,
+                mb * c + md * d,
+                ma * e + mc * f + me,
+                mb * e + md * f + mf,
+            )
+            out += _placed(item, inner)
+        else:
+            out.append((item, m))
+    return out
+
+
+def _string_box(s: String, m: _Affine) -> _Box:
+    """Page box of a String from the font's own metrics (not the layout code's)."""
+    w = stringWidth(s.text, s.fontName, s.fontSize)
+    ascent, descent = getAscentDescent(s.fontName, s.fontSize)
+    u0 = {"start": 0.0, "middle": -0.5 * w, "end": -w}[s.textAnchor]
+    corners = [(s.x + u, s.y + v) for u in (u0, u0 + w) for v in (descent, ascent)]
+    a, b, c, d, e, f = m
+    xs = [a * x + c * y + e for x, y in corners]
+    ys = [b * x + d * y + f for x, y in corners]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+def _overlap(p: _Box, q: _Box) -> bool:
+    return p[0] < q[2] and q[0] < p[2] and p[1] < q[3] and q[1] < p[3]
+
+
+def _segment_meets_box(seg: tuple[float, float, float, float], box: _Box) -> bool:
+    """Sampled test: good to 1/400 of the segment, plenty for lines a few hundred pt long."""
+    x0, y0, x1, y1 = seg
+    t = np.linspace(0.0, 1.0, 401)
+    x, y = x0 + t * (x1 - x0), y0 + t * (y1 - y0)
+    return bool(np.any((x > box[0]) & (x < box[2]) & (y > box[1]) & (y < box[3])))
+
+
+@pytest.mark.parametrize("case", sorted(CROWDED))
+def test_section_labels_stay_clear_with_many_pipes(sample_analysis: Analysis, case: str) -> None:
+    width, pipes = CROWDED[case]
+    analysis = with_pipes(sample_analysis, width, pipes)
+    view = build_view(analysis)
+    assert all(p.spans_station(view.section.station) for p in view.pipes)
+    drawing, _ = _section(view, _W)
+    items = _placed(drawing)
+    legend_x = drawing.width - 150.0  # the legend column
+    ids = {p.id for p in view.pipes}
+
+    labels = [
+        (s, _string_box(s, m))
+        for s, m in items
+        if isinstance(s, String) and s.text in ids and s.fillColor == _PIPE_EDGE
+    ]
+    assert sorted(s.text for s, _ in labels) == sorted(ids)  # one label per cut pipe
+    circles = [
+        c
+        for c, _ in items
+        if isinstance(c, Circle) and c.fillColor == _PIPE_FILL and c.cx < legend_x
+    ]
+    assert len(circles) == len(pipes)
+    (profile,) = [p for p, _ in items if isinstance(p, PolyLine) and p.strokeColor == _SOIL_EDGE]
+    xy = list(profile.points)
+    segments = [tuple(xy[i : i + 4]) for i in range(0, len(xy) - 3, 2)]
+    wall_l, wall_r, ground_y, floor_y = xy[2], xy[8], xy[3], xy[5]
+    others = [
+        _string_box(s, m)
+        for s, m in items
+        if isinstance(s, String) and s.text not in ids and _string_box(s, m)[0] < legend_x
+    ]
+    lines = [(ln.x1, ln.y1, ln.x2, ln.y2) for ln, _ in items if isinstance(ln, Line)]
+
+    for i, (s, box) in enumerate(labels):
+        where = f"{case}: label {s.text} at {tuple(round(v, 1) for v in box)}"
+        # Inside the trench: between the walls, below the ground line, above the floor.
+        assert wall_l <= box[0], where
+        assert box[2] <= wall_r, where
+        assert floor_y <= box[1], where
+        assert box[3] <= ground_y, where
+        assert not any(_segment_meets_box(seg, box) for seg in segments), where  # walls, floor
+        for _, other in labels[i + 1 :]:
+            assert not _overlap(box, other), where
+        for c in circles:
+            nx, ny = min(max(c.cx, box[0]), box[2]), min(max(c.cy, box[1]), box[3])
+            assert np.hypot(nx - c.cx, ny - c.cy) >= c.r, where
+        for other in others:  # cover values, dimensions, elevation marks
+            assert not _overlap(box, other), where
+        # Lines (cover dimensions, leaders of other labels) do not run through the label;
+        # its own leader ends on its edge.
+        for seg in lines:
+            touches = any(
+                box[0] - 0.5 <= x <= box[2] + 0.5 and box[1] - 0.5 <= y <= box[3] + 0.5
+                for x, y in (seg[:2], seg[2:])
+            )
+            assert touches or not _segment_meets_box(seg, box), where
+    texts = [t.replace("\u00a0", " ") for t in _strings(drawing)]
+    assert _legend_count(texts) == len(pipes)
+
+
+def _legend_count(texts: list[str]) -> int:
+    shown = sum(bool(re.fullmatch(r"U\d+  Ø\d+ mm", t)) for t in texts)
+    more = [int(m.group(1)) for t in texts if (m := re.fullmatch(r"\+ (\d+) more: .*", t))]
+    return shown + sum(more)
+
+
+@pytest.mark.parametrize("n", [1, 6, 12, 25])
+def test_section_legend_lists_every_pipe_or_says_how_many_more(
+    sample_analysis: Analysis, n: int
+) -> None:
+    pipes = [(-0.55 + 1.1 * i / max(n - 1, 1), 110, 0.05 * (i % 4)) for i in range(n)]
+    drawing, _ = _section(build_view(with_pipes(sample_analysis, 1.2, pipes)), _W)
+    texts = [t.replace(" ", " ") for t in _strings(drawing)]
+    assert _legend_count(texts) == n
+    assert drawing.height <= 480.0  # the figure keeps to its share of a page
+    if n <= 12:
+        assert not any(" more: " in t for t in texts)  # these fit: all listed
