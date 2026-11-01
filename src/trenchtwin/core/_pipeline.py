@@ -47,6 +47,11 @@ __all__ = ["AnalysisError", "run_pipeline"]
 #: Largest mean lateral drift ``dv/du`` of the fitted side walls left uncorrected (2e-4 is
 #: 2 mm over 10 m); above it the frame is turned onto the walls and they are fitted again.
 _MAX_AXIS_DRIFT = 2e-4
+#: The floor layer counts as covered by something unidentified when its one-sided noise above
+#: the profile exceeds the one below by this factor and by this much (m). On 735 harness
+#: scenes no scene without a missed pipe came above 1.46 and 2.5 mm.
+_FLOOR_SKEW_RATIO = 1.5
+_FLOOR_SKEW_MIN = 0.004
 
 
 class AnalysisError(ValueError):
@@ -923,6 +928,15 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
             f"The floor between the walls is hidden at {int(floor.covered.sum())} of "
             f"{len(floor.covered)} profile stations (an undetected pipe or debris may lie on it); "
             "depth and volume use the foot of the walls there."
+        )
+    excess = floor.sigma_above - floor.sigma
+    if floor.sigma_above > _FLOOR_SKEW_RATIO * floor.sigma and excess > _FLOOR_SKEW_MIN:
+        # A clear floor layer is as thick above the profile as below it; whatever lies on the
+        # floor unidentified (small pipes at high noise, debris) thickens it upward only.
+        warnings_list.append(
+            f"Something not identified as a pipe lies on the floor: the floor layer is "
+            f"{1000 * excess:.0f} mm thicker above its level than below. Small pipes or debris "
+            "may be undetected there; depth and volume are measured to the floor beside them."
         )
     t1 = _tick("floor", t1)
 

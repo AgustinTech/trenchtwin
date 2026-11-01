@@ -16,6 +16,7 @@ from trenchtwin.synthetic import (
     LABEL_GROUND,
     LABEL_PIPE_BASE,
     LABEL_WALL,
+    default_scene,
     generate_trench,
     generate_trench_labeled,
 )
@@ -222,3 +223,48 @@ def test_design_fall_verdict_does_not_depend_on_the_scan_heading(design):
     cloud, _ = shaped_trench(length=6.0, width=0.8, depth=1.2, floor_slope=0.015, seed=6)
     wrong = analyze(cloud, AnalysisConfig(qa=QAConfig(design_slope_pct=0.5)))
     assert _qa(wrong, "floor.slope_design").status == Status.FAIL
+
+
+_ON_FLOOR = "Something not identified as a pipe lies on the floor"
+
+
+@pytest.mark.parametrize(
+    ("width", "depth", "pipes", "noise"),
+    [
+        # three 40 mm ducts at 12 mm noise: their crowns merge with the floor layer
+        (0.32, 0.72, [(0.02, -0.08), (0.02, 0.0), (0.02, 0.08)], 0.012),
+        # DN110 + DN50 at 10 mm noise in a 0.30 m cable trench (the DN50 is not resolved)
+        (0.30, 0.80, [(DN110, -0.06), (0.025, 0.09)], 0.010),
+    ],
+)
+def test_narrow_trench_floor_under_undetected_ducts(width, depth, pipes, noise):
+    """Regression: with small ducts the detector cannot resolve at this noise, the floor level
+    climbed onto their crowns (the two layers merge without a dip): depth 2.6 cm short, no
+    warning. The level is re-measured from below when a dense layer lies under it, and an
+    upward-thickened floor layer is reported."""
+    cloud, _ = generate_trench(
+        length=5.0,
+        width=width,
+        depth=depth,
+        pipes=[{"radius": r, "offset": o, "z": -depth + r} for r, o in pipes],
+        density=1600.0,
+        noise_std=noise,
+        yaw_deg=40.0,
+        seed=0,
+    )
+    result = analyze(cloud)
+    assert result.geometry.depth_mean == pytest.approx(depth, abs=0.007)
+    assert len(result.utilities) < len(pipes)
+    assert any(w.startswith(_ON_FLOOR) for w in result.warnings)
+
+
+@pytest.mark.parametrize("scene", ["empty_narrow", "demo"])
+def test_clear_floor_is_not_reported_as_covered(scene):
+    if scene == "empty_narrow":
+        cloud, _ = generate_trench(
+            length=5.0, width=0.32, depth=0.9, pipes=[], density=1500.0, noise_std=0.012, seed=1
+        )
+    else:
+        cloud, _ = default_scene()
+    result = analyze(cloud)
+    assert not any(w.startswith(_ON_FLOOR) for w in result.warnings)

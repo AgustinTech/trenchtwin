@@ -83,6 +83,9 @@ _MIN_STATION_POINTS = 5
 #: floor beside it, stray points below the floor never reach it.
 _LAYER_FRACTION = 0.3
 _LAYER_MIN_COUNT = 18.0
+#: A station level with more than this fraction of its layer over 2.5 sigma below it sits on
+#: something lying on the floor, not on the floor (see :func:`_lowest_layer`).
+_BELOW_FRACTION = 0.1
 #: Half length (m) of the window along the axis in which the wall foot is located.
 _FOOT_HALF_WINDOW = 0.5
 #: Minimum wall points in a station window for a local width (else the global wall line).
@@ -207,6 +210,9 @@ class FloorModel:
     #: True where the floor between the walls was hidden (or sat on something lying on it) and
     #: ``h`` is the height of the wall foot instead; such stations are not ``measured``.
     covered: np.ndarray
+    #: One-sided noise of the floor points *above* the profile (m); well over ``sigma`` when
+    #: something not identified as a pipe lies on the floor.
+    sigma_above: float = 0.0
 
     def at(self, u: np.ndarray | float) -> np.ndarray:
         """Floor height at arbitrary ``u`` (linear between stations, constant beyond)."""
@@ -678,9 +684,15 @@ def fit_floor(
         h_st = _floor_ref(stations_u, floor_h0, floor_slope)
     elif not np.isfinite(h_st).all():
         h_st = _fill_gaps(stations_u, h_st, np.isfinite(h_st))
-    sigma = _floor_noise(u[cand], h[cand], stations_u, h_st, noise)
+    sigma, sigma_above = _floor_noise(u[cand], h[cand], stations_u, h_st, noise)
     return FloorModel(
-        u=stations_u, h=h_st, measured=measured, sigma=sigma, fallback=fallback, covered=covered
+        u=stations_u,
+        h=h_st,
+        measured=measured,
+        sigma=sigma,
+        fallback=fallback,
+        covered=covered,
+        sigma_above=sigma_above,
     )
 
 
@@ -722,6 +734,13 @@ def _lowest_layer(z: np.ndarray, noise: float) -> float:
     :data:`_LAYER_FRACTION` of the highest one, climbs to the top of that peak, and a mean
     within +-1.5 noise sigma settles on the layer (stray points below it stay out: they never
     reach the fraction).
+
+    At high noise a layer lying on the floor (the crowns of small ducts) merges with it
+    without a dip between them, and the climb runs on to it (2 cm above the floor for three
+    40 mm ducts at 12 mm noise). The floor then shows as a dense mass of points well below
+    the level found: more than :data:`_BELOW_FRACTION` of the layer lies over 2.5 sigma under
+    it, where a Gaussian layer has 0.6 %. The level is then measured from below, where only
+    the floor lies (:func:`_level_from_below`).
     """
     if z.size < _MIN_STATION_POINTS:
         return float("nan")
@@ -739,7 +758,32 @@ def _lowest_layer(z: np.ndarray, noise: float) -> float:
         if ahead.size == 0 or float(np.max(ahead)) <= sm[k]:
             break
         k = k + 1 + int(np.argmax(ahead))
-    return _layer_mean(z, lo + (k + 0.5) * bw, noise)
+    level = _layer_mean(z, lo + (k + 0.5) * bw, noise)
+    below = int(np.count_nonzero(z < level - 2.5 * noise))
+    layer = int(np.count_nonzero(np.abs(z - level) < 2.5 * noise))
+    if below > _BELOW_FRACTION * (below + layer):
+        level = min(level, _level_from_below(z, lo + (int(above[0]) + 0.5) * bw, noise))
+    return level
+
+
+def _level_from_below(z: np.ndarray, start: float, noise: float) -> float:
+    """Level of a Gaussian layer of known ``noise`` from its lower half only.
+
+    Fixed point of ``m = mean(z in (m - 2 sigma, m]) + 0.7228 sigma`` (the mean of a normal
+    truncated to ``(-2 sigma, 0]`` is ``-0.7228 sigma``), started at ``start`` on the lower
+    flank: whatever lies on the layer adds points above it and does not move the estimate.
+    """
+    s = max(noise, 1e-3)
+    m = start
+    for _ in range(8):
+        sel = z[(z > m - 2.0 * s) & (z <= m)]
+        if sel.size < _MIN_STATION_POINTS:
+            break
+        new = float(np.mean(sel)) + 0.7228 * s
+        if abs(new - m) < 1e-5:
+            return new
+        m = new
+    return m
 
 
 def _layer_mean(z: np.ndarray, start: float, noise: float) -> float:
@@ -766,20 +810,23 @@ def _layer_mean(z: np.ndarray, start: float, noise: float) -> float:
 
 def _floor_noise(
     u: np.ndarray, h: np.ndarray, stations_u: np.ndarray, h_st: np.ndarray, noise: float
-) -> float:
-    """Noise of the floor layer about the profile, from the points *below* it.
+) -> tuple[float, float]:
+    """One-sided noise of the floor layer about the profile: ``(below, above)``.
 
     Anything left on the floor (an undetected pipe, debris) adds points above the floor and
     none below, so the one-sided MAD below the profile (0.674 sigma for a Gaussian layer) is
-    the floor's own noise.
+    the floor's own noise, and the one above it equals that on a clear floor. ``noise`` for a
+    side with too few points.
     """
     if u.size < _MIN_STATION_POINTS:
-        return noise
+        return noise, noise
     res = h - np.interp(u, stations_u, h_st)
-    below = -res[(res < 0.0) & (res > -max(0.05, 6.0 * noise))]
-    if below.size < _MIN_STATION_POINTS:
-        return noise
-    return max(float(1.4826 * np.median(below)), 1e-3)
+    reach = max(0.05, 6.0 * noise)
+    out = []
+    for side in (-res[(res < 0.0) & (res > -reach)], res[(res > 0.0) & (res < reach)]):
+        ok = side.size >= _MIN_STATION_POINTS
+        out.append(max(float(1.4826 * np.median(side)), 1e-3) if ok else noise)
+    return out[0], out[1]
 
 
 def _fill_gaps(x: np.ndarray, y: np.ndarray, ok: np.ndarray) -> np.ndarray:
