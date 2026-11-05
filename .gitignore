@@ -43,3 +43,9 @@ data/
 *.swp
 .DS_Store
 Thumbs.db
+# Added by code-review-graph
+.code-review-graph/
+.token-optimizer-cache/
+.claude/settings.local.json
+graphify-out/
+.code-review-graph/
