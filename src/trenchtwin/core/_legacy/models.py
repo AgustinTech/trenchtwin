@@ -49,6 +49,9 @@ class Trench:
     scan_sigma: float = 0.0  # robust scan noise: spread about local planes of that ground (m)
     wall_sigma: float = 0.0  # robust noise sigma of the side-wall fits (m)
     floor_slope: float = 0.0  # floor gradient dz/du along the centre line
+    #: horizontal gradient ``(dz/dx, dz/dy)`` of the floor across the trench (its fall along
+    #: the trench is in ``centre_line``)
+    floor_cross: tuple[float, float] = (0.0, 0.0)
 
 
 class Measurements(BaseModel):

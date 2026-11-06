@@ -97,6 +97,24 @@ _STRIP_AGREE = 2.5
 #: At most this fraction of the strips may disagree with the floor strips (a duct or a cable
 #: lying on the floor); more of them and the lowest layer of the window is the floor.
 _STRIP_OUTLIERS = 0.1
+#: Strips a station needs for a second chance (a line across the trench, or smooth relief
+#: in the tolerance; see :func:`_strip_centre`): fewer prove nothing about a line.
+_MIN_SECOND_STRIPS = 8
+#: Steepest fall of the floor across the trench (|dh/dv|) the strips follow; the fraction of
+#: the stations with strips that must find it, and how closely (|dh/dv|).
+_MAX_CROSS_FALL = 0.3
+_CROSS_SUPPORT = 1.0 / 3.0
+_CROSS_AGREE = 0.02
+#: Strip medians scattered about the floor by smooth relief across it (scan noise
+#: correlated over decimetres warps a phone scan by millimetres) still agree within this
+#: many sigmas of that relief: the robust scatter of the strips below the floor's centre
+#: (whatever lies on the floor only raises strips) beyond what neighbouring strips differ by
+#: (scan noise and anything alternating across, like ducts side by side). It is capped by
+#: the ground's own spread beyond the scan noise (the same scanner warps the ground as
+#: much; a scan without that has no relief allowance at all) and by :data:`_RELIEF_CAP`
+#: (m): the strips over a pipe lie a radius or more above the floor beside it.
+_STRIP_RELIEF = 3.0
+_RELIEF_CAP = 0.01
 #: The strips' level is not the floor when their lower tail outweighs their upper one by this
 #: fraction of their points: a floor layer is symmetric about its centre.
 _STRIP_SKEW = 0.05
@@ -105,6 +123,12 @@ _STRIP_SKEW = 0.05
 #: under it; strips that reach up a pipe flank or an end wall do not.
 _STRIP_THICK = 3.0
 _STRIP_THICK_MIN = 0.03
+#: Where the strips disagree, the lowest layer is located with the floor's own spread when
+#: that exceeds the scan noise by this factor (see :func:`fit_floor`).
+_OWN_SPREAD = 1.5
+#: ... measured on at least this many stations whose strips agree per station where they do
+#: not (a few agreeing stations in a trench whose floor is covered are no measure of it).
+_OWN_SEEN = 0.5
 #: Fraction of the width between the walls the floor strips must span to count as wall to wall.
 _WALL_TO_WALL = 0.7
 #: Half length (m) of the window along the axis in which the wall foot is located, and the
@@ -247,10 +271,24 @@ class FloorModel:
     #: wall to wall (lateral strips that agree): nothing covers the floor there, so the level
     #: follows the floor's own relief along the trench. ``None``: no such station.
     wall_to_wall: np.ndarray | None = None
+    #: Fall of the floor across the trench (``dh/dv``) per station, where its level was
+    #: measured about it; ``h`` is the level at ``v_mid``. ``None``: no station falls across.
+    cross: np.ndarray | None = None
+    #: Middle of the floor between the walls (``v``) per station; set with ``cross``.
+    v_mid: np.ndarray | None = None
 
     def at(self, u: np.ndarray | float) -> np.ndarray:
-        """Floor height at arbitrary ``u`` (linear between stations, constant beyond)."""
+        """Floor height at arbitrary ``u`` (linear between stations, constant beyond), in the
+        middle of the floor between the walls."""
         return _interp_stations(u, self.u, self.h)
+
+    def at_uv(self, u: np.ndarray, v: np.ndarray) -> np.ndarray:
+        """Floor height at ``(u, v)``: :meth:`at` plus the fall across the trench."""
+        h = self.at(u)
+        if self.cross is None or self.v_mid is None:
+            return h
+        cross = _interp_stations(u, self.u, self.cross)
+        return np.asarray(h + cross * (v - _interp_stations(u, self.u, self.v_mid)))
 
     @property
     def band(self) -> float:
@@ -707,6 +745,7 @@ def fit_floor(
     stations_u: np.ndarray,
     half_window: float,
     ground_sigma: float,
+    relief: float = 0.0,
 ) -> FloorModel:
     """Floor height at each station from the floor points between the walls.
 
@@ -720,6 +759,8 @@ def fit_floor(
         stations_u: station positions along ``u``.
         half_window: half length of the along-axis window of a station.
         ground_sigma: scan noise, scales the vertical search window.
+        relief: spread (m) of the ground about its plane beyond the scan noise; the floor
+            strips may scatter across the trench by as much (see :func:`_strip_centre`).
     """
     u, v, h = suv[:, 0], suv[:, 1], suv[:, 2]
     noise = max(ground_sigma, 1e-3)
@@ -743,8 +784,11 @@ def fit_floor(
     # station's layer over its window (8 % over a 0.35 m window is 2.8 cm).
     ref_st = _floor_ref(stations_u, floor_h0, floor_slope)
     lowest = _station_layers(u[cand], rel[cand], stations_u, half_window, noise)
-    centre, extent = _station_centres(
-        u[cand], v[cand], rel[cand], stations_u, half_window, noise, lowest
+    # the floor level is measured in the middle between the walls: a floor falling across the
+    # trench is as deep there as on average across its width
+    v_mid = 0.5 * (left.at(ref_st) + right.at(ref_st))
+    centre, extent, cross, spread = _station_centres(
+        u[cand], v[cand], rel[cand], stations_u, half_window, noise, lowest, v_mid, relief
     )
     # A floor layer seen consistently from wall to wall is the floor even where the wall
     # foot lies lower (nothing can cover the floor and leave the wall below it in view).
@@ -768,6 +812,17 @@ def fit_floor(
         )
         raised &= ~(lowest - foot_here <= gap) & ~(wall_to_wall & np.isfinite(foot_here))
     h_st = np.where(np.isfinite(centre), centre, lowest)
+    seen = np.isfinite(centre)
+    unseen = ~seen & np.isfinite(lowest)
+    if unseen.any() and int(seen.sum()) >= max(_MIN_STRIPS, _OWN_SEEN * int(unseen.sum())):
+        # Where the strips disagree the lowest layer stands. On a floor that spreads more than
+        # the scan noise of the ground (smooth relief, scan noise correlated over decimetres)
+        # it is located with the floor's own spread, measured below the level of the stations
+        # whose strips agree: with the ground's noise it is the floor's deepest hollow.
+        own = float(np.median(spread[seen]))
+        if own > _OWN_SPREAD * noise:
+            wide = _station_layers(u[cand], rel[cand], stations_u, half_window, own, only=~seen)
+            h_st = np.where(seen, h_st, wide)
     if raised.any():
         uc, hc = _sorted_by_u(u[cand], rel[cand])
         lo = np.searchsorted(uc, stations_u - half_window, side="left")
@@ -789,7 +844,11 @@ def fit_floor(
         h_st = _floor_ref(stations_u, floor_h0, floor_slope)
     elif not np.isfinite(h_st).all():
         h_st = _fill_gaps(stations_u, h_st, np.isfinite(h_st))
-    sigma, sigma_above = _floor_noise(u[cand], h[cand], stations_u, h_st, noise)
+    # the fall across the trench where the station level came from it (0 elsewhere)
+    cross = np.where(np.isfinite(centre) & measured & ~raised, cross, 0.0)
+    has_cross = bool(np.any(cross != 0.0))
+    fall = (cross, v_mid) if has_cross else None
+    sigma, sigma_above = _floor_noise(u[cand], v[cand], h[cand], stations_u, h_st, noise, fall)
     return FloorModel(
         u=stations_u,
         h=h_st,
@@ -800,6 +859,8 @@ def fit_floor(
         sigma_above=sigma_above,
         unchecked=measured & ~np.isfinite(foot) & ~wall_to_wall,
         wall_to_wall=wall_to_wall & measured,
+        cross=cross if has_cross else None,
+        v_mid=v_mid if has_cross else None,
     )
 
 
@@ -847,32 +908,57 @@ def _station_centres(
     half_window: float,
     noise: float,
     lowest: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray]:
+    v_mid: np.ndarray,
+    relief: float = 0.0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Centre of the floor layer at each station from lateral strips (NaN: no clear floor),
-    and the lateral extent (m) of the strips it was measured on.
+    measured at ``v_mid`` (the middle of the floor between the walls), the lateral extent (m)
+    of the strips it was measured on, the floor's fall across the trench (``dh/dv``) and the
+    spread of the floor layer below its centre (a sigma; NaN with the centre).
 
     Points far below the station's lowest layer (stray returns) are left out first; see
-    :func:`_strip_centre` for the rest.
+    :func:`_strip_centre` for the rest. A floor that falls across the trench falls so along
+    it (a bucket levels the floor in long passes), so a station's level is measured about a
+    line across the trench only where at least :data:`_CROSS_SUPPORT` of the stations with
+    strips find the same fall (within :data:`_CROSS_AGREE`); a fall found at a few stations
+    alone is a pipe flank or an end wall, and those stations are measured without it.
     """
     out = np.full(len(stations_u), np.nan)
     extent = np.zeros(len(stations_u))
+    cross = np.zeros(len(stations_u))
+    spread = np.full(len(stations_u), np.nan)
     if u.size < _MIN_STRIPS * _MIN_STATION_POINTS:
-        return out, extent
+        return out, extent, cross, spread
     order = np.argsort(u, kind="stable")
     us, vs, rs = u[order], v[order], r[order]
     lo = np.searchsorted(us, stations_u - half_window, side="left")
     hi = np.searchsorted(us, stations_u + half_window, side="right")
     below = max(4.0 * noise, 0.01)
-    for i in range(len(stations_u)):
-        if hi[i] - lo[i] < _MIN_STRIPS * _MIN_STATION_POINTS:
-            continue
+    tried = np.zeros(len(stations_u), dtype=bool)
+
+    def measure(i: int, line: bool) -> None:
         sl = slice(lo[i], hi[i])
         du, vv, rr = us[sl] - stations_u[i], vs[sl], rs[sl]
         if math.isfinite(lowest[i]):
             keep = rr > lowest[i] - below
             du, vv, rr = du[keep], vv[keep], rr[keep]
-        out[i], extent[i] = _strip_centre(du, vv, rr, noise, half_window)
-    return out, extent
+        out[i], extent[i], cross[i], spread[i] = _strip_centre(
+            du, vv, rr, noise, half_window, float(v_mid[i]), relief, line
+        )
+
+    for i in range(len(stations_u)):
+        if hi[i] - lo[i] >= _MIN_STRIPS * _MIN_STATION_POINTS:
+            tried[i] = True
+            measure(i, True)
+    fell = np.flatnonzero(cross != 0.0)
+    if fell.size:
+        common = float(np.median(cross[fell]))
+        agree = np.abs(cross[fell] - common) <= _CROSS_AGREE
+        if int(agree.sum()) < max(_MIN_STRIPS, _CROSS_SUPPORT * int(tried.sum())):
+            agree[:] = False
+        for i in fell[~agree]:
+            measure(int(i), False)
+    return out, extent, cross, spread
 
 
 def _along_shape(du: np.ndarray, r: np.ndarray, half_window: float) -> np.ndarray:
@@ -905,34 +991,55 @@ def _along_shape(du: np.ndarray, r: np.ndarray, half_window: float) -> np.ndarra
 
 
 def _strip_centre(
-    du: np.ndarray, v: np.ndarray, r: np.ndarray, noise: float, half_window: float
-) -> tuple[float, float]:
+    du: np.ndarray,
+    v: np.ndarray,
+    r: np.ndarray,
+    noise: float,
+    half_window: float,
+    v_mid: float = 0.0,
+    relief: float = 0.0,
+    line: bool = True,
+) -> tuple[float, float, float, float]:
     """Floor level of one station window from strips along the axis (NaN: no clear floor),
-    and the lateral extent (m) of the floor strips.
+    the lateral extent (m) of the floor strips, the floor's fall across the trench
+    (``dh/dv``; 0 unless the strips needed it to agree) and the spread of the floor layer
+    below its level (a sigma, from the strips' points; NaN with the level).
 
     Whatever lies on the floor without being identified as a pipe (a duct, a cable, spoil)
     runs along the trench or is local, so it raises the median of the strips it covers and
     leaves the others on the floor; the floor's own relief along the axis (bucket scallops,
     a wavy or rough bottom) and the scan noise on it are the same in every strip. The strips
     whose medians agree (within :data:`_STRIP_AGREE` standard errors, from the strips' own
-    spread) form the floor when they are at least two thirds of them. With its shape along
-    the axis removed (:func:`_along_shape`) the floor is a layer symmetric about its centre,
-    and the level is that centre (the median), however much the floor itself spreads: not
-    its lowest part, which sits in the troughs of a wavy floor and a noise sigma or more
-    below a rough one.
+    spread) form the floor when all but :data:`_STRIP_OUTLIERS` of them do. With its shape
+    along the axis removed (:func:`_along_shape`) the floor is a layer symmetric about its
+    centre, and the level is that centre (the median), however much the floor itself
+    spreads: not its lowest part, which sits in the troughs of a wavy floor and a noise sigma
+    or more below a rough one.
+
+    A floor that falls across the trench, or whose strips scatter about it by more than
+    their standard errors (scan noise correlated over decimetres warps a phone scan by
+    millimetres), fails that test although nothing lies on it, and its lowest layer is its
+    deep side. With :data:`_MIN_SECOND_STRIPS` strips or more it gets two second chances,
+    one at a time (together they explain a pipe flank away): about a robust line across the
+    trench (:data:`_MAX_CROSS_FALL` at most; not with ``line`` False), whose height at
+    ``v_mid`` (the middle of the floor between the walls) is then the level; and with the
+    strips' smooth relief in the
+    tolerance (:func:`_smooth_relief`, :data:`_STRIP_RELIEF` sigmas, capped by ``relief``,
+    the ground's spread beyond the scan noise).
 
     NaN when the strips do not agree or their common layer is not symmetric: a dense layer
     under it is the floor seen in the gaps of whatever covers every strip (ducts side by
     side across a narrow trench), and the lowest layer of the window is the floor there.
     """
+    nan = (float("nan"), 0.0, 0.0, float("nan"))
     n = v.size
     if n < _MIN_STRIPS * _MIN_STATION_POINTS:
-        return float("nan"), 0.0
+        return nan
     v0, span = float(v.min()), float(np.ptp(v))
     width = max(_STRIP_WIDTH, span * _STRIP_POINTS / n)
     n_s = int(span // width)
     if n_s < _MIN_STRIPS:
-        return float("nan"), 0.0
+        return nan
     k = np.minimum(((v - v0) * (n_s / span)).astype(np.intp), n_s - 1)
     e = r - _along_shape(du, r, half_window)
     order = np.lexsort((e, k))
@@ -940,7 +1047,7 @@ def _strip_centre(
     cnt = np.bincount(ks, minlength=n_s)
     ok = cnt >= _MIN_STATION_POINTS
     if int(ok.sum()) < _MIN_STRIPS:
-        return float("nan"), 0.0
+        return nan
     start = np.concatenate([[0], np.cumsum(cnt)[:-1]])
     last = np.maximum(cnt - 1, 0)
     med = 0.5 * (es[start + last // 2] + es[start + (last + 1) // 2])
@@ -948,28 +1055,76 @@ def _strip_centre(
     lower = med - es[start + last // 4]
     spread = max(float(np.median(lower[ok])) / 0.6745, 0.5 * noise)
     if spread > max(_STRIP_THICK * noise, _STRIP_THICK_MIN):
-        return float("nan"), 0.0
+        return nan
     err = 1.2533 * spread / np.sqrt(np.maximum(cnt, 1))
+    tol = _STRIP_AGREE * err + 0.25 * noise
+    cross = 0.0
+    floor = _agreeing_strips(med, err, tol, ok)
+    if floor is None and int(ok.sum()) >= _MIN_SECOND_STRIPS:
+        # second chances: about a line across the trench, or with the strips' smooth relief
+        # in the tolerance (each alone: the two together explain a pipe flank away)
+        vc = v0 + (np.arange(n_s) + 0.5) * (span / n_s) - v_mid
+        _, fall = _repeated_median_line(vc[ok], med[ok]) if line else (0.0, 0.0)
+        if line and abs(fall) <= _MAX_CROSS_FALL:
+            floor = _agreeing_strips(med - fall * vc, err, tol, ok)
+            if floor is not None:
+                cross = fall
+                e = e - cross * (v - v_mid)
+        if floor is None:
+            seen = min(_smooth_relief(med[ok]), relief, _RELIEF_CAP)
+            if seen > 0.0:
+                tol = np.hypot(_STRIP_AGREE * err, _STRIP_RELIEF * seen) + 0.25 * noise
+                floor = _agreeing_strips(med, err, tol, ok)
+    if floor is None:
+        return nan
+    pts = np.sort(e[floor[k]])
+    q25, mid, q75 = _sorted_quantiles(pts, (0.25, 0.5, 0.75))
+    t = 1.5 * max(float(q75 - q25) / 1.349, noise)
+    if float(np.mean(pts < mid - t)) > float(np.mean(pts > mid + t)) + _STRIP_SKEW:
+        return nan
+    strips = np.flatnonzero(floor)
+    below = mid - pts[: np.searchsorted(pts, mid)]
+    sigma = 1.4826 * float(np.median(below)) if below.size else noise
+    return float(mid), float(strips[-1] - strips[0] + 1) * span / n_s, float(cross), sigma
+
+
+def _smooth_relief(med: np.ndarray) -> float:
+    """Scatter (a sigma) of strip medians that neighbouring strips share: the robust scatter of
+    the strips below the median (whatever lies on the floor only raises strips) beyond what
+    neighbouring strips differ by (scan noise, and anything alternating across like ducts
+    side by side). 0 with fewer than :data:`_MIN_STRIPS` strips below the median."""
+    dev = med - float(np.median(med))
+    dev = -dev[dev < 0.0]
+    if dev.size < _MIN_STRIPS:
+        return 0.0
+    scatter = 1.4826 * float(np.median(dev))
+    local = 1.4826 * float(np.median(np.abs(np.diff(med)))) / math.sqrt(2.0)
+    return math.sqrt(max(scatter**2 - local**2, 0.0))
+
+
+def _agreeing_strips(
+    med: np.ndarray, err: np.ndarray, tol: np.ndarray, ok: np.ndarray
+) -> np.ndarray | None:
+    """The strips whose medians agree within ``tol`` of their common median (None: fewer than
+    all but :data:`_STRIP_OUTLIERS` of the ``ok`` strips).
+
+    The search starts at the lowest strip (its median plus two standard errors ``err``):
+    whatever lies on the floor raises strips, never lowers them.
+    """
     c = float(np.min((med + 2.0 * err)[ok]))
     floor = np.zeros_like(ok)
     for _ in range(4):
-        group = ok & (np.abs(med - c) <= _STRIP_AGREE * err + 0.25 * noise)
+        group = ok & (np.abs(med - c) <= tol)
         if not group.any():
-            return float("nan"), 0.0
+            return None
         if np.array_equal(group, floor):
             break  # a fixed point: the same strips give the same centre
         floor = group
         c = float(np.median(med[floor]))
     n_ok = int(ok.sum())
     if n_ok - int(floor.sum()) > int(_STRIP_OUTLIERS * n_ok):
-        return float("nan"), 0.0
-    pts = np.sort(e[floor[k]])
-    q25, mid, q75 = _sorted_quantiles(pts, (0.25, 0.5, 0.75))
-    t = 1.5 * max(float(q75 - q25) / 1.349, noise)
-    if float(np.mean(pts < mid - t)) > float(np.mean(pts > mid + t)) + _STRIP_SKEW:
-        return float("nan"), 0.0
-    strips = np.flatnonzero(floor)
-    return float(mid), float(strips[-1] - strips[0] + 1) * span / n_s
+        return None
+    return floor
 
 
 def _sorted_quantiles(s: np.ndarray, qs: tuple[float, ...]) -> list[float]:
@@ -1068,18 +1223,27 @@ def _layer_mean(z: np.ndarray, start: float, noise: float) -> float:
 
 
 def _floor_noise(
-    u: np.ndarray, h: np.ndarray, stations_u: np.ndarray, h_st: np.ndarray, noise: float
+    u: np.ndarray,
+    v: np.ndarray,
+    h: np.ndarray,
+    stations_u: np.ndarray,
+    h_st: np.ndarray,
+    noise: float,
+    fall: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> tuple[float, float]:
     """One-sided noise of the floor layer about the profile: ``(below, above)``.
 
     Anything left on the floor (an undetected pipe, debris) adds points above the floor and
     none below, so the one-sided MAD below the profile (0.674 sigma for a Gaussian layer) is
     the floor's own noise, and the one above it equals that on a clear floor. ``noise`` for a
-    side with too few points.
+    side with too few points. ``fall``: the floor's fall across the trench and the middle it
+    falls from, per station (see :meth:`FloorModel.at_uv`).
     """
     if u.size < _MIN_STATION_POINTS:
         return noise, noise
     res = h - np.interp(u, stations_u, h_st)
+    if fall is not None:
+        res -= np.interp(u, stations_u, fall[0]) * (v - np.interp(u, stations_u, fall[1]))
     reach = max(0.05, 6.0 * noise)
     out = []
     for side in (-res[(res < 0.0) & (res > -reach)], res[(res > 0.0) & (res < reach)]):
@@ -1152,7 +1316,7 @@ def classify(
     labels = np.full(len(suv), Label.UNCLASSIFIED, dtype=np.uint8)
     thr_g = float(np.clip(3.5 * ground.sigma, 0.02, 0.12))
     dg = h - ground.at(u, v)
-    hf = floor.at(u)
+    hf = floor.at_uv(u, v)
     end_band = max(left.band, right.band)
     v_l, v_r = left.at(h), right.at(h)
     # inside the opening, with room for the wall noise behind the wall surfaces

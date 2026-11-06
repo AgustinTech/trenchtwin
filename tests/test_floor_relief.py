@@ -67,6 +67,56 @@ def test_a_steep_floor_is_measured_at_its_centre() -> None:
     assert an.geometry.depth_mean == pytest.approx(truth["depth"], abs=0.005)
 
 
+_ON_FLOOR = "Something not identified as a pipe lies on the floor"
+
+
+@pytest.mark.parametrize(
+    ("width", "fall", "pipes"),
+    [
+        (1.0, 0.03, ()),
+        (1.2, 0.05, ()),
+        (1.5, 0.08, ()),
+        (1.2, -0.06, ((0.055, 0.0),)),
+        (1.5, 0.08, ((0.055, 0.2),)),
+    ],
+)
+def test_a_floor_falling_across_the_trench_is_measured_in_its_middle(
+    width: float, fall: float, pipes: tuple[tuple[float, float], ...]
+) -> None:
+    # Regression: the floor strips follow the fall across the trench, so they never agreed and
+    # the level fell back to the lowest layer, the deep side: depth 0.75-5.5 cm too deep, volume
+    # up to 4.5 % high, a false "something lies on the floor" warning, and a DN110 beside the
+    # middle of an 8 % fall came out 174 mm (the pipe search took the high side for it)
+    cloud, truth = shaped_trench(
+        width=width, floor_cross_slope=fall, pipes=pipes, noise=0.006, density=3000.0, seed=11
+    )
+    an = analyze(cloud, AnalysisConfig())
+    assert an.geometry.depth_mean == pytest.approx(truth["depth"], abs=0.004)
+    assert an.geometry.volume == pytest.approx(truth["volume"], rel=0.005)
+    assert [u.diameter_mm for u in an.utilities] == pytest.approx([110.0] * len(pipes), abs=6.0)
+    assert not _warned(an, _ON_FLOOR)
+
+
+@pytest.mark.parametrize(
+    ("width", "seed", "pipes"),
+    [(1.2, 1, ((0.055, 0.15),)), (1.2, 2, ()), (0.8, 2, ((0.055, 0.15),))],
+)
+def test_scan_noise_correlated_in_space_is_no_debris_on_the_floor(
+    width: float, seed: int, pipes: tuple[tuple[float, float], ...]
+) -> None:
+    # Regression: a phone scan warps smoothly by millimetres over decimetres (8 mm here, on
+    # 2.5 mm of white noise). The floor strips then disagree by more than their standard
+    # errors, and the level fell back to the lowest layer, located with the ground's local
+    # noise: 6-10 mm too deep and a false "something lies on the floor" warning
+    cloud, truth = shaped_trench(
+        width=width, warp=0.008, warp_length=0.3, noise=0.0025, pipes=pipes, seed=seed
+    )
+    an = analyze(cloud, AnalysisConfig())
+    assert an.geometry.depth_mean == pytest.approx(truth["depth"], abs=0.004)
+    assert [u.diameter_mm for u in an.utilities] == pytest.approx([110.0] * len(pipes), abs=6.0)
+    assert not _warned(an, _ON_FLOOR)
+
+
 @pytest.mark.parametrize("relief", [0.07, 0.1])
 def test_ground_relief_is_not_scan_noise(relief: float) -> None:
     # a narrow trench with a centred DN110 under a ground rising and falling by decimetres:

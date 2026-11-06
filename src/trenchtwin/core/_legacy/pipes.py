@@ -905,6 +905,10 @@ def detect_pipes(
     # heights above the floor where the centre line follows it along the trench (a floor that
     # undulates): the floor layer and the candidates are taken on them, the circles on ``w``
     w_floor = w - _centre_line_relief(u, cl_u, cl_rel @ up)
+    # and above a floor that falls across the trench
+    fall = np.asarray(trench.floor_cross, dtype=np.float64)
+    if fall.any():
+        w_floor -= rel[:, :2] @ fall
 
     # ---- candidates: points above the floor layer ---------------------------------------------
     floor_off, sigma = _floor_layer(w_floor, floor_window)
