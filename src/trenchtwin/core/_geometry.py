@@ -94,13 +94,21 @@ _STRIP_POINTS = 10
 _MIN_STRIPS = 3
 #: Strips whose medians agree within this many standard errors form the floor.
 _STRIP_AGREE = 2.5
+#: At most this fraction of the strips may disagree with the floor strips (a duct or a cable
+#: lying on the floor); more of them and the lowest layer of the window is the floor.
+_STRIP_OUTLIERS = 0.1
 #: The strips' level is not the floor when their lower tail outweighs their upper one by this
 #: fraction of their points: a floor layer is symmetric about its centre.
 _STRIP_SKEW = 0.05
+#: The thickest floor layer (a sigma, from its lower half) the strips measure: this many scan
+#: noise sigmas, or the absolute value below, whichever is larger. A rough bottom stays well
+#: under it; strips that reach up a pipe flank or an end wall do not.
+_STRIP_THICK = 3.0
+_STRIP_THICK_MIN = 0.03
 #: Fraction of the width between the walls the floor strips must span to count as wall to wall.
 _WALL_TO_WALL = 0.7
-#: Half length (m) of the window along the axis in which the wall foot is located where the
-#: station's own window holds fewer than this many wall-foot points.
+#: Half length (m) of the window along the axis in which the wall foot is located, and the
+#: wall-foot points a station's own window needs for a local foot level.
 _FOOT_HALF_WINDOW = 0.5
 _MIN_FOOT_POINTS = 20
 #: Minimum wall points in a station window for a local width (else the global wall line).
@@ -720,22 +728,20 @@ def fit_floor(
     wall_to_wall = np.isfinite(centre) & (extent >= _WALL_TO_WALL * interior)
     # The foot of the walls is the trench bottom wherever the floor between them is hidden.
     foot_pts = window & ~pipe_pts & (_near_wall(v, h, left) | _near_wall(v, h, right))
-    # It is located in the station's own window, so a floor that rises or falls along the
-    # axis is compared with the foot at the same place; a longer window only where the wall
-    # foot is too sparse there.
+    # It is located over a long window (the wall foot is sparse) and, where it is dense enough,
+    # in the station's own window too: a floor that rises along the axis (an undulating
+    # bottom) is compared with the foot at the same place, not with a lower one nearby.
     foot = _station_layers(
+        u[foot_pts], rel[foot_pts], stations_u, max(half_window, _FOOT_HALF_WINDOW), noise
+    )
+    foot_here = _station_layers(
         u[foot_pts], rel[foot_pts], stations_u, half_window, noise, _MIN_FOOT_POINTS
     )
-    sparse = ~np.isfinite(foot)
-    if sparse.any() and half_window < _FOOT_HALF_WINDOW:
-        wide = _station_layers(
-            u[foot_pts], rel[foot_pts], stations_u, _FOOT_HALF_WINDOW, noise, _MIN_FOOT_POINTS
-        )
-        foot[sparse] = wide[sparse]
     covered = np.zeros(n_st, dtype=bool)
     tol = max(0.03, 4.0 * noise)
-    raised = np.isfinite(foot) & ~(lowest - foot <= max(0.02, 2.5 * noise))  # NaN: raised
-    raised &= ~wall_to_wall
+    gap = max(0.02, 2.5 * noise)
+    raised = np.isfinite(foot) & ~(lowest - foot <= gap)  # NaN: raised
+    raised &= ~(lowest - foot_here <= gap) & ~wall_to_wall
     h_st = np.where(np.isfinite(centre), centre, lowest)
     if raised.any():
         uc, hc = _sorted_by_u(u[cand], rel[cand])
@@ -889,33 +895,37 @@ def _strip_centre(
     if n_s < _MIN_STRIPS:
         return float("nan"), 0.0
     k = np.minimum(((v - v0) * (n_s / span)).astype(np.intp), n_s - 1)
-    order = np.lexsort((r, k))
-    ks, rs = k[order], r[order]
+    e = r - _along_shape(du, r, half_window)
+    order = np.lexsort((e, k))
+    ks, es = k[order], e[order]
     cnt = np.bincount(ks, minlength=n_s)
     ok = cnt >= _MIN_STATION_POINTS
     if int(ok.sum()) < _MIN_STRIPS:
         return float("nan"), 0.0
     start = np.concatenate([[0], np.cumsum(cnt)[:-1]])
     last = np.maximum(cnt - 1, 0)
-    med = 0.5 * (rs[start + last // 2] + rs[start + (last + 1) // 2])
-    iqr = rs[start + (3 * last) // 4] - rs[start + last // 4]
-    spread = max(float(np.median(iqr[ok])) / 1.349, 0.5 * noise)
+    med = 0.5 * (es[start + last // 2] + es[start + (last + 1) // 2])
+    # the spread of a strip from its lower half: anything on the floor only adds points above
+    lower = med - es[start + last // 4]
+    spread = max(float(np.median(lower[ok])) / 0.6745, 0.5 * noise)
+    if spread > max(_STRIP_THICK * noise, _STRIP_THICK_MIN):
+        return float("nan"), 0.0
     err = 1.2533 * spread / np.sqrt(np.maximum(cnt, 1))
     c = float(np.min((med + 2.0 * err)[ok]))
     floor = ok
     for _ in range(4):
-        group = ok & (np.abs(med - c) <= _STRIP_AGREE * err + 0.5 * noise)
+        group = ok & (np.abs(med - c) <= _STRIP_AGREE * err + 0.25 * noise)
         if not group.any():
             return float("nan"), 0.0
         floor = group
         c = float(np.median(med[floor]))
-    if 3 * int(floor.sum()) < 2 * int(ok.sum()):
+    n_ok = int(ok.sum())
+    if n_ok - int(floor.sum()) > int(_STRIP_OUTLIERS * n_ok):
         return float("nan"), 0.0
-    sel = floor[k]
-    e = r[sel] - _along_shape(du[sel], r[sel], half_window)
-    q25, mid, q75 = np.percentile(e, [25.0, 50.0, 75.0])
+    pts = e[floor[k]]
+    q25, mid, q75 = np.percentile(pts, [25.0, 50.0, 75.0])
     t = 1.5 * max(float(q75 - q25) / 1.349, noise)
-    if float(np.mean(e < mid - t)) > float(np.mean(e > mid + t)) + _STRIP_SKEW:
+    if float(np.mean(pts < mid - t)) > float(np.mean(pts > mid + t)) + _STRIP_SKEW:
         return float("nan"), 0.0
     strips = np.flatnonzero(floor)
     return float(mid), float(strips[-1] - strips[0] + 1) * span / n_s

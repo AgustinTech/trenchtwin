@@ -67,6 +67,7 @@ _SIGMA_MAX = 0.03  # m, the scan noise the tolerances can follow (they scale wit
 _ANGLE_BINS = 12
 _MIN_ANGLE_BINS = 4  # >= 45..60 degrees of arc seen
 _MAX_ARC_GAPS = 1  # empty stretches (>= 2 bins) allowed in the angular histogram: the unseen half
+_CROWN_BINS = (8, 9)  # angle bins 60..120 degrees: the crown, which a scan from above sees
 _U_BINS = 8
 _MIN_U_BIN_FRACTION = 0.6
 _U_BIN_DENSITY = 0.25  # a stretch counts as seen with this fraction of the mean inliers per bin
@@ -432,7 +433,10 @@ def _coverage_ok(
     points evenly: most stretches of it must hold a quarter of the mean count. A cylinder
     fitted through a pipe that crosses more steeply than the shear search follows collects
     its inliers in a few dense clumps (where the two surfaces meet), with a thin scatter
-    between them that alone would pass a plain occupancy test.
+    between them that alone would pass a plain occupancy test. The arc must include the
+    crown: a scan of an open trench looks down on a pipe, so its top is the part it always
+    sees, while a circle tucked into the corner between a wall and a floor that rises along
+    the trench gathers inliers on its side and bottom only.
     """
     if len(q) < 3:
         return False
@@ -454,6 +458,8 @@ def _coverage_ok(
             run = 0
     runs.append(run)
     if sum(1 for r in runs if r >= 2) > _MAX_ARC_GAPS:
+        return False
+    if not bool(seen[list(_CROWN_BINS)].any()):
         return False
     lo, hi = float(u.min()), float(u.max())
     reach = length if abs(x[3]) < 1e-9 else min(length, width / abs(float(x[3])))
