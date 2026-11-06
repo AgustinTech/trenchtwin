@@ -250,6 +250,7 @@ html[data-theme="light"] .btn-primary:hover{background:rgba(0,122,255,.18)}
 .dl-btn:hover{background:var(--dl-hover)}
 .dl-btn:active{background:var(--dl-bg)}
 .dl-btn svg{flex:none;opacity:.8}
+.dl-btn.wide{grid-column:1/-1}
 /* ── overlay / progress / hint ───────────────────────────────────────────── */
 #overlay{
   position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
@@ -765,8 +766,10 @@ function showScanInfo(meta) {
     rows.map(([l, v]) => `<div class="metric"><span class="metric-label">${l}</span><span class="metric-value">${v}</span></div>`).join('');
 
   const id = meta.id;
+  // The PDF as-built report is the headline deliverable: a full-width button on top.
   const exports = [
-    ['report.html', 'Report'],
+    ['report.pdf', 'PDF as-built report', 'wide'],
+    ['report.html', 'HTML report'],
     ['analysis.json', 'JSON'],
     ['trench.geojson', 'GeoJSON'],
     ['drawing.dxf', 'DXF'],
@@ -776,7 +779,7 @@ function showScanInfo(meta) {
     ['classified.ply', 'Cloud PLY'],
   ];
   $('dl-grid').innerHTML = exports
-    .map(([name, label]) => `<a class="dl-btn" href="/api/scans/${encodeURIComponent(id)}/exports/${name}" download>${DL_ICON}${label}</a>`)
+    .map(([name, label, cls]) => `<a class="dl-btn${cls ? ' ' + cls : ''}" href="/api/scans/${encodeURIComponent(id)}/exports/${name}" download>${DL_ICON}${label}</a>`)
     .join('');
   $('downloads').style.display = 'block';
 }

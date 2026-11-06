@@ -115,6 +115,23 @@ def test_export_pdf_report(client: TestClient, done_scan: str) -> None:
     assert r.content.rstrip().endswith(b"%%EOF")
 
 
+def test_every_viewer_download_is_served(client: TestClient, done_scan: str) -> None:
+    """The viewer's download panel offers the PDF report, and every button it draws works."""
+    from pathlib import Path
+
+    import trenchtwin
+
+    html = (Path(trenchtwin.__file__).parent / "viewer" / "index.html").read_text("utf-8")
+    block = html[html.index("const exports = [") :]
+    names = re.findall(r"\['([\w.]+)', '[^']+'", block[: block.index("];")])
+    assert names[0] == "report.pdf"
+    assert {"report.html", "drawing.dxf", "analysis.json"} <= set(names)
+    for name in names:
+        r = client.get(f"/api/scans/{done_scan}/exports/{name}")
+        assert r.status_code == 200, name
+        assert int(r.headers["content-length"]) > 0, name
+
+
 def test_export_pdf_report_for_a_degenerate_width(client: TestClient, done_scan: str) -> None:
     """Regression: a tiny measured top width made report.pdf a raw HTTP 500."""
     data = store.load_analysis_json(done_scan)
