@@ -2,7 +2,8 @@
 
 Pipes run along the trench or cross it at a shallow angle, so the cloud is looked at *along* the
 axis (or along a sheared direction): every point of a pipe then falls on the same circle of the
-cross-section plane. Steep crossings (pipes across the trench) are not detected.
+cross-section plane. Crossings steeper than about 35 deg (pipes across the trench) are not
+detected.
 
 Pipeline (:func:`detect_pipes`):
 
@@ -21,7 +22,7 @@ Pipeline (:func:`detect_pipes`):
 4. **Circles, one at a time**: in each blob RANSAC (MSAC score) over 3-point circles in the
    ``(v, w)`` plane with the radius restricted to ``radius_range`` proposes a few distinct
    hypotheses. A pipe that crosses the trench obliquely (a house connection) is smeared along
-   ``v`` in that view, so the cross-section is also sheared by the lateral drift (up to 15 deg)
+   ``v`` in that view, so the cross-section is also sheared by the lateral drift (up to 35 deg)
    that makes the candidates most concentrated, and searched again. Each hypothesis is refined
    by iterated gated least squares of the cylinder (distance measured perpendicular to its axis),
    which also fits the direction drift ``(d v / d u, d w / d u)``, and kept only when it is
@@ -645,9 +646,6 @@ def _support_ratio(x: np.ndarray, u_inl: np.ndarray, n_inl: int, lim: _Limits) -
     return n_inl / expected if expected > 0.0 else math.inf
 
 
-_SUPPORT_DEBUG: list = []  # EXPERIMENT
-
-
 def _floor_points(
     v: np.ndarray, w: np.ndarray, u: np.ndarray, level: float, sigma: float
 ) -> np.ndarray:
@@ -738,10 +736,10 @@ def detect_pipes(
 ) -> list[Pipe]:
     """Find the straight pipes lying in a detected trench.
 
-    The pipes are assumed to run along the trench axis or at up to 15 degrees to it (in plan;
-    a few degrees vertically). Only the points of ``trench.mask`` that stand clearly above the floor are
-    used, so the floor itself and the walls never reach the circle search. Units are those of the
-    cloud (metres); any yaw and UTM-like offsets are fine.
+    The pipes are assumed to run along the trench axis or at up to 35 degrees to it in plan
+    (and up to 15 degrees to the floor). Only the points of ``trench.mask`` that stand clearly
+    above the floor are used, so the floor itself and the walls never reach the circle search.
+    Units are those of the cloud (metres); any yaw and UTM-like offsets are fine.
 
     Args:
         cloud: the point cloud ``trench`` was detected in.
@@ -831,8 +829,6 @@ def detect_pipes(
     if len(kept) < len(fits):  # the survivors may have lost points to the dropped fragments
         kept = [_polish(x, m, q, uu, lim) for x, m in kept]
         kept = [(x, m) for x, m in kept if _support_ratio(x, uu[m], len(m), lim) >= _MIN_SUPPORT]
-    for x, m in kept:
-        _SUPPORT_DEBUG.append((x.copy(), _support_ratio(x, uu[m], len(m), lim), lim.density))
     found = [_make_pipe(x, q[m], uu[m], (origin, axis, lateral, up), u_range) for x, m in kept]
     found.sort(key=lambda item: item[0])
     return [pipe for _, pipe in found]
