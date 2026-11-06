@@ -60,6 +60,20 @@ python -m trenchtwin.bench --markdown docs/BENCHMARK.md
 
 See [docs/BENCHMARK.md](docs/BENCHMARK.md) for current numbers on synthetic scenes.
 
+### Known limits
+
+Accuracy has been measured on synthetic scenes only, not yet on real phone scans.
+
+- Pipes are fitted when they cross the trench axis at up to 35°. Steeper crossings are not
+  reported, and no warning says so.
+- When the scan noise is over a quarter of a pipe's radius (small ducts in a noisy scan), its
+  diameter and cover may be a few centimetres off. The analysis warns about it.
+- Small ducts that cover most of a narrow floor at high noise may not be detected. Depth is
+  then measured to the floor beside them and can be 1–2 cm short. The analysis warns that
+  something lies on the floor.
+- In a pit about as wide as it is long, the axis is ambiguous, so length and width may be
+  swapped. The analysis warns about it.
+
 ## Requirements
 
 - Python ≥ 3.11
