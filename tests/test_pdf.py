@@ -606,3 +606,46 @@ def test_unprintable_title_is_noted_and_kept_in_the_properties(sample_analysis: 
 )
 def test_safe_keeps_winansi_and_folds_the_rest(raw: str, shown: str) -> None:
     assert _safe(raw) == shown
+
+
+def _pages(pdf: bytes) -> int:
+    return len(re.findall(rb"/Type /Page\b(?!s)", pdf))
+
+
+@pytest.mark.parametrize("words", [60, 1])
+def test_a_long_title_is_shortened_not_wrapped_over_the_page(
+    sample_analysis: Analysis, words: int
+) -> None:
+    """A 300-character title took ten lines of 21 pt and pushed the report to one page more;
+    it is now cut at a word (or inside one huge word) with an ellipsis and a note, and the
+    document properties keep it whole."""
+    title = " ".join(["Leitungsgraben"] * 20) if words > 1 else "X" * 300
+    short = render_pdf(sample_analysis, title="Musterstraße 12", generated_at=STAMP)
+    pdf = render_pdf(sample_analysis, title=title, generated_at=STAMP)
+    assert _pages(pdf) == _pages(short)
+    text = _pdf_text(pdf)
+    assert "…" in text.split("AS-BUILT REPORT", 1)[1][:400]
+    assert "The title is shortened" in text
+    assert _metadata_title(pdf) == title
+    assert "The title is shortened" not in _pdf_text(short)
+
+
+def test_title_size_steps_down_before_shortening() -> None:
+    from trenchtwin.report._pdf import _TITLE_WIDTH, _fit_title
+
+    assert _fit_title("Musterstraße 12", _TITLE_WIDTH) == ("Musterstraße 12", 21.0, False)
+    medium = "Hausanschluss Musterstraße 12, Leitungsgraben Nord, Abschnitt 3 bis 7"
+    shown, size, cut = _fit_title(medium, _TITLE_WIDTH)
+    assert (shown, cut) == (medium, False)
+    assert size < 21.0
+
+
+def test_values_that_are_not_finite_print_as_a_dash(sample_analysis: Analysis) -> None:
+    nan = float("nan")
+    geometry = dataclasses.replace(
+        sample_analysis.geometry, width_top=nan, width_bottom=nan, depth_mean=nan, volume=nan
+    )
+    pdf = render_pdf(dataclasses.replace(sample_analysis, geometry=geometry), generated_at=STAMP)
+    text = _pdf_text(pdf)
+    assert not re.search(r"\bnan\b|\binf\b", text, re.IGNORECASE)
+    assert "– / – m" in text.replace(" ", " ")

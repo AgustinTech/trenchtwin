@@ -41,6 +41,7 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
+from reportlab.lib.utils import simpleSplit
 from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen import canvas
 from reportlab.platypus import (
@@ -1141,6 +1142,44 @@ def _table(
     return t
 
 
+#: Title sizes tried on the first page, largest first, and the lines it may take.
+_TITLE_SIZES = (21.0, 17.0, 14.0)
+_TITLE_LINES = 2
+#: Width of the title column beside the verdict (the table's cell padding taken off).
+_TITLE_WIDTH = _W - 42 * mm - 6.0
+
+
+def _fit_title(title: str, width: float) -> tuple[str, float, bool]:
+    """The title as the first page prints it: the largest size of :data:`_TITLE_SIZES` at
+    which it takes at most :data:`_TITLE_LINES` lines of ``width``; at the smallest size a
+    longer title is cut at a word and ends in an ellipsis. Returns the text (WinAnsi-safe),
+    the font size and whether it was shortened (the document properties keep it whole)."""
+    text = _safe(title)
+    for size in _TITLE_SIZES:
+        if len(simpleSplit(text, _FB, size, width)) <= _TITLE_LINES:
+            return text, size, False
+    size = _TITLE_SIZES[-1]
+
+    def fits(candidate: str) -> bool:
+        return len(simpleSplit(candidate + "…", _FB, size, width)) <= _TITLE_LINES
+
+    words = text.split(" ")
+    lo, hi = 0, len(words)  # the longest prefix of whole words that fits with the ellipsis
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if fits(" ".join(words[:mid]) + " "):
+            lo = mid
+        else:
+            hi = mid - 1
+    if lo:
+        return " ".join(words[:lo]) + " …", size, True
+    lo, hi = 0, len(text)  # a first word longer than the lines: cut inside it
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        lo, hi = (mid, hi) if fits(text[:mid]) else (lo, mid - 1)
+    return text[:lo] + "…", size, True
+
+
 def _title_block(
     analysis: Analysis, title: str, generated: str, st: dict[str, ParagraphStyle]
 ) -> list[Any]:
@@ -1172,6 +1211,7 @@ def _title_block(
             ]
         )
     )
+    shown, size, _ = _fit_title(title, _TITLE_WIDTH)
     c = analysis.cloud
     meta = (
         f"Generated {generated} · TrenchTwin {analysis.version} · "
@@ -1183,7 +1223,10 @@ def _title_block(
                 [
                     Paragraph("TRENCHTWIN · AS-BUILT REPORT", st["eyebrow"]),
                     Spacer(1, 3),
-                    Paragraph(_esc(title), st["title"]),
+                    Paragraph(
+                        escape(shown),
+                        ParagraphStyle("t", parent=st["title"], fontSize=size, leading=size * 1.2),
+                    ),
                     Spacer(1, 2),
                     Paragraph(_esc(meta), st["meta"]),
                 ],
@@ -1209,7 +1252,7 @@ def _kpis(analysis: Analysis, st: dict[str, ParagraphStyle]) -> Table:
     g = analysis.geometry
     tiles = [
         ("Length", _num(g.length, 2, "m")),
-        ("Width top / bottom", f"{g.width_top:.2f} / {g.width_bottom:.2f} m"),
+        ("Width top / bottom", f"{_num(g.width_top, 2)} / {_num(g.width_bottom, 2, 'm')}"),
         ("Mean depth", _num(g.depth_mean, 2, "m")),
         ("Excavated volume", _num(g.volume, 2, "m³")),
         ("Utilities", str(len(analysis.utilities))),
@@ -1437,6 +1480,11 @@ def _notes(analysis: Analysis, title: str) -> list[str]:
         "show; they are printed as '?'. The full title is in the document properties of this "
         "PDF."
     ] if _unshowable(title) else []  # fmt: skip
+    if _fit_title(title, _TITLE_WIDTH)[2]:
+        notes.append(
+            "The title is shortened on the first page and in the page headers; the full title "
+            "is in the document properties of this PDF."
+        )
     return [
         *notes,
         "All values are computed by TrenchTwin from the point cloud alone; no design data or "
@@ -1490,7 +1538,10 @@ class _Canvas(canvas.Canvas):
         self.drawString(
             _MX + _width("TrenchTwin", 7, _FB) + 4, _PAGE_H - 11 * mm, "As-built report"
         )
-        self.drawRightString(_PAGE_W - _MX, _PAGE_H - 11 * mm, _safe(self.header_title)[:90])
+        header = _safe(self.header_title)
+        if len(header) > 90:
+            header = header[:89].rstrip() + "…"
+        self.drawRightString(_PAGE_W - _MX, _PAGE_H - 11 * mm, header)
         self.setStrokeColor(_RULE)
         self.setLineWidth(0.5)
         self.line(_MX, _PAGE_H - 12.5 * mm, _PAGE_W - _MX, _PAGE_H - 12.5 * mm)
