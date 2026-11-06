@@ -69,6 +69,7 @@ _MIN_ANGLE_BINS = 4  # >= 45..60 degrees of arc seen
 _MAX_ARC_GAPS = 1  # empty stretches (>= 2 bins) allowed in the angular histogram: the unseen half
 _U_BINS = 8
 _MIN_U_BIN_FRACTION = 0.6
+_U_BIN_DENSITY = 0.25  # a stretch counts as seen with this fraction of the mean inliers per bin
 _CLUSTER_CELL_M = 0.02  # grid cell of the (v, w) occupancy map used to split the pipes into blobs
 _RADIUS_SLACK = 0.1  # the fitted radius may exceed radius_range by this fraction
 _SNAP_M = 0.15  # pipe ends this close to a trench end are snapped to it
@@ -425,7 +426,11 @@ def _coverage_ok(
 
     A pipe crossing the trench at an angle is only visible between the side walls, over
     ``width / tan(angle)`` of the axis at most, so the span it must cover is a fraction of
-    that or of the trench ``length``, whichever is shorter.
+    that or of the trench ``length``, whichever is shorter. Over that span a pipe returns
+    points evenly: most stretches of it must hold a quarter of the mean count. A cylinder
+    fitted through a pipe that crosses more steeply than the shear search follows collects
+    its inliers in a few dense clumps (where the two surfaces meet), with a thin scatter
+    between them that alone would pass a plain occupancy test.
     """
     if len(q) < 3:
         return False
@@ -453,7 +458,9 @@ def _coverage_ok(
     if hi - lo < _MIN_SPAN_FRACTION * reach:
         return False
     ub = np.minimum(((u - lo) / (hi - lo) * _U_BINS).astype(int), _U_BINS - 1)
-    return int((np.bincount(ub, minlength=_U_BINS) > 0).sum()) >= _MIN_U_BIN_FRACTION * _U_BINS
+    counts = np.bincount(ub, minlength=_U_BINS)
+    filled = counts >= max(1.0, _U_BIN_DENSITY * len(u) / _U_BINS)
+    return int(filled.sum()) >= _MIN_U_BIN_FRACTION * _U_BINS
 
 
 def _best_shear(q: np.ndarray, u: np.ndarray) -> float:

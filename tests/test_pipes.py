@@ -112,6 +112,20 @@ def test_oblique_house_connection_is_one_pipe_with_its_true_size_and_angle(angle
     assert 2000 * pipes[0].radius == pytest.approx(110.0, abs=3.0)
 
 
+@pytest.mark.parametrize(
+    ("angle", "radius", "noise"),
+    [(40.0, 0.10, 0.01), (50.0, DN110, 0.004), (50.0, DN160, 0.004), (60.0, DN160, 0.01)],
+)
+def test_crossing_steeper_than_the_search_gives_no_false_pipe(angle, radius, noise):
+    """Regression: a pipe crossing the trench more steeply than the +-35 deg shear search was
+    fitted as one to four along-axis pipes of wrong sizes (a DN110 at 50 deg as 106-139 mm)
+    when the pipe was scanned denser than the floor. Their inliers are the short pieces where
+    the crossing pipe meets the fitted cylinder: a few dense clumps along the axis, not a
+    pipe's even spread."""
+    cloud, trench = _oblique_pipe_scene(angle, radius=radius, noise=noise)
+    assert detect_pipes(cloud, trench) == []
+
+
 def test_cylinder_residual_is_perpendicular_to_an_oblique_axis():
     rng = np.random.default_rng(1)
     a, r = math.tan(math.radians(14.0)), 0.08
