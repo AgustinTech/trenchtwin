@@ -12,41 +12,44 @@ A trench scan seen along gravity is a *height field*: every patch of ground,
 floor or pipe top is a single layer, and only the thin strips under the walls
 hold several heights. Seen along any horizontal direction the scene folds over
 itself: both walls, or the ground on both sides, or the whole trench length,
-project onto the same cells. :func:`estimate_up` scores candidate directions
-(the three coordinate axes, the normals of the largest planes and the
-direction of least spread) by the fraction of single-layer grid cells, and
-snaps to a coordinate axis when one scores (nearly) as well as the best
-direction within :data:`SNAP_DEG`: phone apps align their frame with gravity,
-so a sloping street must not tilt the result.
+project onto the same cells. The *layer* cue scores candidate directions (the
+three coordinate axes, the normals of the largest planes and the direction of
+least spread) by the fraction of single-layer grid cells.
 
-That *layer* cue has a blind spot: a house façade or a garden wall seen
-face-on is a large single layer too, as large as the ground of a typical
-house-connection scan, and the two directions tie. The *floor* cue breaks the
-tie. A trench floor is flat ground with a step *up* on two opposite sides
-(the walls); :func:`sign_cues` counts such valley cells, and the ridge cells
-of the same floor seen upside down. Only the vertical axis shows the floor
-(a façade seen from any side has no floor between walls), so a direction
-showing clearly more of it than any direction 45° or more away
-(:data:`MIN_FLOOR_MARGIN`) fixes the cone in which the layer cue then picks
-the exact direction, among the directions that show the floor themselves
-(the bisector of the corner between the ground and a façade is a height
-field too, and lies just inside the cone). Without a floor in view, the
-layer cue decides alone, and a façade as large as the ground leaves the
-axis undecided: :func:`~trenchtwin.io.load_scan` then asks for it.
+It has a blind spot: a house façade or a garden wall seen face-on is a large
+single layer too, as large as the ground of a typical house-connection scan,
+and the two directions tie. The *floor* cue breaks the tie. A trench floor is
+flat, with a wall rising abruptly on two opposite sides, and it is the bottom
+of its surroundings; :func:`sign_cues` counts such floor cells, seen from above
+(valleys) or upside down (ridges). Only the vertical axis shows the floor: a
+façade seen face-on lies between the ground and a second façade along one
+diagonal only (not *enclosed*), the far wall of a narrow trench seen across it
+has the ground behind it, the face of a spoil heap ends in a gentle slope.
+Only height-field directions (:data:`MIN_LAYER_SCORE`) count.
 
-The layer cue cannot tell up from down. The floor cue can: seen upside down,
-the floor has a step *down* on both sides, like the roof of a box. The test
-needs no ground plane, so it also holds for phone scans that show little or
-no ground beside the trench, where the floor is the largest flat level.
-Ground beside a trench sees a step on one side only, and spoil heaps are too
-steep to count as flat. Flat-topped things beside the trench (a parked van)
-count against it, and the confidence says so. Scanning apps write y-up or
-z-up, never a negative up axis, so the positive end of the axis is the prior:
-evidence of :data:`MIN_SIGN_EVIDENCE` confirms it, only evidence of
-:data:`MIN_FLIP_EVIDENCE` against it turns the scan over, and anything in
-between keeps the positive axis with confidence 0 (method ``"axis"``). A van
-or a flat-topped spoil heap as large as the trench floor is such a case: the
-scene upside down looks the same, and only the prior can decide.
+Phone apps write gravity-aligned frames, so :func:`estimate_up` first asks
+whether the cues single out one of the three coordinate axes: the floor cue
+with :data:`MIN_FLOOR_MARGIN` over the other two, else the layer cue with
+:data:`MIN_AXIS_MARGIN`. A slanted direction replaces that axis only when it
+shows the floor better and is as good a height field (a scan that is not
+gravity-aligned; up is then the ground normal). Otherwise all candidates
+compete: a clear floor fixes a 45° cone, the layer cue picks within it among
+the directions that show the floor themselves, and a direction within
+:data:`SNAP_DEG` of an axis snaps to it, so a sloping street does not tilt the
+result. Without a decision (a façade as large as the ground and no floor in
+view) the axis is undecided, and :func:`~trenchtwin.io.load_scan` asks for it.
+
+The layer cue cannot tell up from down; the floor cue can. Scanning apps write
+y-up or z-up, never a negative up axis, so the positive end of the axis is the
+prior: floor evidence of :data:`MIN_SIGN_EVIDENCE` confirms it, only evidence
+of :data:`MIN_FLIP_EVIDENCE` against it turns the scan over, and in between
+the positive axis is kept with confidence 0 (method ``"axis"``), but only on
+an axis with evidence of :data:`MIN_PRIOR_AXIS_MARGIN`. The crest of a spoil
+heap (gentle slopes) and the top of a pipe on the floor (the walls rise above
+it) are not floor-like, so they cannot turn a scan over. A parked van is: its
+flat roof between abrupt sides looks like a trench floor seen from below, so
+a van as large as the visible floor leaves only the prior to decide, and the
+confidence says so.
 
 Units
 -----
@@ -63,6 +66,7 @@ when it is small.
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Final, Literal, TypeAlias
 
@@ -91,10 +95,15 @@ MIN_FLIP_EVIDENCE: Final = 0.5
 #: Single-layer score below this (or an axis margin below MIN_AXIS_MARGIN) is inconclusive.
 MIN_LAYER_SCORE: Final = 0.6
 MIN_AXIS_MARGIN: Final = 0.25
+#: Axis evidence needed when the sign comes from the prior alone (method ``"axis"``).
+MIN_PRIOR_AXIS_MARGIN: Final = 0.5
 #: Floor-cue margin at which the trench floor alone decides the vertical axis.
 MIN_FLOOR_MARGIN: Final = 0.5
-#: ... among the directions that show at least this share of the most floor any direction shows.
+#: ... among the directions that show a floor themselves: at least this share of the most floor
+#: any direction shows, or at least _MIN_FLOOR_CELLS cells (the face of a spoil heap, flat and
+#: falling away on both sides, can show more "floor" than the trench floor seen from up).
 _FLOOR_SHARE: Final = 0.5
+_MIN_FLOOR_CELLS: Final = 20
 #: Fewer points than this are too few to estimate anything; conventions apply.
 MIN_POINTS: Final = 500
 
@@ -103,6 +112,7 @@ _ISOLATED: Final = 5.0  # points whose 3rd neighbour is this many times farther 
 _THIN_M: Final = 0.15  # a cell whose heights span more than this holds several layers
 _RELIEF_STEP_M: Final = 0.20  # a step higher than this beside a floor is a wall
 _RELIEF_RADIUS_M: Final = 2.0  # how far a floor cell looks for the walls on either side
+_CLIFF_LEAD_M: Final = 0.1  # a wall's step leaves the level within one cell; a slope does not
 _FLAT_SLOPE: Final = math.tan(math.radians(15.0))  # floors are flatter, spoil heaps are not
 _FLAT_MIN_TOL_M: Final = 0.02  # ... but cell medians may always differ by noise up to this
 _FLAT_NEIGHBOURS: Final = 4  # of 8 neighbours at the same level: a floor edge has 5
@@ -453,24 +463,40 @@ def _plane_normals(points: FloatArray, rng: np.random.Generator, n_planes: int) 
 
 @dataclass(frozen=True, slots=True)
 class SignCues:
-    """What tells ``+d`` from ``-d``: flat ground cells at the bottom or the top of steps.
+    """What tells ``+d`` from ``-d``: flat cells at the bottom or the top of steps.
 
     Seen with ``+d`` up, a trench floor is a *valley*: flat, with the walls
     rising more than 0.2 m above it on two opposite sides within 2 m. Seen
-    upside down the same floor is a *ridge*. Both counts are numbers of grid
+    upside down the same floor is a *ridge*. All counts are numbers of grid
     cells, so the evidence is weighted by area.
     """
 
+    #: Flat cells with a step up (valleys) or down (ridges) on two opposite sides.
     valleys: int
     ridges: int
+    #: The valleys and ridges that look like a trench floor: the steps on both sides are
+    #: abrupt (walls), and nothing within 2 m lies beyond the cell the other way (a floor is
+    #: the bottom of its surroundings). The crest of a spoil heap falls away gently; above
+    #: the top of a pipe on the floor the trench walls rise; neither is floor-like, seen
+    #: either way up. A flat-topped van is: see the module docstring.
+    floor_valleys: int = 0
+    floor_ridges: int = 0
+    #: Floor-like cells with steps on two opposite sides along at least two of the four grid
+    #: directions: a floor between walls (a corridor, a pit). A façade seen face-on between
+    #: the ground and a second façade (the inner corner of a house) has steps on opposite
+    #: sides along one diagonal only. The floor cue of :func:`estimate_up` counts these.
+    enclosed: int = 0
 
     def combined(self) -> float:
-        """Evidence in [-1, 1] that ``+d`` points up, scaled down when few cells support it."""
-        total = self.valleys + self.ridges
+        """Evidence in [-1, 1] that ``+d`` points up, scaled down when few cells support it.
+
+        Floor-like valleys count for ``+d``, floor-like ridges for ``-d``.
+        """
+        total = self.floor_valleys + self.floor_ridges
         if total == 0:
             return 0.0
         support = min(1.0, total / _FULL_SUPPORT_CELLS)
-        return support * (self.valleys - self.ridges) / total
+        return support * (self.floor_valleys - self.floor_ridges) / total
 
 
 def _dominant_plane(xy: FloatArray, h: FloatArray) -> FloatArray:
@@ -514,31 +540,48 @@ def _shifted(a: FloatArray, di: int, dj: int, fill: float) -> FloatArray:
 
 
 def _two_sided(
-    level: FloatArray, other: FloatArray, cell: float, *, higher: bool
-) -> NDArray[np.bool_]:
-    """Cells with a step of more than 0.2 m up (``higher``) or down on two opposite sides.
+    level: FloatArray, other: FloatArray, opposite: FloatArray, cell: float, *, higher: bool
+) -> tuple[NDArray[np.intp], NDArray[np.bool_]]:
+    """Per cell, along how many grid directions it has a step of more than 0.2 m up
+    (``higher``) or down on two opposite sides; and whether it looks like a floor.
 
     Looks along the four grid directions (rows, columns, both diagonals) up to
     :data:`_RELIEF_RADIUS_M` on either side; ``other`` holds the robust top
-    (``higher``) or bottom of every cell, ±inf where a cell is empty.
+    (``higher``) or bottom of every cell, ``opposite`` the other extreme, ±inf
+    where a cell is empty. A cell looks like a floor (seen from ``+d`` for
+    valleys, from ``-d`` for ridges) when the steps on both sides of some
+    direction are *abrupt* (walls: the cell just before a step is still within
+    :data:`_CLIFF_LEAD_M` of the level, or empty; a slope as gentle as a spoil
+    heap's face has already left it) and nothing within the radius lies beyond
+    the level the other way (a floor is the bottom of its surroundings; the top
+    of a pipe on it, seen from above, is not: the walls rise higher).
     """
     sign = 1.0 if higher else -1.0
     target = sign * level + _RELIEF_STEP_M  # NaN (empty cell) compares False
-    found = np.zeros(level.shape, dtype=bool)
+    lead = sign * level + _CLIFF_LEAD_M
+    beyond = sign * level - _RELIEF_STEP_M
+    found = np.zeros(level.shape, dtype=np.intp)
+    abrupt = np.zeros(level.shape, dtype=bool)
+    extreme = np.ones(level.shape, dtype=bool)
     for a, b in ((1, 0), (0, 1), (1, 1), (1, -1)):
         steps = math.ceil(_RELIEF_RADIUS_M / (cell * math.hypot(a, b)))
-        sides = []
+        sides, cliffs = [], []
         for direction in (1, -1):
-            extreme = np.full(level.shape, -np.inf)
+            hit = np.zeros(level.shape, dtype=bool)
+            cliff = np.zeros(level.shape, dtype=bool)
+            before = sign * level  # the level of the cell before the k-th one along the ray
             for k in range(1, steps + 1):
-                np.maximum(
-                    extreme,
-                    _shifted(sign * other, direction * k * a, direction * k * b, -np.inf),
-                    out=extreme,
-                )
-            sides.append(extreme > target)
-        found |= sides[0] & sides[1]
-    return found
+                di, dj = direction * k * a, direction * k * b
+                new = ~hit & (_shifted(sign * other, di, dj, -np.inf) > target)
+                cliff |= new & ~(before > lead)  # NaN (an empty cell before the step) passes
+                hit |= new
+                before = _shifted(sign * level, di, dj, np.nan)
+                extreme &= ~(_shifted(sign * opposite, di, dj, np.inf) < beyond)
+            sides.append(hit)
+            cliffs.append(cliff)
+        found += sides[0] & sides[1]
+        abrupt |= cliffs[0] & cliffs[1]
+    return found, abrupt & extreme
 
 
 def sign_cues(points: FloatArray, d: FloatArray, cell: float) -> SignCues:
@@ -559,14 +602,27 @@ def sign_cues(points: FloatArray, d: FloatArray, cell: float) -> SignCues:
     needs no ground plane, so scans that hold little or no ground around the
     trench (the floor then is the largest flat level) are judged like any other.
     """
-    valley, ridge = _cue_masks(points, d, cell)
-    return SignCues(int(np.sum(valley & ~ridge)), int(np.sum(ridge & ~valley)))
+    valley, ridge, floor_valley, floor_ridge = _cue_masks(points, d, cell)
+    only_valley, only_ridge = (valley > 0) & (ridge == 0), (ridge > 0) & (valley == 0)
+    floor_valley &= only_valley
+    floor_ridge &= only_ridge
+    enclosed = (floor_valley & (valley >= 2)) | (floor_ridge & (ridge >= 2))
+    return SignCues(
+        int(np.sum(only_valley)),
+        int(np.sum(only_ridge)),
+        int(np.sum(floor_valley)),
+        int(np.sum(floor_ridge)),
+        int(np.sum(enclosed)),
+    )
 
 
 def _cue_masks(
     points: FloatArray, d: FloatArray, cell: float
-) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
-    """Valley and ridge cells of :func:`sign_cues`, as rasters of the grid across ``d``."""
+) -> tuple[NDArray[np.intp], NDArray[np.intp], NDArray[np.bool_], NDArray[np.bool_]]:
+    """Valley and ridge cells of :func:`sign_cues` as rasters of the grid across ``d``: per
+    flat cell, the number of grid directions with steps up (valley) or down (ridge) on two
+    opposite sides (0 elsewhere), then the floor-like valley and ridge cells (see
+    :func:`_two_sided`)."""
     grid = _Grid.build(points, d, cell)
     if grid.shape[0] * grid.shape[1] > _MAX_GRID_CELLS:  # sparse giant scan: coarser cells
         cell *= math.sqrt(grid.shape[0] * grid.shape[1] / _MAX_GRID_CELLS) * 1.01
@@ -588,9 +644,10 @@ def _cue_masks(
                 gap = np.abs(_shifted(heights, di, dj, np.nan) - heights)
                 level_neighbours += np.where(np.isnan(gap), False, gap <= tolerance)
     flat = thin & (level_neighbours >= _FLAT_NEIGHBOURS)
-    valley = flat & _two_sided(level, grid.raster(high, -np.inf), cell, higher=True)
-    ridge = flat & _two_sided(level, grid.raster(low, np.inf), cell, higher=False)
-    return valley, ridge
+    tops, bottoms = grid.raster(high, -np.inf), grid.raster(low, np.inf)
+    valley, floor_valley = _two_sided(level, tops, bottoms, cell, higher=True)
+    ridge, floor_ridge = _two_sided(level, bottoms, tops, cell, higher=False)
+    return flat * valley, flat * ridge, flat & floor_valley, flat & floor_ridge
 
 
 def _positive(d: FloatArray) -> FloatArray:
@@ -657,7 +714,12 @@ def estimate_up(world: FloatArray, *, convention: str = "z") -> UpEstimate:
     dirs = np.array([_positive(d) for d in directions])
     layers = np.array([_Grid.build(sample, d, cell).single_layer_fraction() for d in dirs])
     cues = [sign_cues(sample, d, cell) for d in dirs]
-    floors = np.array([c.valleys + c.ridges for c in cues], dtype=np.float64)
+    # Gravity makes the scene a height field seen from up, whatever stands in it: only such
+    # directions count for the floor cue. Seen across a narrow, deep trench, the far wall
+    # lies between the floor and the near rim, like a floor between walls; that direction
+    # is no height field (both walls and the ground fold onto each other).
+    height_field = layers >= MIN_LAYER_SCORE
+    floors = np.where(height_field, [float(c.enclosed) for c in cues], 0.0)
     near = np.abs(dirs @ dirs.T) >= math.cos(math.radians(45.0))  # same cone as each other
 
     def floor_margin(i: int) -> float:
@@ -666,22 +728,24 @@ def estimate_up(world: FloatArray, *, convention: str = "z") -> UpEstimate:
         rival = float(floors[~near[i]].max(initial=0.0))
         return min(1.0, here / _FULL_SUPPORT_CELLS) * _margin(here, rival)
 
-    # A clear floor restricts the choice to the directions in its cone that show the floor
-    # themselves; the layer cue picks among them. Showing it matters: the bisector of the
-    # corner between the ground and a façade is a height field too (each surface is seen
-    # once), and it lies just inside the cone, but it shows little floor.
-    allowed = np.ones(len(dirs), dtype=bool)
-    i_floor = int(np.argmax(floors))
-    if floor_margin(i_floor) >= MIN_FLOOR_MARGIN:
-        allowed = near[i_floor] & (floors >= _FLOOR_SHARE * floors[i_floor])
-    best = int(np.flatnonzero(allowed)[np.argmax(layers[allowed])])
-    axes = np.flatnonzero(allowed[:3])
-    if len(axes):
-        best_axis = int(axes[np.argmax(layers[axes])])
-        if abs(float(dirs[best] @ dirs[best_axis])) >= math.cos(math.radians(SNAP_DEG)) and (
-            layers[best_axis] >= layers[best] - 0.05
-        ):
-            best = best_axis
+    # Apps write gravity-aligned frames, so a coordinate axis is up when the cues single one
+    # out among the three; a slanted direction replaces it only when it shows the trench
+    # floor better and is as good a height field (a scan that is not gravity-aligned).
+    best_or_none = _aligned_axis(layers, floors)
+    doubt = False
+    if best_or_none is not None:
+        slanted = (np.abs(dirs @ dirs[best_or_none]) < math.cos(math.radians(SNAP_DEG))) & (
+            near[best_or_none] & (layers >= layers[best_or_none])
+        )
+        slanted[:3] = False
+        if np.any(slanted & (floors >= max(floors[best_or_none], _FULL_SUPPORT_CELLS))):
+            best_or_none = None
+        else:  # the largest plane slants to the axis: an unaligned scan, or a big spoil heap
+            doubt = bool(slanted[3])
+    if best_or_none is not None:
+        best = best_or_none
+    else:
+        best = _any_direction(dirs, layers, floors, near, floor_margin)
     s1 = float(layers[best])
     layer_margin = _margin(s1, float(layers[~near[best]].max(initial=0.0)))
     axis_evidence = round(
@@ -694,17 +758,86 @@ def estimate_up(world: FloatArray, *, convention: str = "z") -> UpEstimate:
     # the prior. Geometry confirms it with modest evidence, overturns it only with strong.
     positive = dirs[best]
     sign = cues[best].combined()
+    sign_evidence = round(abs(sign), 3)
     if sign >= MIN_SIGN_EVIDENCE or sign <= -MIN_FLIP_EVIDENCE:
         up = positive if sign > 0 else -positive
         confidence = round(min(axis_evidence, abs(sign)), 3)
-        return UpEstimate(up + 0.0, "geometry", confidence, axis_evidence, round(abs(sign), 3))
-    return UpEstimate(positive + 0.0, "axis", 0.0, axis_evidence, round(abs(sign), 3))
+        return UpEstimate(up + 0.0, "geometry", confidence, axis_evidence, sign_evidence)
+    if doubt or _axis_name(positive) is None or axis_evidence < MIN_PRIOR_AXIS_MARGIN:
+        # Without the sign from the trench, the prior picks it, and only on a clear axis: a
+        # tilted up is a façade or a corner seen at a slant (or a spoil heap's face), and a
+        # narrow layer margin a scan that is mostly a wall.
+        return UpEstimate(fallback.up, "convention", 0.0, axis_evidence, sign_evidence)
+    return UpEstimate(positive + 0.0, "axis", 0.0, axis_evidence, sign_evidence)
+
+
+def _aligned_axis(layers: FloatArray, floors: FloatArray) -> int | None:
+    """The coordinate axis (0, 1 or 2) that the floor cue, or else the layer cue, singles out.
+
+    ``layers`` and ``floors`` hold the cues of the candidate directions, the three axes
+    first. The floor cue decides with :data:`MIN_FLOOR_MARGIN` over the other two axes (and
+    :data:`_FULL_SUPPORT_CELLS` floor cells for full weight); the layer cue with a score of
+    :data:`MIN_LAYER_SCORE` and a margin of :data:`MIN_AXIS_MARGIN`. ``None``: neither does.
+    """
+    i = int(np.argmax(floors[:3]))
+    rival = float(np.max(np.delete(floors[:3], i)))
+    support = min(1.0, float(floors[i]) / _FULL_SUPPORT_CELLS)
+    if support * _margin(float(floors[i]), rival) >= MIN_FLOOR_MARGIN:
+        return i
+    i = int(np.argmax(layers[:3]))
+    rival = float(np.max(np.delete(layers[:3], i)))
+    if layers[i] >= MIN_LAYER_SCORE and _margin(float(layers[i]), rival) >= MIN_AXIS_MARGIN:
+        return i
+    return None
+
+
+def _any_direction(
+    dirs: FloatArray,
+    layers: FloatArray,
+    floors: FloatArray,
+    near: NDArray[np.bool_],
+    floor_margin: Callable[[int], float],
+) -> int:
+    """The candidate direction (index into ``dirs``) the cues point to, axis or not.
+
+    Used when no coordinate axis stands out (:func:`_aligned_axis`) or the scan is not
+    gravity-aligned. A clear floor restricts the choice to the directions in its cone that
+    show a floor themselves; the layer cue picks among them. Showing one matters: the
+    bisector of the corner between the ground and a façade is a height field too (each
+    surface is seen once), and it lies just inside the cone, but it shows little floor
+    (seen 45° off, a floor is not flat). A direction within :data:`SNAP_DEG` of an axis
+    that is nearly as good a height field snaps to the axis.
+    """
+    allowed = np.ones(len(dirs), dtype=bool)
+    i_floor = int(np.argmax(floors))
+    floor_decides = floor_margin(i_floor) >= MIN_FLOOR_MARGIN
+    if floor_decides:
+        shows_floor = floors >= min(_FLOOR_SHARE * floors[i_floor], _MIN_FLOOR_CELLS)
+        allowed = near[i_floor] & shows_floor
+    best = int(np.flatnonzero(allowed)[np.argmax(layers[allowed])])
+    axes = np.flatnonzero(allowed[:3])
+    if len(axes):
+        best_axis = int(axes[np.argmax(layers[axes])])
+        close = abs(float(dirs[best] @ dirs[best_axis])) >= math.cos(math.radians(SNAP_DEG))
+        if close and layers[best_axis] >= layers[best] - 0.05:
+            best = best_axis
+        elif (
+            floor_decides
+            and not close
+            and not (floors[best] >= floors[best_axis] and layers[best] >= layers[best_axis])
+        ):
+            # Apps write gravity-aligned frames: a coordinate axis that shows the floor is
+            # up unless a tilted direction is better on both cues (an unaligned scan). A
+            # direction that is only the better height field is a façade corner's bisector.
+            best = best_axis
+    return best
 
 
 __all__ = [
     "MIN_FLIP_EVIDENCE",
     "MIN_FLOOR_MARGIN",
     "MIN_POINTS",
+    "MIN_PRIOR_AXIS_MARGIN",
     "MIN_SIGN_EVIDENCE",
     "SNAP_DEG",
     "UNITS",

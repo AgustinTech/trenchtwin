@@ -188,6 +188,23 @@ class TestEstimateUp:
         assert (down.valleys, down.ridges) == (up.ridges, up.valleys)
         assert up.combined() == pytest.approx(-down.combined())
         assert up.combined() > 0.95
+        # The floor lies between two walls: steps on opposite sides across and diagonally.
+        assert up.enclosed > 0.9 * up.valleys
+        assert down.enclosed == up.enclosed
+
+    def test_inner_corner_has_valleys_but_none_enclosed(self) -> None:
+        # Two walls and the ground meeting at a corner. Each surface, seen face-on, has a step
+        # up on two opposite sides along one diagonal (one wall here, the other there): a
+        # valley by the sign test, but not a floor between walls.
+        rng = np.random.default_rng(2)
+        n = 40_000
+        a, b = rng.uniform(0.0, 3.0, n), rng.uniform(0.0, 4.0, n)
+        planes = [np.column_stack(p) for p in ((a, b, 0 * a), (0 * a, b, a), (a, 0 * a, b))]
+        corner = np.vstack(planes) + rng.normal(0.0, 0.003, (3 * n, 3))
+        for d in np.eye(3):
+            cues = sign_cues(corner - np.median(corner, axis=0), d, 0.1)
+            assert cues.valleys > 100
+            assert cues.enclosed == 0
 
 
 def _label(axis: str) -> str:
@@ -208,6 +225,57 @@ def _trench_with_heap(height: float, base: float) -> FloatArray:
     world = cloud.world
     covered = np.abs((world - centre) @ lateral - 2.6) < base / 2
     return np.vstack([world[~covered], heap])
+
+
+def _heap_beside(height: float, slope_deg: float, ground_extent: float) -> FloatArray:
+    """An 8 m x 0.6 m trench with a spoil heap (a prism at ``slope_deg``) 0.3 m from its rim.
+
+    The heap runs 0.5 m past both trench ends and hides the ground under it.
+    """
+    length, width = 8.0, 0.6
+    cloud, _, truth = generate_trench_labeled(
+        length=length, width=width, depth=1.2, ground_extent=ground_extent, density=800.0, seed=11
+    )
+    rng = np.random.default_rng(11)
+    centre, axis, lateral = (np.asarray(truth[k]) for k in ("centre", "axis", "lateral"))
+    half = height / math.tan(math.radians(slope_deg))
+    middle, half_length = width / 2 + 0.3 + half, length / 2 + 0.5
+    n = int(800 * 2 * half_length * 2 * math.hypot(half, height))
+    s, t = rng.uniform(-half_length, half_length, n), rng.uniform(-half, half, n)
+    heap = centre + s[:, None] * axis + (middle + t)[:, None] * lateral
+    heap[:, 2] = truth["ground_z"] + height * (1 - np.abs(t) / half)
+    rel = cloud.world - centre
+    covered = (np.abs(rel @ lateral - middle) < half) & (np.abs(rel @ axis) < half_length)
+    return np.vstack([cloud.world[~covered], heap])
+
+
+class TestSpoilHeaps:
+    """A heap face at the angle of repose is flat and falls away on both sides.
+
+    Seen along its normal, 30-42° from up, it looks like a floor, and it can be
+    larger than the trench floor. It must never tilt the scan; up is still the
+    better height field and a coordinate axis.
+    """
+
+    @pytest.mark.parametrize(
+        ("height", "slope_deg", "ground_extent"),
+        [(0.8, 42.0, 1.0), (2.0, 37.0, 1.0), (2.0, 32.0, 4.0), (1.5, 30.0, 1.0), (1.2, 40.0, 2.0)],
+    )
+    @pytest.mark.parametrize("axis", ["y", "z", "-y"])
+    def test_heap_never_tilts_or_confidently_flips_the_scan(
+        self, height, slope_deg, ground_extent, axis
+    ) -> None:
+        world = _heap_beside(height, slope_deg, ground_extent)
+        estimate = estimate_up(_as_file(world, axis), convention="z")
+        assert estimate.method in ("geometry", "axis")
+        assert abs(float(estimate.up @ axis_vector(axis))) == 1.0  # the true axis, not tilted
+        if estimate.label != _label(axis):
+            # A heap's crest looks like the floor seen from below and can cancel its evidence;
+            # then only the prior (apps write a positive axis) decides, and says so.
+            assert axis.startswith("-")
+            assert (estimate.method, estimate.confidence) == ("axis", 0.0)
+        if not axis.startswith("-"):  # every app writes a positive up axis
+            assert estimate.label == _label(axis)
 
 
 class TestEstimateUnits:
@@ -287,6 +355,59 @@ def _with_facade(
     return np.vstack([world, facade])
 
 
+def _house_corner(*, height: float, length: float, ground_extent: float) -> FloatArray:
+    """A trench ending 0.4 m before a façade, 0.5 m beside a second one (ground hidden behind)."""
+    cloud, _, truth = generate_trench_labeled(
+        length=length,
+        width=0.9,
+        depth=1.15,
+        ground_extent=ground_extent,
+        density=1500.0,
+        yaw_deg=33.0,
+        seed=29,
+    )
+    rng = np.random.default_rng(29)
+    centre, axis, lateral = (np.asarray(truth[k]) for k in ("centre", "axis", "lateral"))
+    end, side = length / 2 + 0.4, 0.45 + 0.5
+    rel = cloud.world - centre
+    ground = cloud.world[(rel @ axis < end) & (rel @ lateral < side)]
+    span = 2 * (ground_extent + 2.0) + length
+    n = int(span * height * 1500.0)
+    a, h = rng.uniform(-span / 2, span / 2, (2, n)), rng.uniform(0.0, height, (2, n))
+    facade_end = centre + end * axis + a[0][:, None] * lateral
+    facade_side = centre + side * lateral + a[1][:, None] * axis
+    facade_end[:, 2] = truth["ground_z"] + h[0]
+    facade_side[:, 2] = truth["ground_z"] + h[1]
+    facade_end = facade_end[(facade_end - centre) @ lateral < side]
+    facade_side = facade_side[(facade_side - centre) @ axis < end]
+    world = np.vstack([ground, facade_end, facade_side])
+    return world + rng.normal(0.0, 0.003, world.shape)
+
+
+def _tall_facade_beyond_narrow_trench() -> FloatArray:
+    """A 6 x 0.6 x 0.9 m trench (DN200 pipe on its floor), a 6 m façade 1 m beyond its end."""
+    length, depth = 6.0, 0.9
+    cloud, _, truth = generate_trench_labeled(
+        length=length,
+        width=0.6,
+        depth=depth,
+        pipes=[{"radius": 0.1, "offset": 0.0, "z": -depth + 0.1}],
+        ground_extent=1.0,
+        density=3000.0,
+        yaw_deg=70.0,
+        seed=8,
+    )
+    rng = np.random.default_rng(8)
+    centre, axis, lateral = (np.asarray(truth[k]) for k in ("centre", "axis", "lateral"))
+    end = length / 2 + 1.0
+    n = int(6.6 * 6.0 * 3000.0)
+    a, h = rng.uniform(-3.3, 3.3, n), rng.uniform(0.0, 6.0, n)
+    facade = centre + end * axis + a[:, None] * lateral
+    facade[:, 2] = truth["ground_z"] + h
+    world = np.vstack([cloud.world[(cloud.world - centre) @ axis < end], facade])
+    return world + rng.normal(0.0, 0.003, world.shape)
+
+
 class TestFacades:
     """A house façade is as large and flat as the ground of a house-connection scan.
 
@@ -333,6 +454,30 @@ class TestFacades:
         estimate = estimate_up(_as_file(world, axis), convention="z")
         assert (estimate.label, estimate.method) == (_label(axis), "geometry")
         assert estimate.confidence >= 0.7
+
+    @pytest.mark.parametrize(
+        ("height", "length", "ground_extent"),
+        [(2.5, 4.0, 1.5), (4.0, 4.0, 1.5), (6.0, 4.0, 1.5), (4.0, 1.5, 0.8)],
+    )
+    @pytest.mark.parametrize("axis", ["y", "-y", "z"])
+    def test_inner_corner_of_a_house(self, height, length, ground_extent, axis) -> None:
+        # The trench ends 0.4 m before one façade and runs 0.5 m beside another. Seen face-on,
+        # each façade lies between the ground and the other façade: two steps, on opposite
+        # sides along one diagonal, like a floor between walls. Only up shows a real floor.
+        world = _house_corner(height=height, length=length, ground_extent=ground_extent)
+        estimate = estimate_up(_as_file(world, axis), convention="z")
+        assert (estimate.label, estimate.method) == (_label(axis), "geometry")
+        assert estimate.confidence >= 0.7
+
+    @pytest.mark.parametrize("axis", ["y", "-y", "z", "x"])
+    def test_tall_facade_beyond_a_narrow_trench(self, axis) -> None:
+        # A 6 m façade 1 m beyond a 0.6 m trench whose floor a DN200 pipe half hides. The
+        # direction 37° from up between ground and façade is the best height field and
+        # shows a little "floor"; the vertical axis shows the real one and is chosen.
+        world = _tall_facade_beyond_narrow_trench()
+        estimate = estimate_up(_as_file(world, axis), convention="z")
+        assert (estimate.label, estimate.method) == (_label(axis), "geometry")
+        assert estimate.confidence >= 0.8
 
     def test_facade_scan_in_arkit_frame_measures_like_the_original(self, tmp_path) -> None:
         # The case that used to be measured lying on its side: 11 m long, 4.3 m deep.
