@@ -155,7 +155,7 @@ def _floor_slope(u: np.ndarray, w: np.ndarray) -> float:
     return float(b) if abs(b) < math.tan(_MAX_DRIFT_RAD) else 0.0
 
 
-def _floor_layer(w: np.ndarray) -> tuple[float, float]:
+def _floor_layer(w: np.ndarray, search: float = _FLOOR_SEARCH) -> tuple[float, float]:
     """Offset and noise sigma of the floor layer, from candidate heights ``w`` around ``w = 0``.
 
     The layer is the lowest dense height near ``w = 0`` (the lowest peak of a smoothed histogram
@@ -166,12 +166,18 @@ def _floor_layer(w: np.ndarray) -> tuple[float, float]:
     was only seen by its crown. The one-sided MAD (median of ``m - w`` below ``m``, which is
     0.674 sigma for a Gaussian layer) is free of that contamination. ``(0.0, 0.005)`` when too
     few points are near the floor (a floor fully hidden by pipes).
+
+    ``search`` is the half height of the window around ``w = 0``. A caller whose centre line
+    already lies on a measured floor passes a few noise sigmas: in a slot trench a large pipe
+    fills most of the width, its flanks (near-vertical, so dense in ``w``) out-dense the
+    strips of floor beside it many times, and a wide window put the floor on the pipe's
+    equator (a DN200 in a 0.27 m trench came out DN100).
     """
-    near = w[np.abs(w) < _FLOOR_SEARCH]
+    near = w[np.abs(w) < search]
     if near.size < 30:
         return 0.0, 0.005
-    n_bins = round(2 * _FLOOR_SEARCH / _FLOOR_BIN)
-    hist, edges = np.histogram(near, bins=n_bins, range=(-_FLOOR_SEARCH, _FLOOR_SEARCH))
+    n_bins = max(1, round(2 * search / _FLOOR_BIN))
+    hist, edges = np.histogram(near, bins=n_bins, range=(-search, search))
     sm = np.convolve(hist, [1.0, 2.0, 3.0, 2.0, 1.0], mode="same")
     # the floor is the lowest surface: start at the lowest bin that reaches a good fraction of
     # the highest peak and climb to the top of that peak (a few bins of look-ahead step over
@@ -186,7 +192,7 @@ def _floor_layer(w: np.ndarray) -> tuple[float, float]:
     m = float(0.5 * (edges[k] + edges[k + 1]))
     sigma = 0.005
     for _ in range(3):
-        below = m - near[(near < m) & (near > m - _FLOOR_SEARCH)]
+        below = m - near[(near < m) & (near > m - search)]
         if below.size < 15:
             break
         sigma = max(float(1.4826 * np.median(below)), 0.002)
@@ -733,6 +739,7 @@ def detect_pipes(
     radius_range: tuple[float, float] = (0.02, 0.3),
     max_pipes: int = 6,
     seed: int = 0,
+    floor_window: float = _FLOOR_SEARCH,
 ) -> list[Pipe]:
     """Find the straight pipes lying in a detected trench.
 
@@ -748,6 +755,9 @@ def detect_pipes(
         radius_range: ``(min, max)`` pipe radius in metres; a fitted radius may exceed it by 10 %.
         max_pipes: stop after this many pipes (the ones with the most points are found first).
         seed: seed of the RANSAC sampling (the result is deterministic).
+        floor_window: half height (m) of the search for the floor layer around the centre
+            line. The default suits a centre line near the floor; a caller that has measured
+            the floor along the centre line passes a few noise sigmas.
 
     Returns:
         A list of :class:`Pipe` sorted by lateral offset (``v`` of the axis midpoint, with the
@@ -787,7 +797,7 @@ def detect_pipes(
     u_range = (float(cl_u.min()), float(cl_u.max()))
 
     # ---- candidates: points above the floor layer ---------------------------------------------
-    floor_off, sigma = _floor_layer(w)
+    floor_off, sigma = _floor_layer(w, floor_window)
     sigma_c = min(sigma, _SIGMA_MAX)  # guard against a garbage estimate; tolerances follow it
     cut = floor_off + max(3.0 * sigma_c, 0.012)
     above = w > cut

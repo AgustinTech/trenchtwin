@@ -5,6 +5,7 @@ import math
 import numpy as np
 import pytest
 
+from scene_builder import shaped_trench
 from trenchtwin.core import analyze
 from trenchtwin.core._legacy.models import PointCloud, Trench
 from trenchtwin.core._legacy.pipes import (
@@ -161,3 +162,29 @@ def test_hanging_pipe_at_20mm_noise_is_not_pulled_onto_the_floor():
     (pipe,) = _match(result, truth)
     assert pipe is not None
     assert pipe.diameter_mm == pytest.approx(160.0, abs=20.0)
+
+
+@pytest.mark.parametrize(
+    ("radius", "noise"),
+    [(0.10, 0.004), (0.10, 0.0065), (DN160, 0.01)],
+    ids=["DN200", "DN200n", "DN160n"],
+)
+def test_large_pipe_filling_a_slot_trench_is_found_with_its_size(radius, noise):
+    """Regression: in a 0.25 m slot the flanks of a DN160-DN200 (near-vertical, so dense in
+    height) out-dense the strips of floor beside it, the detector's floor search settled on
+    the pipe's equator, and the pipe was missed or came out half its size (a DN200 as 101 mm).
+    The detector now searches the floor near the measured floor line."""
+    cloud, truth = shaped_trench(
+        length=5.0,
+        width=0.25,
+        depth=1.0,
+        pipes=((radius, 0.0),),
+        density=2000.0,
+        noise=noise,
+        yaw_deg=33.0,
+        seed=1,
+    )
+    result = analyze(cloud)
+    assert len(result.utilities) == 1
+    assert result.utilities[0].diameter_mm == pytest.approx(2000 * radius, abs=15.0)
+    assert result.geometry.depth_mean == pytest.approx(truth["depth"], abs=0.005)

@@ -52,6 +52,9 @@ _MAX_AXIS_DRIFT = 2e-4
 #: scenes no scene without a missed pipe came above 1.46 and 2.5 mm.
 _FLOOR_SKEW_RATIO = 1.5
 _FLOOR_SKEW_MIN = 0.004
+#: Smallest half height (m) of the pipe detector's floor-layer search around the measured floor
+#: line (a rough floor deviates from the line by a few centimetres).
+_PIPE_FLOOR_WINDOW = 0.04
 
 
 class AnalysisError(ValueError):
@@ -349,6 +352,8 @@ def _detect_utilities(
         min_inliers=config.utility_min_points,
         radius_range=(config.utility_min_radius, config.utility_max_radius),
         seed=config.seed,
+        # the centre line lies on the measured floor profile (see _refine_floor_line)
+        floor_window=max(_PIPE_FLOOR_WINDOW, 5.0 * det.ground_sigma),
     )
 
     utilities: list[Utility] = []
