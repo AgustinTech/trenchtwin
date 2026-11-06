@@ -268,3 +268,22 @@ def test_clear_floor_is_not_reported_as_covered(scene):
         cloud, _ = default_scene()
     result = analyze(cloud)
     assert not any(w.startswith(_ON_FLOOR) for w in result.warnings)
+
+
+_AMBIGUOUS = "The excavation is about as wide at the top"
+
+
+def test_pit_as_wide_as_long_is_flagged_as_ambiguous():
+    """Regression: a 2.7 m long pit whose battered side opens it to 3.2 m at the top was
+    measured along its width (length and width swapped, 0.5 m width error) without a notice;
+    the base did the same. No axis can be told apart there, so the result is flagged."""
+    cloud, _ = shaped_trench(
+        length=2.7, width=2.2, depth=2.5, batter_r_deg=22.0, density=900.0, yaw_deg=10.0, seed=3
+    )
+    result = analyze(cloud)
+    assert any(w.startswith(_AMBIGUOUS) for w in result.warnings)
+
+
+def test_ordinary_trench_axis_is_not_flagged():
+    cloud, _ = default_scene()
+    assert not any(w.startswith(_AMBIGUOUS) for w in analyze(cloud).warnings)

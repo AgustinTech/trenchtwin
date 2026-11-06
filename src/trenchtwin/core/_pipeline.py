@@ -58,6 +58,10 @@ _FLOOR_SKEW_MIN = 0.004
 #: over nominal radius) and reached 13-30 mm above it; the cover of a small pipe that does not
 #: run parallel to the floor was off by up to 4 cm there.
 _PIPE_NOISE_RATIO = 0.25
+#: Below this ratio of length to top width the trench axis is ambiguous: on 853 harness scenes
+#: the only three whose axis was swapped (pits wider at the top than long) reported 0.96-1.02,
+#: and the next ones (correct) 1.06 and 1.08.
+_AMBIGUOUS_AXIS_RATIO = 1.1
 #: Largest inset (m) of the pipe search from a side wall, unless the scan noise needs more (the
 #: inset is then four ground noise sigmas).
 _MAX_WALL_INSET = 0.05
@@ -978,6 +982,12 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     t1 = _tick("classify", t1)
 
     geom = _measure_geometry(xyz, suv, labels_sub, det, gm, left, right, floor, config)
+    if geom.length < _AMBIGUOUS_AXIS_RATIO * geom.width_top:
+        warnings_list.append(
+            f"The excavation is about as wide at the top ({geom.width_top:.2f} m) as it is long "
+            f"({geom.length:.2f} m), so its axis is ambiguous: length and width, the sections "
+            "and the pipe crossing angles may refer to the other direction."
+        )
     t1 = _tick("geometry", t1)
 
     cloud_summary = _cloud_summary(cloud, n_used)
