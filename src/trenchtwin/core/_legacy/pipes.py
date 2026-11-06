@@ -285,15 +285,26 @@ def _ransac_circles(
             & ((sub[idx[:, 0], 1] + sub[idx[:, 1], 1] + sub[idx[:, 2], 1]) / 3.0 > cy)
         )
     scores = np.full(_RANSAC_ITERS, -1.0)
+    sv, sw = np.ascontiguousarray(sub[:, 0]), np.ascontiguousarray(sub[:, 1])
+    inv_tol = 1.0 / tol
     for s in range(0, _RANSAC_ITERS, _RANSAC_CHUNK):
         keep = s + np.flatnonzero(ok[s : s + _RANSAC_CHUNK])
         if keep.size == 0:
             continue
-        dist = (
-            np.hypot(sub[None, :, 0] - cx[keep, None], sub[None, :, 1] - cy[keep, None])
-            - r[keep, None]
-        )
-        scores[keep] = np.clip(1.0 - (dist / tol) ** 2, 0.0, None).sum(axis=1)
+        # MSAC score of every hypothesis in the block, in place (one (hyps, points) buffer):
+        # sum over points of max(0, 1 - ((|p - c| - r) / tol)^2)
+        d = sv[None, :] - cx[keep, None]
+        dw = sw[None, :] - cy[keep, None]
+        d *= d
+        dw *= dw
+        d += dw
+        np.sqrt(d, out=d)
+        d -= r[keep, None]
+        d *= inv_tol
+        d *= d
+        np.subtract(1.0, d, out=d)
+        np.maximum(d, 0.0, out=d)
+        scores[keep] = d.sum(axis=1)
     out: list[tuple[float, float, float]] = []
     while len(out) < _RANSAC_TOP:
         k = int(np.argmax(scores))

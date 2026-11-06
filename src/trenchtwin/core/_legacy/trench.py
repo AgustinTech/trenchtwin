@@ -173,12 +173,16 @@ def _ransac_plane(cand: np.ndarray, rng: np.random.Generator) -> tuple[float, fl
     b = -n[:, 1] / nz
     c = p1[:, 2] - a * p1[:, 0] - b * p1[:, 1]
     counts = np.zeros(_RANSAC_ITERS, dtype=np.int64)
-    for s in range(0, _RANSAC_ITERS, 50):  # chunked to bound memory
-        e = slice(s, s + 50)
-        res = sub[None, :, 2] - (
-            a[e, None] * sub[None, :, 0] + b[e, None] * sub[None, :, 1] + c[e, None]
-        )
-        counts[e] = (np.abs(res) < _RANSAC_THR).sum(axis=1)
+    sx, sy, sz = (np.ascontiguousarray(sub[:, k]) for k in range(3))
+    for s in range(0, _RANSAC_ITERS, 200):  # chunked to bound memory
+        e = slice(s, s + 200)
+        # |z - (a x + b y + c)| for the block, in one buffer
+        res = a[e, None] * sx[None, :]
+        res += b[e, None] * sy[None, :]
+        res += c[e, None]
+        res -= sz[None, :]
+        np.abs(res, out=res)
+        counts[e] = np.count_nonzero(res < _RANSAC_THR, axis=1)
     counts[~ok] = 0
     best = int(counts.max())
     if best < 3:
@@ -287,7 +291,9 @@ def detect_trench(cloud: PointCloud, ground_percentile: float = 40.0, seed: int 
     if valid.size < _MIN_POINTS:
         raise ValueError(f"need at least {_MIN_POINTS} finite points, got {valid.size}")
 
-    origin = np.median(pts[valid], axis=0)  # recentre: no precision loss at UTM-like offsets
+    # recentre on a representative point (median of an even subsample): no precision loss
+    # at UTM-like offsets, without partitioning the whole cloud three times
+    origin = np.median(pts[valid[:: max(1, valid.size // 4096)]], axis=0)
     p = pts[valid] - origin
     rng = np.random.default_rng(seed)
 

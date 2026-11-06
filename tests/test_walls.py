@@ -11,6 +11,7 @@ import pytest
 from scene_builder import shaped_trench
 from trenchtwin.config import AnalysisConfig
 from trenchtwin.core import _pipeline, analyze
+from trenchtwin.core._geometry import _interp_stations
 from trenchtwin.model import TrenchFrame
 from trenchtwin.synthetic import generate_trench
 
@@ -122,3 +123,17 @@ def test_depth_and_volume_with_one_battered_wall_under_a_cross_fall():
     assert geom.depth_mean == pytest.approx(truth["depth"], abs=0.004)
     assert geom.width_top == pytest.approx(truth["width_top"], abs=0.01)
     assert geom.volume == pytest.approx(truth["volume"], rel=0.004)
+
+
+def test_station_interpolation_equals_numpy_interp():
+    """The direct-index interpolation of the floor profile is ``np.interp`` (to rounding),
+    beyond the ends, at the stations and for NaN."""
+    rng = np.random.default_rng(0)
+    xp = np.linspace(-3.7, 3.7, 31)
+    fp = rng.normal(0.0, 0.05, xp.size)
+    x = np.concatenate([rng.uniform(-5.0, 5.0, 5000), xp, [np.nan]])
+    np.testing.assert_allclose(_interp_stations(x, xp, fp), np.interp(x, xp, fp), atol=1e-12)
+    uneven = np.sort(rng.uniform(-3.0, 3.0, 31))
+    np.testing.assert_allclose(
+        _interp_stations(x, uneven, fp), np.interp(x, uneven, fp), atol=1e-12
+    )

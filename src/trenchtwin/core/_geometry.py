@@ -216,12 +216,35 @@ class FloorModel:
 
     def at(self, u: np.ndarray | float) -> np.ndarray:
         """Floor height at arbitrary ``u`` (linear between stations, constant beyond)."""
-        return np.asarray(np.interp(u, self.u, self.h))
+        return _interp_stations(u, self.u, self.h)
 
     @property
     def band(self) -> float:
         """Half thickness of the floor layer (noise-adaptive, at least 3 cm)."""
         return max(0.03, 4.0 * self.sigma)
+
+
+def _interp_stations(x: np.ndarray | float, xp: np.ndarray, fp: np.ndarray) -> np.ndarray:
+    """``np.interp(x, xp, fp)`` for evenly spaced ``xp``, by direct indexing.
+
+    The profile stations are evenly spaced, so the segment of each ``x`` is an index, not a
+    binary search: about 3x faster on the full cloud, equal to ``np.interp`` to rounding.
+    Falls back to ``np.interp`` for uneven or very short station lists and for scalars.
+    """
+    n = len(xp)
+    xa = np.asarray(x, dtype=np.float64)
+    if n < 3 or xa.ndim == 0 or xa.size < 1024:
+        return np.asarray(np.interp(xa, xp, fp))
+    step = (float(xp[-1]) - float(xp[0])) / (n - 1)
+    if step <= 0.0 or not np.allclose(np.diff(xp), step, rtol=1e-9, atol=0.0):
+        return np.asarray(np.interp(xa, xp, fp))
+    t = (xa - float(xp[0])) * (1.0 / step)
+    if not np.isfinite(t).all():  # NaN propagates in np.interp; an index cannot
+        return np.asarray(np.interp(xa, xp, fp))
+    j = np.clip(t, 0.0, n - 2).astype(np.intp)
+    w = np.clip(t - j, 0.0, 1.0)
+    f0 = fp[j]
+    return np.asarray(f0 + (fp[j + 1] - f0) * w)
 
 
 def _floor_ref(u: np.ndarray, h0: float, slope: float) -> np.ndarray:
@@ -392,14 +415,28 @@ def _robust_plane(
     solved on centred coordinates so it stays well conditioned at any offset.
     """
     h0, u0 = float(np.mean(h)), float(np.mean(u))
-    design = np.column_stack([np.ones(h.size), h - h0, u - u0])
+    hc, uc = h - h0, u - u0
     keep = np.ones(h.size, dtype=bool)
     coef = np.array([float(np.median(y)), 0.0, 0.0])
     sigma = 1e-4
     for _ in range(iters):
-        sol, *_ = np.linalg.lstsq(design[keep], y[keep], rcond=None)
-        coef = sol
-        res = y - design @ coef
+        # 3x3 normal equations on centred coordinates (the same least-squares plane as an
+        # SVD solve for this well-conditioned design, without building the design matrix)
+        hk, uk, yk = hc[keep], uc[keep], y[keep]
+        sh, su, sy = float(hk.sum()), float(uk.sum()), float(yk.sum())
+        normal = np.array(
+            [
+                [float(hk.size), sh, su],
+                [sh, float(hk @ hk), float(hk @ uk)],
+                [su, float(hk @ uk), float(uk @ uk)],
+            ]
+        )
+        rhs = np.array([sy, float(hk @ yk), float(uk @ yk)])
+        try:
+            coef = np.linalg.solve(normal, rhs)
+        except np.linalg.LinAlgError:
+            coef = np.linalg.lstsq(normal, rhs, rcond=None)[0]
+        res = y - (coef[0] + coef[1] * hc + coef[2] * uc)
         sigma = float(1.4826 * np.median(np.abs(res[keep])))
         new_keep = np.abs(res) < max(3.0 * sigma, 0.004)
         if int(new_keep.sum()) < 10:
@@ -918,11 +955,16 @@ def classify(
 def near_pipes(
     suv: np.ndarray, pipes: list[tuple[np.ndarray, np.ndarray, float]], sigma: float
 ) -> np.ndarray:
-    """(N,) bool: points within the surface layer of any pipe (radius + noise band)."""
+    """(N,) bool: points within the surface layer of any pipe (radius + noise band).
+
+    The squared distance to the axis is ``|rel|^2 - (rel . d)^2`` (``d`` a unit vector), so no
+    (N, 3) projection is built per pipe.
+    """
     mask = np.zeros(len(suv), dtype=bool)
     for point, direction, radius in pipes:
         rel = suv - point
         along = rel @ direction
-        radial = np.linalg.norm(rel - np.outer(along, direction), axis=1)
-        mask |= radial < radius + max(0.02, 3.0 * sigma, 0.2 * radius)
+        reach = radius + max(0.02, 3.0 * sigma, 0.2 * radius)
+        radial2 = np.einsum("ij,ij->i", rel, rel) - along * along
+        mask |= radial2 < reach * reach
     return mask
