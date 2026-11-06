@@ -58,9 +58,14 @@ _FLOOR_SKEW_MIN = 0.004
 #: over nominal radius) and reached 13-30 mm above it; the cover of a small pipe that does not
 #: run parallel to the floor was off by up to 4 cm there.
 _PIPE_NOISE_RATIO = 0.25
+#: Largest inset (m) of the pipe search from a side wall (the base used 5 cm for every wall).
+_MAX_WALL_INSET = 0.05
 #: Smallest half height (m) of the pipe detector's floor-layer search around the measured floor
 #: line (a rough floor deviates from the line by a few centimetres).
 _PIPE_FLOOR_WINDOW = 0.04
+#: The pipes are searched again when the floor measured with them excluded moves the floor line
+#: they were searched above by more than this (m) or 3 noise sigmas.
+_FLOOR_LINE_MOVED = 0.02
 
 
 class AnalysisError(ValueError):
@@ -307,6 +312,32 @@ def _refine_floor_line(
     return replace(det, floor_z=float(a) + o_z, floor_slope=float(b))
 
 
+def _moved_floor_line(
+    floor: FloorModel, det: _Detection, stations_u: np.ndarray
+) -> _Detection | None:
+    """The detection on the floor line measured with the pipes excluded, when that line moved.
+
+    Where a large pipe fills a slot trench the first profile sees no floor beside it, only the
+    foot of the walls, which the pipe shadows several centimetres above the floor (fresh harness:
+    a DN343 in a 0.39 m slot, wall foot 6.7 cm high, pipe reported 285 mm). With the pipe found
+    and excluded the floor strips beside it are measured. ``None`` when the measured stations
+    do not span half the trench or the line moved by less than ``_FLOOR_LINE_MOVED`` (or 3 noise
+    sigmas) anywhere along it.
+    """
+    ok = floor.measured
+    if floor.fallback or int(ok.sum()) < 3 or np.ptp(stations_u[ok]) < 0.5 * det.length:
+        return None
+    a, b, _ = robust_line(stations_u[ok], floor.h[ok])
+    if not (math.isfinite(a) and abs(b) < 0.3):
+        return None
+    o_z = float(det.frame.origin[2])
+    ends = stations_u[[0, -1]]
+    moved = np.abs(a + b * ends - (det.floor_z - o_z + det.floor_slope * ends)).max()
+    if moved <= max(_FLOOR_LINE_MOVED, 3.0 * det.ground_sigma):
+        return None
+    return replace(det, floor_z=float(a) + o_z, floor_slope=float(b))
+
+
 # ---------------------------------------------------------------------------
 # 3. Utility detection
 # ---------------------------------------------------------------------------
@@ -325,13 +356,18 @@ def _detect_utilities(
     # Inset from the fitted walls (at each point's height) so wall points don't contaminate the
     # floor-layer estimation in the pipe detector. Include the whole floor layer (its lower tail
     # too, a few noise sigmas below the floor) so the detector measures its level and noise
-    # without truncation.
+    # without truncation. The side inset follows the wall's spread about its plane up to
+    # _MAX_WALL_INSET: on a rough wall that spread is mostly relief, and a wider inset cut off
+    # the flanks of a large pipe in a slot trench (a DN200 in a 0.33 m slot with 2 cm wall
+    # relief came out 146 mm, its cap alone fitted).
     h = suv[:, 2]
     below_floor = max(0.05, 5.0 * det.ground_sigma)
+    inset_l = float(np.clip(4.0 * left.sigma, 0.025, _MAX_WALL_INSET))
+    inset_r = float(np.clip(4.0 * right.sigma, 0.025, _MAX_WALL_INSET))
     in_trench = (
         (np.abs(suv[:, 0]) <= length / 2 - max(0.05, 3.0 * max(left.sigma, right.sigma)))
-        & (suv[:, 1] < left.at(h) - max(0.025, 4.0 * left.sigma))
-        & (suv[:, 1] > right.at(h) + max(0.025, 4.0 * right.sigma))
+        & (suv[:, 1] < left.at(h) - inset_l)
+        & (suv[:, 1] > right.at(h) + inset_r)
         & (xyz[:, 2] > floor_z - below_floor)
         & (xyz[:, 2] < ground_z_centre - 0.02)
     )
@@ -360,6 +396,7 @@ def _detect_utilities(
         seed=config.seed,
         # the centre line lies on the measured floor profile (see _refine_floor_line)
         floor_window=max(_PIPE_FLOOR_WINDOW, 5.0 * det.ground_sigma),
+        noise=det.ground_sigma,
     )
 
     utilities: list[Utility] = []
@@ -915,13 +952,6 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     # points, so a pipe lying on the floor cannot lift the floor level (and depth/volume).
     utilities = _detect_utilities(xyz, suv, det, left, right, config)
     pipes_f = _pipes_in_frame(utilities, frame)
-    for util in utilities:
-        if det.ground_sigma > _PIPE_NOISE_RATIO * util.radius:
-            warnings_list.append(
-                f"{util.id}: the scan noise ({1000 * det.ground_sigma:.0f} mm) is over a quarter "
-                f"of the pipe radius, so its {util.diameter_mm:.0f} mm diameter and its cover "
-                "may be off by up to a few centimetres."
-            )
     t1 = _tick("utilities", t1)
 
     floor = fit_floor(
@@ -936,6 +966,29 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
         half_window,
         det.ground_sigma,
     )
+    moved = _moved_floor_line(floor, det, stations_u) if utilities else None
+    if moved is not None:  # the pipes were searched above a wrong floor line: search again
+        utilities = _detect_utilities(xyz, suv, moved, left, right, config)
+        pipes_f = _pipes_in_frame(utilities, frame)
+        floor = fit_floor(
+            suv,
+            pipes_f,
+            left,
+            right,
+            moved.floor_z - float(frame.origin[2]),
+            moved.floor_slope,
+            length,
+            stations_u,
+            half_window,
+            det.ground_sigma,
+        )
+    for util in utilities:
+        if det.ground_sigma > _PIPE_NOISE_RATIO * util.radius:
+            warnings_list.append(
+                f"{util.id}: the scan noise ({1000 * det.ground_sigma:.0f} mm) is over a quarter "
+                f"of the pipe radius, so its {util.diameter_mm:.0f} mm diameter and its cover "
+                "may be off by up to a few centimetres."
+            )
     if floor.fallback:
         warnings_list.append(
             "No floor points visible between the walls; depth and volume use the trench "
