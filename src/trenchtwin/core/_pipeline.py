@@ -176,6 +176,8 @@ class _Detection:
     ground: Plane
     ground_sigma: float
     floor_slope: float
+    #: Scan noise (m): the spread of the ground about local planes, without its relief.
+    noise: float
 
 
 def _detect_frame(xyz: np.ndarray, rng: np.random.Generator) -> _Detection:
@@ -183,7 +185,11 @@ def _detect_frame(xyz: np.ndarray, rng: np.random.Generator) -> _Detection:
 
     The detector fits the ground on a ring around the trench (so a large floor can never pass
     for the ground) and refines axis, width and length from the walls. Its ground plane and noise
-    estimate are reused for every later stage, so depth, labels and thresholds share one ground.
+    estimates are reused for every later stage, so depth, labels and thresholds share one ground.
+    Two noise figures are kept apart: the ground sigma (the spread about the ground plane,
+    relief included) sets the ground band of the labels, and the scan noise (the spread about
+    local planes of that ground) the floor, wall-inset and pipe thresholds and the noise
+    warnings, so a ground that rises and falls around the trench is not taken for a noisy scan.
     """
     try:
         trench = detect_trench(LegacyCloud(points=xyz), seed=int(rng.integers(0, 2**31)))
@@ -210,6 +216,7 @@ def _detect_frame(xyz: np.ndarray, rng: np.random.Generator) -> _Detection:
         ground=ground,
         ground_sigma=float(np.clip(trench.ground_sigma, 1e-3, 0.05)),
         floor_slope=float(trench.floor_slope),
+        noise=float(np.clip(min(trench.scan_sigma, trench.ground_sigma), 1e-3, 0.05)),
     )
 
 
@@ -303,7 +310,7 @@ def _refine_floor_line(
         det.length,
         stations_u,
         half_window,
-        det.ground_sigma,
+        det.noise,
     )
     ok = floor.measured | floor.covered
     if floor.fallback or int(ok.sum()) < 3 or np.ptp(stations_u[ok]) < 0.5 * det.length:
@@ -339,8 +346,8 @@ def _detect_utilities(
     # at high scan noise a 5 cm inset let the noisy wall layer into the candidates (two DN160
     # at 19 mm noise were lost).
     h = suv[:, 2]
-    below_floor = max(0.05, 5.0 * det.ground_sigma)
-    inset_cap = max(_MAX_WALL_INSET, 4.0 * det.ground_sigma)
+    below_floor = max(0.05, 5.0 * det.noise)
+    inset_cap = max(_MAX_WALL_INSET, 4.0 * det.noise)
     inset_l = float(np.clip(4.0 * left.sigma, 0.025, inset_cap))
     inset_r = float(np.clip(4.0 * right.sigma, 0.025, inset_cap))
     in_trench = (
@@ -374,7 +381,7 @@ def _detect_utilities(
         radius_range=(config.utility_min_radius, config.utility_max_radius),
         seed=config.seed,
         # the centre line lies on the measured floor profile (see _refine_floor_line)
-        floor_window=max(_PIPE_FLOOR_WINDOW, 5.0 * det.ground_sigma),
+        floor_window=max(_PIPE_FLOOR_WINDOW, 5.0 * det.noise),
     )
 
     utilities: list[Utility] = []
@@ -931,9 +938,9 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     utilities = _detect_utilities(xyz, suv, det, left, right, config)
     pipes_f = _pipes_in_frame(utilities, frame)
     for util in utilities:
-        if det.ground_sigma > _PIPE_NOISE_RATIO * util.radius:
+        if det.noise > _PIPE_NOISE_RATIO * util.radius:
             warnings_list.append(
-                f"{util.id}: the scan noise ({1000 * det.ground_sigma:.0f} mm) is over a quarter "
+                f"{util.id}: the scan noise ({1000 * det.noise:.0f} mm) is over a quarter "
                 f"of the pipe radius, so its {util.diameter_mm:.0f} mm diameter and its cover "
                 "may be off by up to a few centimetres."
             )
@@ -949,7 +956,7 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
         length,
         stations_u,
         half_window,
-        det.ground_sigma,
+        det.noise,
     )
     if floor.fallback:
         warnings_list.append(

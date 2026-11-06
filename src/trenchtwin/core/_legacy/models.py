@@ -45,7 +45,8 @@ class Trench:
     depth: float = 0.0  # ground_z - floor_z
     #: ground plane ``z = a x + b y + c`` in the input coordinates (``None`` if unknown)
     ground_plane: tuple[float, float, float] | None = None
-    ground_sigma: float = 0.0  # robust noise sigma of the ground around the trench (m)
+    ground_sigma: float = 0.0  # robust spread of the ground about its plane, relief included (m)
+    scan_sigma: float = 0.0  # robust scan noise: spread about local planes of that ground (m)
     wall_sigma: float = 0.0  # robust noise sigma of the side-wall fits (m)
     floor_slope: float = 0.0  # floor gradient dz/du along the centre line
 

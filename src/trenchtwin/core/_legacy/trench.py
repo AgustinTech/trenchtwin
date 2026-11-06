@@ -18,7 +18,8 @@ Pipeline:
    side walls are fitted with robust lines (their mean slope corrects the axis angle, their
    separation is the width) and the end walls give the length. A few passes shrink the search window.
 5. **Final ground / floor**: the ground plane is refitted on a ring around the trench and evaluated
-   at the trench centre; the floor is estimated in 0.5 m slices along the axis and a robust line is
+   at the trench centre (the spread about it is the ground sigma, relief included; the spread
+   about local planes on the ring is the scan noise); the floor is estimated in 0.5 m slices along the axis and a robust line is
    fitted through them (``floor_z`` and the centre line at floor level).
 6. **Mask**: points inside the footprint (inset by the wall noise so the walls are excluded), below
    the ground and not below the floor.
@@ -50,6 +51,9 @@ _MAX_GRID_CELLS = 4_000_000
 _FLOOR_SLICE_M = 0.5
 _CENTRE_LINE_STEP_M = 0.1
 _GROUND_RING_M = 4.0  # ground used for the final plane refit: this far from the trench rim
+_NOISE_CELL_POINTS = 30  # points per cell (on average) of the local planes of the noise estimate
+_NOISE_CELL_M = (0.15, 0.5)  # their side (m), clipped to this range
+_MIN_NOISE_CELL_POINTS = 8
 
 
 # --------------------------------------------------------------------------------------
@@ -69,6 +73,45 @@ def _mad_sigma(x: np.ndarray) -> float:
     if x.size > 65_536:
         x = x[:: math.ceil(x.size / 65_536)]
     return float(1.4826 * np.median(np.abs(x - np.median(x))))
+
+
+def _local_sigma(p: np.ndarray) -> float:
+    """Scan noise of a surface ``p`` (N, 3) about planes fitted in small square cells.
+
+    The residual about one plane mixes the scan noise with the relief of the surface (a ground
+    that rises and falls by decimetres around the trench). Over a cell of a few decimetres the
+    relief is a plane, so the residuals about each cell's own least-squares plane are the
+    noise; each is scaled by ``sqrt(n / (n - 3))`` for the three fitted parameters, and the
+    robust sigma of all of them is returned. The cell side gives about
+    :data:`_NOISE_CELL_POINTS` points per cell. NaN when too few cells hold enough points.
+    """
+    if len(p) < 10 * _MIN_NOISE_CELL_POINTS:
+        return float("nan")
+    xy = p[:, :2] - p[:, :2].min(axis=0)
+
+    def cells(side: float) -> np.ndarray:
+        ij = np.floor(xy / side).astype(np.int64)
+        return np.asarray(ij[:, 0] * (int(ij[:, 1].max()) + 1) + ij[:, 1])
+
+    probe = 0.25
+    density = len(p) / (np.unique(cells(probe)).size * probe * probe)
+    cell = float(np.clip(math.sqrt(_NOISE_CELL_POINTS / density), *_NOISE_CELL_M))
+    _, cid = np.unique(cells(cell), return_inverse=True)
+    n = np.bincount(cid).astype(np.float64)
+    centred = [c - (np.bincount(cid, c) / n)[cid] for c in (xy[:, 0], xy[:, 1], p[:, 2])]
+    x, y, z = centred
+    sxx, sxy, syy = np.bincount(cid, x * x), np.bincount(cid, x * y), np.bincount(cid, y * y)
+    sxz, syz = np.bincount(cid, x * z), np.bincount(cid, y * z)
+    det = sxx * syy - sxy * sxy
+    good = (n >= _MIN_NOISE_CELL_POINTS) & (det > 1e-12)
+    if int(good.sum()) < 5:
+        return float("nan")
+    safe = np.where(good, det, 1.0)
+    b = (sxz * syy - syz * sxy) / safe
+    c = (syz * sxx - sxz * sxy) / safe
+    keep = good[cid]
+    res = (z - b[cid] * x - c[cid] * y) * np.sqrt(n / np.maximum(n - 3.0, 1.0))[cid]
+    return _mad_sigma(res[keep])
 
 
 def _fit_plane(p: np.ndarray) -> tuple[float, float, float]:
@@ -392,6 +435,9 @@ def detect_trench(cloud: PointCloud, ground_percentile: float = 40.0, seed: int 
     thr_dep = float(np.clip(5.0 * sigma, 0.04, 0.15))
     d = _plane_height(p, plane) - p[:, 2]
     ground_z = float(_plane_height(np.array([[*origin_xy, 0.0]]), plane)[0])
+    res = p[:, 2] - _plane_height(p, plane)
+    local = _local_sigma(p[ring & (np.abs(res) < thr_g)])
+    scan_sigma = min(local, sigma) if math.isfinite(local) else sigma
 
     # ---- 5b. floor along the axis ---------------------------------------------------------------
     margin = max(0.02, 3.0 * sig_wall)
@@ -461,6 +507,7 @@ def detect_trench(cloud: PointCloud, ground_percentile: float = 40.0, seed: int 
         depth=ground_z - floor_z,
         ground_plane=(float(a_g), float(b_g), float(c_in)),
         ground_sigma=float(sigma),
+        scan_sigma=float(max(scan_sigma, 1e-4)),
         wall_sigma=float(sig_wall),
         floor_slope=float(f_slope),
     )
