@@ -86,8 +86,23 @@ _LAYER_MIN_COUNT = 18.0
 #: A station level with more than this fraction of its layer over 2.5 sigma below it sits on
 #: something lying on the floor, not on the floor (see :func:`_lowest_layer`).
 _BELOW_FRACTION = 0.1
-#: Half length (m) of the window along the axis in which the wall foot is located.
+#: Lateral strips of a station window (see :func:`_strip_centre`): at least this wide (m),
+#: about this many points each on average, and at least this many strips with points for the
+#: strip estimate (else the lowest layer stands).
+_STRIP_WIDTH = 0.03
+_STRIP_POINTS = 10
+_MIN_STRIPS = 3
+#: Strips whose medians agree within this many standard errors form the floor.
+_STRIP_AGREE = 2.5
+#: The strips' level is not the floor when their lower tail outweighs their upper one by this
+#: fraction of their points: a floor layer is symmetric about its centre.
+_STRIP_SKEW = 0.05
+#: Fraction of the width between the walls the floor strips must span to count as wall to wall.
+_WALL_TO_WALL = 0.7
+#: Half length (m) of the window along the axis in which the wall foot is located where the
+#: station's own window holds fewer than this many wall-foot points.
 _FOOT_HALF_WINDOW = 0.5
+_MIN_FOOT_POINTS = 20
 #: Minimum wall points in a station window for a local width (else the global wall line).
 _MIN_LOCAL_WALL_POINTS = 8
 
@@ -692,17 +707,38 @@ def fit_floor(
         pipe_pts[idx[near_pipes(suv[idx], pipes, ground_sigma)]] = True
         cand &= ~pipe_pts
     n_st = len(stations_u)
-    h_st = _station_layers(u[cand], h[cand], stations_u, half_window, noise)
+    # Heights relative to the reference line: a floor falling along the axis does not smear a
+    # station's layer over its window (8 % over a 0.35 m window is 2.8 cm).
+    ref_st = _floor_ref(stations_u, floor_h0, floor_slope)
+    lowest = _station_layers(u[cand], rel[cand], stations_u, half_window, noise)
+    centre, extent = _station_centres(
+        u[cand], v[cand], rel[cand], stations_u, half_window, noise, lowest
+    )
+    # A floor layer seen consistently from wall to wall is the floor even where the wall
+    # foot lies lower (nothing can cover the floor and leave the wall below it in view).
+    interior = (left.at(ref_st) - inset_l) - (right.at(ref_st) + inset_r)
+    wall_to_wall = np.isfinite(centre) & (extent >= _WALL_TO_WALL * interior)
     # The foot of the walls is the trench bottom wherever the floor between them is hidden.
     foot_pts = window & ~pipe_pts & (_near_wall(v, h, left) | _near_wall(v, h, right))
+    # It is located in the station's own window, so a floor that rises or falls along the
+    # axis is compared with the foot at the same place; a longer window only where the wall
+    # foot is too sparse there.
     foot = _station_layers(
-        u[foot_pts], h[foot_pts], stations_u, max(half_window, _FOOT_HALF_WINDOW), noise
+        u[foot_pts], rel[foot_pts], stations_u, half_window, noise, _MIN_FOOT_POINTS
     )
+    sparse = ~np.isfinite(foot)
+    if sparse.any() and half_window < _FOOT_HALF_WINDOW:
+        wide = _station_layers(
+            u[foot_pts], rel[foot_pts], stations_u, _FOOT_HALF_WINDOW, noise, _MIN_FOOT_POINTS
+        )
+        foot[sparse] = wide[sparse]
     covered = np.zeros(n_st, dtype=bool)
     tol = max(0.03, 4.0 * noise)
-    raised = np.isfinite(foot) & ~(h_st - foot <= max(0.02, 2.5 * noise))  # NaN: raised
+    raised = np.isfinite(foot) & ~(lowest - foot <= max(0.02, 2.5 * noise))  # NaN: raised
+    raised &= ~wall_to_wall
+    h_st = np.where(np.isfinite(centre), centre, lowest)
     if raised.any():
-        uc, hc = _sorted_by_u(u[cand], h[cand])
+        uc, hc = _sorted_by_u(u[cand], rel[cand])
         lo = np.searchsorted(uc, stations_u - half_window, side="left")
         hi = np.searchsorted(uc, stations_u + half_window, side="right")
         for i in np.flatnonzero(raised):
@@ -715,6 +751,7 @@ def fit_floor(
             else:
                 h_st[i] = foot[i]
                 covered[i] = True
+    h_st = h_st + ref_st
     measured = np.isfinite(h_st) & ~covered
     fallback = not np.isfinite(h_st).any()
     if fallback:
@@ -746,19 +783,142 @@ def _near_wall(v: np.ndarray, h: np.ndarray, wall: WallLine) -> np.ndarray:
 
 
 def _station_layers(
-    u: np.ndarray, h: np.ndarray, stations_u: np.ndarray, half_window: float, noise: float
+    u: np.ndarray,
+    h: np.ndarray,
+    stations_u: np.ndarray,
+    half_window: float,
+    noise: float,
+    min_points: int = _MIN_STATION_POINTS,
 ) -> np.ndarray:
     """Lowest dense layer of ``h`` in the window of each station (NaN: too few points)."""
     out = np.full(len(stations_u), np.nan)
-    if u.size < _MIN_STATION_POINTS:
+    if u.size < min_points:
         return out
     us, hs = _sorted_by_u(u, h)
     lo = np.searchsorted(us, stations_u - half_window, side="left")
     hi = np.searchsorted(us, stations_u + half_window, side="right")
     for i in range(len(stations_u)):
-        if hi[i] - lo[i] >= _MIN_STATION_POINTS:
+        if hi[i] - lo[i] >= min_points:
             out[i] = _lowest_layer(hs[lo[i] : hi[i]], noise)
     return out
+
+
+def _station_centres(
+    u: np.ndarray,
+    v: np.ndarray,
+    r: np.ndarray,
+    stations_u: np.ndarray,
+    half_window: float,
+    noise: float,
+    lowest: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Centre of the floor layer at each station from lateral strips (NaN: no clear floor),
+    and the lateral extent (m) of the strips it was measured on.
+
+    Points far below the station's lowest layer (stray returns) are left out first; see
+    :func:`_strip_centre` for the rest.
+    """
+    out = np.full(len(stations_u), np.nan)
+    extent = np.zeros(len(stations_u))
+    if u.size < _MIN_STRIPS * _MIN_STATION_POINTS:
+        return out, extent
+    order = np.argsort(u, kind="stable")
+    us, vs, rs = u[order], v[order], r[order]
+    lo = np.searchsorted(us, stations_u - half_window, side="left")
+    hi = np.searchsorted(us, stations_u + half_window, side="right")
+    below = max(4.0 * noise, 0.01)
+    for i in range(len(stations_u)):
+        if hi[i] - lo[i] < _MIN_STRIPS * _MIN_STATION_POINTS:
+            continue
+        sl = slice(lo[i], hi[i])
+        du, vv, rr = us[sl] - stations_u[i], vs[sl], rs[sl]
+        if math.isfinite(lowest[i]):
+            keep = rr > lowest[i] - below
+            du, vv, rr = du[keep], vv[keep], rr[keep]
+        out[i], extent[i] = _strip_centre(du, vv, rr, noise, half_window)
+    return out, extent
+
+
+def _along_shape(du: np.ndarray, r: np.ndarray, half_window: float) -> np.ndarray:
+    """Least-squares shape ``b du + c du^2`` of heights ``r`` along the axis (no offset).
+
+    A floor that rises or curves along the axis within a station window (a slope off the
+    reference line, the scallops a bucket leaves) spreads the heights of a window although
+    the floor is a thin layer. The quadratic term is only fitted when the window is seen on
+    both sides of the station, the linear one when the points span a third of it; otherwise
+    no shape is removed.
+    """
+    side = half_window / 3.0
+    if min(int(np.count_nonzero(du < -side)), int(np.count_nonzero(du > side))) >= 5:
+        design = np.column_stack([np.ones(du.size), du, du * du])
+    elif float(np.ptp(du)) > 2.0 * half_window / 3.0:
+        design = np.column_stack([np.ones(du.size), du])
+    else:
+        return np.zeros(du.size)
+    coef = np.linalg.lstsq(design, r, rcond=None)[0]
+    return np.asarray(design[:, 1:] @ coef[1:])
+
+
+def _strip_centre(
+    du: np.ndarray, v: np.ndarray, r: np.ndarray, noise: float, half_window: float
+) -> tuple[float, float]:
+    """Floor level of one station window from strips along the axis (NaN: no clear floor),
+    and the lateral extent (m) of the floor strips.
+
+    Whatever lies on the floor without being identified as a pipe (a duct, a cable, spoil)
+    runs along the trench or is local, so it raises the median of the strips it covers and
+    leaves the others on the floor; the floor's own relief along the axis (bucket scallops,
+    a wavy or rough bottom) and the scan noise on it are the same in every strip. The strips
+    whose medians agree (within :data:`_STRIP_AGREE` standard errors, from the strips' own
+    spread) form the floor when they are at least two thirds of them. With its shape along
+    the axis removed (:func:`_along_shape`) the floor is a layer symmetric about its centre,
+    and the level is that centre (the median), however much the floor itself spreads: not
+    its lowest part, which sits in the troughs of a wavy floor and a noise sigma or more
+    below a rough one.
+
+    NaN when the strips do not agree or their common layer is not symmetric: a dense layer
+    under it is the floor seen in the gaps of whatever covers every strip (ducts side by
+    side across a narrow trench), and the lowest layer of the window is the floor there.
+    """
+    n = v.size
+    if n < _MIN_STRIPS * _MIN_STATION_POINTS:
+        return float("nan"), 0.0
+    v0, span = float(v.min()), float(np.ptp(v))
+    width = max(_STRIP_WIDTH, span * _STRIP_POINTS / n)
+    n_s = int(span // width)
+    if n_s < _MIN_STRIPS:
+        return float("nan"), 0.0
+    k = np.minimum(((v - v0) * (n_s / span)).astype(np.intp), n_s - 1)
+    order = np.lexsort((r, k))
+    ks, rs = k[order], r[order]
+    cnt = np.bincount(ks, minlength=n_s)
+    ok = cnt >= _MIN_STATION_POINTS
+    if int(ok.sum()) < _MIN_STRIPS:
+        return float("nan"), 0.0
+    start = np.concatenate([[0], np.cumsum(cnt)[:-1]])
+    last = np.maximum(cnt - 1, 0)
+    med = 0.5 * (rs[start + last // 2] + rs[start + (last + 1) // 2])
+    iqr = rs[start + (3 * last) // 4] - rs[start + last // 4]
+    spread = max(float(np.median(iqr[ok])) / 1.349, 0.5 * noise)
+    err = 1.2533 * spread / np.sqrt(np.maximum(cnt, 1))
+    c = float(np.min((med + 2.0 * err)[ok]))
+    floor = ok
+    for _ in range(4):
+        group = ok & (np.abs(med - c) <= _STRIP_AGREE * err + 0.5 * noise)
+        if not group.any():
+            return float("nan"), 0.0
+        floor = group
+        c = float(np.median(med[floor]))
+    if 3 * int(floor.sum()) < 2 * int(ok.sum()):
+        return float("nan"), 0.0
+    sel = floor[k]
+    e = r[sel] - _along_shape(du[sel], r[sel], half_window)
+    q25, mid, q75 = np.percentile(e, [25.0, 50.0, 75.0])
+    t = 1.5 * max(float(q75 - q25) / 1.349, noise)
+    if float(np.mean(e < mid - t)) > float(np.mean(e > mid + t)) + _STRIP_SKEW:
+        return float("nan"), 0.0
+    strips = np.flatnonzero(floor)
+    return float(mid), float(strips[-1] - strips[0] + 1) * span / n_s
 
 
 def _lowest_layer(z: np.ndarray, noise: float) -> float:

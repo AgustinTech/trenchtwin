@@ -86,6 +86,9 @@ _REST_SLACK = 0.03  # the resting cylinder is used unless the free one has > 3 %
 _BEDDING_TOL = 0.02  # m, a free fit whose bottom is this close to the floor is taken as resting
 _DENSITY_CELL_M = 0.1  # cell of the floor occupancy grid that measures the scan density
 _MIN_SUPPORT = 0.5  # a pipe returns at least this fraction of the points its arc should
+_ARC_SLICE_M = 0.05  # slices across the axis in which the inliers must follow the arc
+_ARC_POWER = 1.4  # the arc test applies when the predicted heights spread over this many sigmas
+_MIN_ARC_SLOPE = 0.3  # inlier heights follow the predicted ones with at least this slope
 
 
 @dataclass(frozen=True)
@@ -462,6 +465,43 @@ def _coverage_ok(
     return int(filled.sum()) >= _MIN_U_BIN_FRACTION * _U_BINS
 
 
+def _follows_arc(x: np.ndarray, q: np.ndarray, u: np.ndarray, sigma: float) -> bool:
+    """True unless the inliers of cylinder ``x`` lie flat where its arc should curve.
+
+    Looked at along the axis, a floor that undulates along the trench (the scallops a bucket
+    leaves) fills a band of heights, and a circle through that band collects inliers all
+    along the axis. In each thin slice across the axis, though, those inliers are points of
+    one floor line at one height, where the circle predicts heights that follow its arc. A
+    pipe's inliers follow the arc in every slice. Within slices, the regression of the
+    inliers' heights on the heights the arc predicts at their lateral positions has slope 1
+    for a pipe and near 0 for a floor; the test only rejects when the predicted heights
+    spread over :data:`_ARC_POWER` noise sigmas or more, so that a pipe seen by its crown
+    alone at high noise (whose arc is flat within the noise) is never rejected by it.
+    """
+    if len(q) < 3 or float(np.ptp(u)) <= 0.0:
+        return True
+    s = 1.0 / math.sqrt(1.0 + float(x[3]) ** 2)
+    lateral = s * (q[:, 0] - x[0] - x[3] * u)
+    centre = x[1] + x[4] * u
+    root = np.sqrt(np.clip(x[2] * x[2] - lateral * lateral, 0.0, None))
+    predicted = centre + np.where(q[:, 1] >= centre, root, -root)
+    n_sl = max(1, int(float(np.ptp(u)) / _ARC_SLICE_M))
+    k = np.minimum(((u - u.min()) / float(np.ptp(u)) * n_sl).astype(np.intp), n_sl - 1)
+    cnt = np.bincount(k, minlength=n_sl)
+    use = cnt[k] >= 3
+    if int(use.sum()) < 10:
+        return True
+    k = k[use]
+    w = q[use, 1]
+    pred = predicted[use]
+    dw = w - (np.bincount(k, w, n_sl) / np.maximum(cnt, 1))[k]
+    dp = pred - (np.bincount(k, pred, n_sl) / np.maximum(cnt, 1))[k]
+    var_p = float(dp @ dp) / dp.size
+    if var_p < (_ARC_POWER * max(sigma, 1e-3)) ** 2:
+        return True
+    return float(dw @ dp) / (var_p * dp.size) >= _MIN_ARC_SLOPE
+
+
 def _best_shear(q: np.ndarray, u: np.ndarray) -> float:
     """Lateral drift ``dv/du`` under which the points look most like crisp circles.
 
@@ -549,6 +589,7 @@ def _best_cylinder(
             and x[1] - r >= bottom_min
             and _coverage_ok(q[inl], u[inl], x, lim.length, 2.0 * lim.half_width)
             and _support_ratio(x, u[inl], int(inl.sum()), lim) >= _MIN_SUPPORT
+            and _follows_arc(x, q[inl], u[inl], lim.sigma)
         )
         if not plausible:
             continue
@@ -620,8 +661,7 @@ def _prefer_resting(
     if lim.cut - lim.floor < 0.5 * x[2]:
         return x  # the candidates reach well below the crown: the free fit is well posed
     floor = _local_floor(x, lim)
-    if abs(float(x[1] - x[2]) - floor) <= max(lim.sigma, _BEDDING_TOL):
-        return x
+    bedded = abs(float(x[1] - x[2]) - floor) <= max(lim.sigma, _BEDDING_TOL)
     drift = bool(x[3] != 0.0 or x[4] != 0.0)
     inl = np.abs(_residuals(x, q, u)) < lim.tol
     if int(inl.sum()) < 8:
@@ -633,7 +673,8 @@ def _prefer_resting(
         return x
     score_free = _msac(_residuals(x, q, u), lim.tol_score)
     score_rest = _msac(_residuals(xr, q, u), lim.tol_score)
-    return xr if score_rest >= (1.0 - _REST_SLACK) * score_free else x
+    slack = 0.0 if bedded else _REST_SLACK
+    return xr if score_rest >= (1.0 - slack) * score_free else x
 
 
 def _floor_layer_vu(
