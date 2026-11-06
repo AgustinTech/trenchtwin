@@ -16,7 +16,7 @@ from reportlab.pdfbase.pdfmetrics import getAscentDescent, stringWidth
 from crowded import CROWDED, with_pipes
 from trenchtwin.asbuilt import build_view
 from trenchtwin.core import analyze
-from trenchtwin.georef import Georeference
+from trenchtwin.georef import ControlPoints, Georeference, attach_georef, fit_control_points
 from trenchtwin.model import Analysis
 from trenchtwin.report import render_pdf
 from trenchtwin.report._pdf import (
@@ -134,6 +134,59 @@ def test_georeference_is_reported_with_its_rmse(sample_analysis: Analysis) -> No
     assert "12.5000°" in text
     assert "EPSG:25832" in text
     assert "similarity transform from control points" in text
+
+
+def _fit(blunder_m: float = 0.0):
+    """A control-point fit of five marks with 3 mm noise (one moved by ``blunder_m``)."""
+    site = Georeference(rotation_deg=128.3, translation=(456_912.4, 5_428_377.85, 114.6))
+    local = np.array(
+        [
+            [2.0, -1.0, -0.2],
+            [18.0, -1.5, 0.1],
+            [18.5, 1.6, -0.1],
+            [1.5, 1.2, 0.0],
+            [10.0, 2.0, 0.05],
+        ]
+    )
+    world = site.apply(local) + np.random.default_rng(0).normal(0.0, 0.003, (5, 3))
+    world[2, 0] += blunder_m
+    marks = ControlPoints.from_arrays(local, world, ["CP1", "CP2", "CP3", "CP4", "CP5"])
+    return fit_control_points(marks, crs="EPSG:25832")
+
+
+def test_control_point_fit_is_reported_in_full(sample_analysis: Analysis) -> None:
+    """The fit the analysis carries: transform, every control point with its residuals and
+    leave-one-out check, as in the HTML report and the CLI."""
+    fit = _fit()
+    text = _pdf_text(render_pdf(attach_georef(sample_analysis, fit), generated_at=STAMP))
+    assert "Georeferencing" in text
+    for label, value in fit.summary_rows():
+        assert _safe(label) in text
+        assert _safe(value) in text, (label, value)
+    for col in fit.RESIDUAL_COLUMNS:
+        assert col in text
+    for row in fit.residual_rows():
+        line = re.search(rf"{row[0]} (.*?) (ok|outlier|over tolerance)", text)
+        assert line is not None, row[0]
+        assert line.group(1).split() == list(row[1:-1]), row
+    assert "leave-one-out" in text
+    # The QA row of the fit gives value and limit in one unit (the limit had no unit).
+    assert re.search(r"georef\.residual_vertical \d+\.\d mm <= 100 mm ", text)
+    # Without a fit there is no such section.
+    assert "Georeferencing" not in _pdf_text(render_pdf(sample_analysis, generated_at=STAMP))
+
+
+def test_control_point_outlier_is_flagged(sample_analysis: Analysis) -> None:
+    fit = _fit(blunder_m=0.4)
+    assert fit.outliers
+    text = _pdf_text(render_pdf(attach_georef(sample_analysis, fit), generated_at=STAMP))
+    flagged = [row for row in fit.residual_rows() if row[0] in fit.outliers]
+    assert flagged
+    for row in flagged:  # the point's own row: its residuals, then its status
+        assert row[-1].startswith("outlier")
+        assert " ".join(row) in text, row
+    for warning in fit.warnings:
+        assert _safe(warning)[:40] in text
 
 
 def test_degenerate_analysis_still_renders(sample_analysis: Analysis) -> None:

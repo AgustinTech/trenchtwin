@@ -2,10 +2,11 @@
 
 Contents: title block with the QA verdict, key figures, a plan and a
 cross-section drawn at standard engineering scales, the longitudinal profile,
-measurement / utility / QA tables, the coordinate reference (with the
-control-point fit when a :class:`~trenchtwin.georef.Georeference` is given),
-warnings and the method notes. Drawings come from :func:`trenchtwin.asbuilt.build_view`,
-the same geometry the DXF uses, so the two deliverables agree.
+measurement / utility / QA tables, the coordinate reference, the control-point
+georeferencing (transform, residual per point, leave-one-out checks) when the scan
+went through one, warnings and the method notes. Drawings come from
+:func:`trenchtwin.asbuilt.build_view`, the same geometry the DXF uses, so the two
+deliverables agree.
 
 The built-in PDF fonts (Helvetica) keep the file small and need no font files
 at runtime; text is mapped to their WinAnsi character set by :func:`_safe`
@@ -68,7 +69,7 @@ from trenchtwin.asbuilt import (
     place_pipe_label,
     station_marks,
 )
-from trenchtwin.georef import Georeference
+from trenchtwin.georef import Georeference, GeorefFit
 from trenchtwin.model import Analysis, QACheck, Status
 
 __all__ = ["STANDARD_SCALES", "render_pdf"]
@@ -1355,7 +1356,8 @@ def _coordinates(
         ("Bounds min (x, y, z)", ", ".join(f"{v:,.3f}" for v in c.bounds_min)),
         ("Bounds max (x, y, z)", ", ".join(f"{v:,.3f}" for v in c.bounds_max)),
     ]
-    if georef is not None:
+    if georef is not None and analysis.georef is None:
+        # A bare transform (no control-point fit to report): what it does and its RMSE.
         rows += [
             ("Georeference", "similarity transform from control points"),
             ("Rotation about z", f"{georef.rotation_deg:.4f}°"),
@@ -1372,6 +1374,61 @@ def _coordinates(
             rows.append(("Georeference CRS", georef.crs))
     data = [[Paragraph(_esc(k), st["cell_m"]), Paragraph(_esc(v), st["cell"])] for k, v in rows]
     return _table(data, [0.3 * _W, 0.7 * _W], header=False)
+
+
+def _georeferencing(fit: GeorefFit, st: dict[str, ParagraphStyle]) -> list[Any]:
+    """The control-point fit the scan went through: the transform and how well the points
+    support it (:meth:`GeorefFit.summary_rows`), one row per control point with its
+    residual and leave-one-out check (:meth:`GeorefFit.residual_rows`, points that are not
+    "ok" tinted). The same rows as the HTML report and the CLI; the fit's warnings are among
+    the analysis warnings (:func:`trenchtwin.georef.attach_georef` copies them there)."""
+    status = min(
+        (q.status for q in fit.qa_checks()), key=_STATUS_ORDER.__getitem__, default=Status.PASS
+    )
+    summary = [
+        [Paragraph(_esc(k), st["cell_m"]), Paragraph(_esc(v), st["cell"])]
+        for k, v in fit.summary_rows()
+    ]
+    cols = fit.RESIDUAL_COLUMNS
+    last = len(cols) - 1
+    data: list[list[Any]] = [
+        [Paragraph(_esc(h), st["head" if i in (0, last) else "head_r"]) for i, h in enumerate(cols)]
+    ]
+    tint: list[tuple[Any, ...]] = []
+    for r, row in enumerate(fit.residual_rows(), start=1):
+        data.append(
+            [Paragraph(_esc(row[0]), st["cell_b"])]
+            + [Paragraph(_esc(cell), st["cell_r"]) for cell in row[1:last]]
+            + [Paragraph(_esc(row[last]), st["cell"])]
+        )
+        if row[last] != "ok":
+            tint.append(("BACKGROUND", (0, r), (-1, r), _STATUS_FILL[Status.WARN]))
+    w = [0.2, 0.1, 0.1, 0.1, 0.13, 0.11, 0.26]
+    out: list[Any] = [
+        Table(
+            [[Paragraph("Georeferencing", st["h2"]), _Pill(status)]],
+            colWidths=[_W - 30 * mm, 30 * mm],
+            style=TableStyle(
+                [
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("ALIGN", (1, 0), (1, 0), "RIGHT"),
+                    *((f"{side}PADDING", (0, 0), (-1, -1), 0) for side in ("LEFT", "RIGHT")),
+                ]
+            ),
+        ),
+        _table(summary, [0.3 * _W, 0.7 * _W], header=False),
+        Spacer(1, 8),
+        _table(data, [f * _W for f in w], extra=tint),
+        Spacer(1, 3),
+        Paragraph(
+            _esc(
+                "Residual = map position minus transformed scan position. Check = horizontal "
+                "residual of the point when the transform is fitted without it (leave-one-out)."
+            ),
+            st["caption"],
+        ),
+    ]
+    return out
 
 
 def _notes(analysis: Analysis, title: str) -> list[str]:
@@ -1471,7 +1528,10 @@ def render_pdf(
     Args:
         analysis: the analysis to report.
         title: document title (default ``"As-built report"``).
-        georef: control-point georeference used for the scan, shown with its RMSE.
+        georef: a bare georeference transform used for the scan, shown with its RMSE when
+            the analysis carries no control-point fit. A fit the analysis carries
+            (:attr:`Analysis.georef <trenchtwin.model.Analysis.georef>`) is reported in
+            full: transform, residuals per control point, leave-one-out checks, warnings.
         generated_at: timestamp printed in the report. When given, the PDF is also
             byte-for-byte reproducible (reportlab's invariant mode).
     """
@@ -1516,10 +1576,10 @@ def render_pdf(
         story += [Paragraph(_esc(f"• {w}"), st["body"]) for w in analysis.warnings]
     coords = _coordinates(analysis, georef, st)
     notes = [Paragraph(_esc(n), st["note"]) for n in _notes(analysis, doc_title)]
-    story += [
-        KeepTogether([Paragraph("Coordinate reference", st["h2"]), coords]),
-        KeepTogether([Paragraph("Method and limits", st["h2"]), *notes]),
-    ]
+    story.append(KeepTogether([Paragraph("Coordinate reference", st["h2"]), coords]))
+    if analysis.georef is not None:
+        story.append(KeepTogether(_georeferencing(analysis.georef, st)))
+    story.append(KeepTogether([Paragraph("Method and limits", st["h2"]), *notes]))
 
     buf = io.BytesIO()
     doc = BaseDocTemplate(

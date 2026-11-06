@@ -1173,8 +1173,20 @@ def _title_lines(analysis: Analysis, view: TrenchView, title: str | None) -> lis
         lines.append(f"   [{q.status.value.upper()}] {_literal(q.id)}: {_literal(q.message)}")
     if len(issues) > _MAX_QA_LINES:
         lines.append(f"   ... {len(issues) - _MAX_QA_LINES} more")
+    lines.append(coords)
+    fit = analysis.georef
+    if fit is not None:
+        rms = f"RMS {_fmt(1000.0 * fit.rms_horizontal_m, 1, 'mm')} horizontal" + (
+            f", {_fmt(1000.0 * fit.rms_vertical_m, 1, 'mm')} vertical"
+            if fit.rms_vertical_m is not None
+            else ", heights not georeferenced"
+        )
+        outliers = f" | outliers: {_literal(', '.join(fit.outliers))}" if fit.outliers else ""
+        lines.append(
+            f"Georeferenced from {fit.n_used} of {len(fit.control_points)} control points, "
+            f"{rms}{outliers}"
+        )
     lines += [
-        coords,
         f"Bearing of axis {view.bearing_deg:.1f} deg (clockwise from grid +Y) | "
         f"{analysis.cloud.n_points:,} points | TrenchTwin {analysis.version}",
         "True 3-D geometry on layers TT_3D_* (off by default).",

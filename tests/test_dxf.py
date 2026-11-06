@@ -791,3 +791,20 @@ def test_plan_labels_of_close_crossing_pipes_stay_clear(sample_analysis) -> None
     analysis = dataclasses.replace(sample_analysis, utilities=[*crossing, along, oblique])
     for heading in (0.0, 200.0):
         _check_plan_labels(_rotated(analysis, heading), f"crossing @ {heading}")
+
+
+def test_title_block_states_the_control_point_fit(sample_analysis) -> None:
+    from trenchtwin.georef import ControlPoints, Georeference, attach_georef, fit_control_points
+
+    site = Georeference(rotation_deg=40.0, translation=(456_912.4, 5_428_377.85, 114.6))
+    local = np.array([[1.0, -1.0, 0.0], [19.0, -1.0, 0.1], [19.0, 1.0, -0.1], [1.0, 1.0, 0.0]])
+    world = site.apply(local) + np.random.default_rng(1).normal(0.0, 0.004, (4, 3))
+    fit = fit_control_points(ControlPoints.from_arrays(local, world), crs="EPSG:25832")
+    texts = _texts(_read(to_dxf(attach_georef(sample_analysis, fit))).modelspace())
+    (line,) = [t for t in texts if t.startswith("Georeferenced from")]
+    assert line.startswith("Georeferenced from 4 of 4 control points, RMS ")
+    assert f"{1000 * fit.rms_horizontal_m:.1f} mm horizontal" in line
+    assert f"{1000 * fit.rms_vertical_m:.1f} mm vertical" in line
+    assert not [
+        t for t in _texts(_read(to_dxf(sample_analysis)).modelspace()) if "control points" in t
+    ]

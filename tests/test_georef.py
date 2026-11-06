@@ -143,6 +143,10 @@ def test_noisy_points_pass_qa_and_keep_redundancy() -> None:
     assert fit.max_horizontal_m <= fit.tolerance_m
     assert all(check.status is Status.PASS for check in fit.qa_checks())
     assert fit.warnings == ()
+    # A limit states its unit: reports show it next to the value, possibly in mm.
+    for check in fit.qa_checks():
+        if check.unit == "m":
+            assert check.limit.endswith(" m"), check
 
 
 def test_scale_is_estimated_only_on_request() -> None:
