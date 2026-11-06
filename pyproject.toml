@@ -13,9 +13,12 @@ dependencies = [
   "uvicorn>=0.29",
   "python-multipart>=0.0.9",
   "pydantic>=2.6",
-  # Deliverables: DXF R2018 drawings and the PDF as-built report.
-  "ezdxf>=1.1",
-  "reportlab>=4.0",
+  # Deliverables: DXF R2018 drawings and the PDF as-built report. The floors are the
+  # lowest releases the drawing and report tests pass on (CI job "min-versions"): older
+  # ezdxf leaves "<>" in dimension blocks (1.1) or decodes "%%%" wrongly (up to 1.4.4);
+  # reportlab before 4.0.4 also requires pycairo, which needs the cairo C library.
+  "ezdxf>=1.4.5",
+  "reportlab>=4.0.4",
 ]
 
 [project.optional-dependencies]
