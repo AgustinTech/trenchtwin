@@ -80,6 +80,8 @@ _SHEAR_DEG = np.arange(-35.0, 35.01, 1.25)  # drifts tried for an oblique pipe (
 _SHEAR_MIN_RAD = math.radians(1.0)  # a zero drift is the axis-aligned view itself
 _SHEAR_CELL_M = 0.01  # occupancy cell of the shear search
 _SHEAR_EVAL = 20_000  # points used by the shear search (evenly thinned)
+_GATE_SCHEDULE = (2.0, 1.5, 1.2, 1.0, 1.0, 1.0, 1.0)  # refinement gates, in units of tol
+_TIGHT_SCHEDULE = (1.0,) * 7  # gates of the retry that stays on its hypothesis
 _REST_SLACK = 0.03  # the resting cylinder is used unless the free one has > 3 % more support
 _BEDDING_TOL = 0.02  # m, a free fit whose bottom is this close to the floor is taken as resting
 _DENSITY_CELL_M = 0.1  # cell of the floor occupancy grid that measures the scan density
@@ -156,9 +158,7 @@ def _floor_slope(u: np.ndarray, w: np.ndarray) -> float:
     return float(b) if abs(b) < math.tan(_MAX_DRIFT_RAD) else 0.0
 
 
-def _floor_layer(
-    w: np.ndarray, search: float = _FLOOR_SEARCH, noise: float | None = None
-) -> tuple[float, float]:
+def _floor_layer(w: np.ndarray, search: float = _FLOOR_SEARCH) -> tuple[float, float]:
     """Offset and noise sigma of the floor layer, from candidate heights ``w`` around ``w = 0``.
 
     The layer is the lowest dense height near ``w = 0`` (the lowest peak of a smoothed histogram
@@ -167,12 +167,8 @@ def _floor_layer(
     layer and nothing below it, so a symmetric spread (or a window that grows with it) is
     inflated by them, which in turn raised the candidate cut until a small pipe at high noise
     was only seen by its crown. The one-sided MAD (median of ``m - w`` below ``m``, which is
-    0.674 sigma for a Gaussian layer) is free of that contamination. ``(0.0, noise)`` when too
-    few points are near the floor (a floor fully hidden by pipes, or a slot trench whose strips
-    of floor beside a large pipe fall within the wall inset); ``noise`` is the scan noise the
-    caller measured elsewhere (5 mm when unknown). A fixed guess there made the tolerances too
-    tight at higher noise: a DN200 in a 0.33 m slot at 12 mm noise was split into three
-    concentric shells of 107-184 mm.
+    0.674 sigma for a Gaussian layer) is free of that contamination. ``(0.0, 0.005)`` when too
+    few points are near the floor (a floor fully hidden by pipes).
 
     ``search`` is the half height of the window around ``w = 0``. A caller whose centre line
     already lies on a measured floor passes a few noise sigmas: in a slot trench a large pipe
@@ -180,10 +176,9 @@ def _floor_layer(
     strips of floor beside it many times, and a wide window put the floor on the pipe's
     equator (a DN200 in a 0.27 m trench came out DN100).
     """
-    fallback = 0.005 if noise is None else max(float(noise), 0.002)
     near = w[np.abs(w) < search]
     if near.size < 30:
-        return 0.0, fallback
+        return 0.0, 0.005
     n_bins = max(1, round(2 * search / _FLOOR_BIN))
     hist, edges = np.histogram(near, bins=n_bins, range=(-search, search))
     sm = np.convolve(hist, [1.0, 2.0, 3.0, 2.0, 1.0], mode="same")
@@ -391,17 +386,19 @@ def _refine_cylinder(
     tol: float,
     r_bounds: tuple[float, float],
     shear: float = 0.0,
+    schedule: tuple[float, ...] = _GATE_SCHEDULE,
 ) -> np.ndarray | None:
     """Iterated gated fit starting from a RANSAC circle.
 
     Returns the parameters ``(cv, cw, r, dv/du, dw/du)`` or ``None`` if the fit collapses or its
     radius leaves ``r_bounds``. The drift is only fitted when the inliers span the axis well.
     ``shear`` is the lateral drift the circle was found under (see :func:`_best_shear`); the
-    fit then starts from that direction instead of the trench axis.
+    fit then starts from that direction instead of the trench axis. ``schedule`` is the gate
+    (in units of ``tol``) of each iteration; it starts wide so that a rough hypothesis can
+    still collect its whole arc.
     """
     x = np.array([circle[0], circle[1], circle[2], shear, 0.0])
     inl = np.zeros(len(q), dtype=bool)
-    schedule = (2.0, 1.5, 1.2, 1.0, 1.0, 1.0, 1.0)
     for k, factor in enumerate(schedule):
         inl_new = np.abs(_residuals(x, q, u)) < factor * tol
         if int(inl_new.sum()) < 8:
@@ -529,10 +526,19 @@ def _best_cylinder(
         ):
             continue
         x = _refine_cylinder(q[fit_idx], u[fit_idx], circle, lim.tol, r_bounds, shear)
+        if x is not None and x[1] - x[2] < bottom_min and shear == 0.0:
+            # At high noise the first, wide gate (2 tol, 10 cm at 20 mm noise) reaches the crown
+            # of a neighbouring pipe and the fit runs off to one large circle through both
+            # crowns, which cuts into the floor and is rejected (two DN160 10 cm apart at 20 mm
+            # noise were both lost although RANSAC had found each). Refit the hypothesis with
+            # the final gate from the start, so it stays on its own arc.
+            x = _refine_cylinder(
+                q[fit_idx], u[fit_idx], circle, lim.tol, r_bounds, shear, _TIGHT_SCHEDULE
+            )
         if x is None:
             continue
         refined.append(x)
-        x = _prefer_resting(x, q[fit_idx], u[fit_idx], lim, r_bounds, bottom_min)
+        x = _prefer_resting(x, q[fit_idx], u[fit_idx], lim, r_bounds)
         # the subsample found the shape; the final inlier set uses every point
         inl = np.abs(_residuals(x, q, u)) < lim.tol
         r = float(x[2])
@@ -589,7 +595,6 @@ def _prefer_resting(
     u: np.ndarray,
     lim: _Limits,
     r_bounds: tuple[float, float],
-    bottom_min: float = -math.inf,
 ) -> np.ndarray:
     """The cylinder resting on the floor instead of the free fit ``x`` when the data allow it.
 
@@ -612,8 +617,7 @@ def _prefer_resting(
     smaller radius (a DN110 bedded 1 cm deep came out 103 mm). The free fits that go wrong on
     a crown at high noise put the bottom several sigmas below or above the floor.
     """
-    through_floor = float(x[1] - x[2]) < bottom_min
-    if lim.cut - lim.floor < 0.5 * x[2] and not through_floor:
+    if lim.cut - lim.floor < 0.5 * x[2]:
         return x  # the candidates reach well below the crown: the free fit is well posed
     floor = _local_floor(x, lim)
     if abs(float(x[1] - x[2]) - floor) <= max(lim.sigma, _BEDDING_TOL):
@@ -623,16 +627,10 @@ def _prefer_resting(
     if int(inl.sum()) < 8:
         return x
     xr = _lm_resting(q[inl], u[inl], x, floor)
-    if through_floor:  # the free fit cannot be a pipe: refit on the resting model's own inliers
-        inl = np.abs(_residuals(xr, q, u)) < lim.tol
-        if int(inl.sum()) >= 8:
-            xr = _lm_resting(q[inl], u[inl], xr, floor)
     if not drift:
         xr[3] = 0.0
     if not _sane(xr, r_bounds) or _drift_too_large(xr):
         return x
-    if through_floor:
-        return xr
     score_free = _msac(_residuals(x, q, u), lim.tol_score)
     score_rest = _msac(_residuals(xr, q, u), lim.tol_score)
     return xr if score_rest >= (1.0 - _REST_SLACK) * score_free else x
@@ -773,7 +771,6 @@ def detect_pipes(
     max_pipes: int = 6,
     seed: int = 0,
     floor_window: float = _FLOOR_SEARCH,
-    noise: float | None = None,
 ) -> list[Pipe]:
     """Find the straight pipes lying in a detected trench.
 
@@ -792,8 +789,6 @@ def detect_pipes(
         floor_window: half height (m) of the search for the floor layer around the centre
             line. The default suits a centre line near the floor; a caller that has measured
             the floor along the centre line passes a few noise sigmas.
-        noise: scan noise sigma (m) measured by the caller (e.g. on the ground), used for the
-            tolerances when the floor layer itself cannot be measured; ``None``: 5 mm.
 
     Returns:
         A list of :class:`Pipe` sorted by lateral offset (``v`` of the axis midpoint, with the
@@ -833,7 +828,7 @@ def detect_pipes(
     u_range = (float(cl_u.min()), float(cl_u.max()))
 
     # ---- candidates: points above the floor layer ---------------------------------------------
-    floor_off, sigma = _floor_layer(w, floor_window, noise)
+    floor_off, sigma = _floor_layer(w, floor_window)
     sigma_c = min(sigma, _SIGMA_MAX)  # guard against a garbage estimate; tolerances follow it
     cut = floor_off + max(3.0 * sigma_c, 0.012)
     above = w > cut

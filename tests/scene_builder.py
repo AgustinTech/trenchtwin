@@ -35,7 +35,10 @@ def shaped_trench(
     pipes: tuple[tuple[float, ...], ...] = (),
     pipe_gradient: float | None = None,
     density: float = 1500.0,
+    visibility: float = 1.0,
+    pipe_arc_below_deg: float = 0.0,
     noise: float = 0.005,
+    noise_vertical: bool = False,
     outliers: float = 0.002,
     yaw_deg: float = 0.0,
     seed: int = 0,
@@ -52,6 +55,13 @@ def shaped_trench(
     above the floor and inside the trench is seen. The pipes run parallel to the floor, or
     with the gradient ``pipe_gradient`` along their axis (resting on the floor at ``u = 0``,
     lifted off it on one side and sunk into it on the other when the floor slopes otherwise).
+    ``visibility`` scales the density of the floor and the side and end walls: a phone sees the
+    bottom of a narrow, deep trench at grazing angles, while the crown of a pipe faces it, so
+    there the pipes are scanned denser than the surfaces around them (1.0: all alike).
+    ``pipe_arc_below_deg`` extends the seen arc of each pipe below its equator (a scan from
+    an angle sees a little of the flank under it). ``noise_vertical`` puts the noise along a
+    vertical line of sight (``noise`` in z plus a third of it in every direction), as a scan
+    from above has it, instead of isotropic noise.
     Returns ``(cloud, truth)``: ``width_bottom``, ``width_top`` (at the trench centre, between
     the two rim points), ``depth`` (on the centre line of the bottom), ``volume``,
     ``floor_slope_pct`` and the wall angles from horizontal.
@@ -79,12 +89,12 @@ def shaped_trench(
             / (1.0 - ground_cross_slope * side * t)
         )
 
-    def count(area: float) -> int:
-        return int(rng.poisson(max(area, 0.0) * density))
+    def count(area: float, factor: float = 1.0) -> int:
+        return int(rng.poisson(max(area, 0.0) * density * factor))
 
     parts: list[np.ndarray] = []
     # floor, minus the strips hidden under the pipes
-    n = count(length * width)
+    n = count(length * width, visibility)
     u, v = rng.uniform(-half_l, half_l, n), rng.uniform(-width / 2, width / 2, n)
     hidden = np.zeros(n, dtype=bool)
     for r, off, *rest in pipes:
@@ -100,7 +110,7 @@ def shaped_trench(
     for side in (1.0, -1.0):
         u = rng.uniform(-half_l, half_l, 2001)
         mean_h = float(np.mean(rim_z(side, u) - floor_z(u)))
-        n = count(length * mean_h * math.hypot(1.0, tans[side]))
+        n = count(length * mean_h * math.hypot(1.0, tans[side]), visibility)
         u = rng.uniform(-half_l, half_l, n)
         z = floor_z(u) + rng.uniform(0.0, 1.0, n) * (rim_z(side, u) - floor_z(u))
         parts.append(np.column_stack([u, wall_v(side, u, z), z]))
@@ -112,7 +122,7 @@ def shaped_trench(
             float(wall_v(-1.0, u_end, z_top, False)),
             float(wall_v(1.0, u_end, z_top, False)),
         )
-        n = count((v_hi - v_lo) * (z_top - float(floor_z(u_end))))
+        n = count((v_hi - v_lo) * (z_top - float(floor_z(u_end))), visibility)
         z = rng.uniform(float(floor_z(u_end)), z_top, n)
         v = rng.uniform(v_lo, v_hi, n)
         uu = np.full(n, float(u_end))
@@ -124,7 +134,9 @@ def shaped_trench(
         a = math.radians(float(rest[1])) if len(rest) > 1 else 0.0
         reach = half_l / max(math.cos(a), 0.05)
         n = count(math.pi * r * 2.0 * reach)
-        t, phi = rng.uniform(-reach, reach, n), rng.uniform(0.0, math.pi, n)
+        below = math.radians(pipe_arc_below_deg)
+        n = round(n * (math.pi + 2.0 * below) / math.pi)
+        t, phi = rng.uniform(-reach, reach, n), rng.uniform(-below, math.pi + below, n)
         u = t * math.cos(a) - r * np.cos(phi) * math.sin(a)
         v = off + t * math.sin(a) + r * np.cos(phi) * math.cos(a)
         # an oblique pipe on a sloping floor runs level with the floor along its own axis
@@ -148,7 +160,11 @@ def shaped_trench(
     parts.append(np.column_stack([u, v, z])[~opening])
 
     local = np.vstack(parts)
-    local += rng.normal(0.0, noise, local.shape)
+    if noise_vertical:
+        local[:, 2] += rng.normal(0.0, noise, len(local))
+        local += rng.normal(0.0, noise / 3.0, local.shape)
+    else:
+        local += rng.normal(0.0, noise, local.shape)
     n_out = round(outliers * len(local))
     lo_box, hi_box = local.min(axis=0), local.max(axis=0)
     local = np.vstack([local, rng.uniform(lo_box, hi_box, (n_out, 3))])

@@ -10,6 +10,8 @@ from trenchtwin.core import analyze
 from trenchtwin.core._legacy.models import PointCloud, Trench
 from trenchtwin.core._legacy.pipes import (
     _floor_layer,
+    _Limits,
+    _local_floor,
     _residuals,
     detect_pipes,
 )
@@ -280,3 +282,98 @@ def test_small_pipe_off_the_floor_gradient_is_found_at_13mm_noise(floor_slope):
     assert len(result.utilities) == 1
     assert result.utilities[0].diameter_mm == pytest.approx(63.0, abs=15.0)
     assert any(w.startswith("U1:") and "diameter" in w for w in result.warnings)
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3])
+def test_two_pipes_side_by_side_at_20mm_noise_are_both_found(seed):
+    """Regression: RANSAC found the crown of each of two DN160 10 cm apart at 20 mm noise, but
+    the refinement's first, wide gate (2 x 5 cm) reached the other crown and every hypothesis
+    ran off to one large circle through both, which cuts into the floor and was rejected: both
+    pipes were lost in half of the seeds. Such a hypothesis is now refitted with a tight gate."""
+    cloud, _ = shaped_trench(
+        length=6.0,
+        width=1.1,
+        depth=1.3,
+        pipes=((DN160, -0.13), (DN160, 0.13)),
+        density=2300.0,
+        noise=0.02,
+        yaw_deg=25.0,
+        seed=seed,
+    )
+    result = analyze(cloud)
+    assert len(result.utilities) == 2
+    for util in result.utilities:
+        assert util.diameter_mm == pytest.approx(160.0, abs=10.0)
+
+
+@pytest.mark.parametrize("seed", [0, 2])
+def test_large_pipe_in_a_slot_is_one_pipe_not_concentric_shells(seed):
+    """Regression: a DN250 filling 72 % of a 0.35 m slot, scanned denser than the floor and the
+    walls (grazing view) and a little below its equator, came out as two or three concentric
+    pipes (e.g. 193 / 239 / 283 mm) on the fresh harness scenes: once the best cylinder is
+    taken out, the noise shells around it still pass as pipes. A cylinder that runs through
+    a better-supported one is dropped."""
+    cloud, _ = shaped_trench(
+        length=4.1,
+        width=0.345,
+        depth=1.29,
+        floor_slope=0.0127,
+        pipes=((0.125, 0.005),),
+        density=3500.0,
+        visibility=0.43,
+        pipe_arc_below_deg=14.5,
+        noise=0.0118,
+        yaw_deg=60.0,
+        seed=seed,
+    )
+    result = analyze(cloud)
+    assert len(result.utilities) == 1
+    assert result.utilities[0].diameter_mm == pytest.approx(250.0, abs=20.0)
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+def test_large_pipe_between_rough_walls_keeps_its_flanks(seed):
+    """Regression: the pipe search was inset from each wall by four times its spread about the
+    fitted plane; on a wall with 2 cm relief that spread is relief, not noise, and the inset
+    cut the flanks of a DN200 in a 0.33 m slot (183-195 mm). The inset is capped at 5 cm (or
+    four ground noise sigmas)."""
+    cloud, _ = shaped_trench(
+        length=5.0,
+        width=0.33,
+        depth=1.1,
+        relief=0.02,
+        pipes=((0.10, 0.0),),
+        density=2500.0,
+        noise=0.006,
+        yaw_deg=20.0,
+        seed=seed,
+    )
+    result = analyze(cloud)
+    assert len(result.utilities) == 1
+    assert result.utilities[0].diameter_mm == pytest.approx(200.0, abs=6.0)
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_floor_seen_on_one_side_of_a_pipe_is_not_extrapolated_under_it(seed):
+    """Regression: the floor level under a pipe is read off a line fitted across it. For a
+    DN50 beside a wall only a 4 cm strip of floor between the pipe and the wall foot is
+    seen; the line through that strip, pulled up by the foot, was extrapolated 5 cm to the
+    axis and put the floor 4-5 cm low (a DN50 at 9 mm noise then came out 80 mm). With the
+    floor on one side only its level is taken as is."""
+    rng = np.random.default_rng(seed)
+    sigma, r, n = 0.009, 0.025, 400
+    v = rng.uniform(r + 0.035, 0.10, n)
+    w = rng.normal(0.0, sigma, n) + np.where(v > 0.085, 2.0 * (v - 0.085), 0.0)  # wall foot
+    lim = _Limits(
+        min_inliers=40,
+        r_lo=0.02,
+        r_hi=0.3,
+        sigma=sigma,
+        tol_score=1.5 * sigma,
+        tol=2.5 * sigma,
+        half_width=0.2,
+        length=4.0,
+        floor_pts=np.column_stack([v, w, rng.uniform(-2.0, 2.0, n)]),
+        cut=3.0 * sigma,
+    )
+    assert _local_floor(np.array([0.0, r, r, 0.0, 0.0]), lim) == pytest.approx(0.0, abs=0.006)
