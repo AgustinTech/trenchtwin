@@ -70,7 +70,17 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   diameter and cover may be a few centimetres off. The analysis warns about it.
 - Small ducts that cover most of a narrow floor at high noise may not be detected. Depth is
   then measured to the floor beside them and can be 1–2 cm short. The analysis warns that
-  something lies on the floor.
+  something lies on the floor. In a sparse scan of a narrow trench (a few hundred points per
+  m² on the floor) depth can be up to 4 cm short; the analysis then warns that the floor
+  level could not be checked against the foot of the walls.
+- On a floor undulating by ±3–5 cm along the trench, a pipe's diameter may be up to 2 cm
+  off, and up to 4 cm in a trench under 0.5 m wide. No warning says so.
+- Depth is measured from a plane fitted to the ground around the opening. Where the ground
+  rises and falls by decimetres, the depth to the rim at the centre line differs from it by
+  up to 3 cm (±10 cm relief).
+- Every measurement uses one straight axis. A trench that curves in plan is reported when
+  its walls bow more than 10 cm off a straight line; its width can then be several
+  centimetres off (9 cm for a 0.37 m trench bowing 57 cm over 9 m).
 - In a pit about as wide as it is long, the axis is ambiguous, so length and width may be
   swapped. The analysis warns about it.
 
