@@ -588,3 +588,26 @@ def test_section_block_labels_stay_clear_with_many_pipes(sample_analysis, case: 
             assert np.hypot(nx - cx, ny - cy) >= r, where
         assert not any(_overlap(box, t) for t in dim_texts), where
         assert not any(_meets(seg, box) for seg in segments + dim_lines), where
+
+
+def test_values_that_are_not_finite_are_drawn_as_a_dash(sample_analysis) -> None:
+    """A degenerate measurement is an em dash in the title block and the section block,
+    never ``nan`` or ``inf`` (what the drawing tells a site engineer must be readable)."""
+    nan = float("nan")
+    geometry = dataclasses.replace(
+        sample_analysis.geometry,
+        depth_mean=nan,
+        depth_max=nan,
+        volume=nan,
+        floor_slope_pct=nan,
+    )
+    utilities = [dataclasses.replace(u, cover=float("inf")) for u in sample_analysis.utilities]
+    analysis = dataclasses.replace(sample_analysis, geometry=geometry, utilities=utilities)
+    doc = _read(to_dxf(analysis))
+    _audit_clean(doc)
+    texts = _texts(doc.modelspace()) + _texts(doc.blocks.get(SECTION_BLOCK))
+    joined = " | ".join(texts)
+    assert not re.search(r"\b(nan|inf)\b", joined, re.IGNORECASE), joined
+    assert "excavated volume —" in joined
+    assert "floor slope — %" in joined
+    assert "cover —" in joined

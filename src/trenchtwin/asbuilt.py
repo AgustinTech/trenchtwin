@@ -249,7 +249,10 @@ def station_marks(
 
 
 def format_station(s: float, decimals: int = 2) -> str:
-    """Chainage notation ``km+metres``: 12.5 -> ``0+012.50``; negative gets a sign."""
+    """Chainage notation ``km+metres``: 12.5 -> ``0+012.50``; negative gets a sign; a station
+    that is not a finite number is an em dash."""
+    if not math.isfinite(s):
+        return "\u2014"
     sign = "-" if s < 0 else ""
     a = abs(round(s, decimals))
     km = int(a // 1000)

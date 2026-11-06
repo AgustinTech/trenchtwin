@@ -111,8 +111,24 @@ def _xy(p: FloatArray) -> tuple[float, float]:
     return float(p[0]), float(p[1])
 
 
+#: Shown for a value that is not a finite number (a degenerate measurement).
+_NO_VALUE = "\u2014"
+
+
+def _fmt(value: float, decimals: int = 2, unit: str = "") -> str:
+    """``1.20 m``; a value that is not finite is :data:`_NO_VALUE` (never ``nan`` or ``inf``)."""
+    v = float(value)
+    if not math.isfinite(v):
+        return _NO_VALUE
+    if round(v, decimals) == 0:
+        v = 0.0  # no "-0.00"
+    return f"{v:.{decimals}f} {unit}" if unit else f"{v:.{decimals}f}"
+
+
 def _signed(value: float, decimals: int = 2) -> str:
     """``+0.25`` / ``-0.28``; a value that rounds to zero is ``0.00`` (never ``-0.00``)."""
+    if not math.isfinite(value):
+        return _NO_VALUE
     if round(value, decimals) == 0:
         return f"{0.0:.{decimals}f}"
     return f"{value:+.{decimals}f}"
@@ -448,7 +464,7 @@ def _plan_pipe(sheet: _Sheet, view: TrenchView, p: PipeView, avoid_station: floa
     else:
         sheet.layout.add_lwpolyline(ring, format="xyb", close=True, dxfattribs={"layer": "TT_PIPE"})
         d = (b - a) / float(np.linalg.norm(b - a))
-    label = f"{_literal(p.id)} %%c{p.diameter_mm:.0f} mm  cover {p.cover:.2f} m"
+    label = f"{_literal(p.id)} %%c{_fmt(p.diameter_mm, 0, 'mm')}  cover {_fmt(p.cover, 2, 'm')}"
     if p.is_longitudinal:
         # Beside the pipe, away from the trench axis, at the quarter point farther
         # from the section cut line so that label and cut line never cross.
@@ -684,8 +700,8 @@ def _section_block(doc: Drawing, view: TrenchView, th: float) -> None:
     y = min(-max(d, 0.0) - 5.0 * th, y_low - 1.5 * th)  # below the pipes and dimensions
     gz = sec.ground_z
     sheet.text(
-        f"Ground {gz + float(view.offset[2]):.3f}  floor {sec.floor_z + float(view.offset[2]):.3f}"
-        f"  depth {d:.2f} m",
+        f"Ground {_fmt(gz + float(view.offset[2]), 3)}  "
+        f"floor {_fmt(sec.floor_z + float(view.offset[2]), 3)}  depth {_fmt(d, 2, 'm')}",
         (-x_reach, y),
         height=0.75 * th,
     )
@@ -700,11 +716,11 @@ def _section_block(doc: Drawing, view: TrenchView, th: float) -> None:
         y -= 1.3 * th
         if p.spans_station(sec.station):
             o, _ = p.at_station(sec.station)
-            detail = f"cover {sec.cover_of(p):.2f} m  (offset {_signed(o)} m, cut by A-A)"
+            detail = f"cover {_fmt(sec.cover_of(p), 2, 'm')}  (offset {_signed(o)} m, cut by A-A)"
         else:
             detail = f"(at {format_station(p.s_mid)}, not cut by A-A)"
         sheet.text(
-            f"{_literal(p.id)}  %%c{p.diameter_mm:.0f} mm  {detail}",
+            f"{_literal(p.id)}  %%c{_fmt(p.diameter_mm, 0, 'mm')}  {detail}",
             (-x_reach, y),
             height=0.75 * th,
         )
@@ -808,26 +824,29 @@ def _title_lines(analysis: Analysis, view: TrenchView, title: str | None) -> lis
         else "Local scan coordinates, metres (not georeferenced)"
     )
     lines = [
-        f"Trench: length {g.length:.2f} m | top width {g.width_top:.2f} m | "
-        f"bottom width {g.width_bottom:.2f} m",
-        f"Depth: mean {g.depth_mean:.2f} m (min {g.depth_min:.2f}, max {g.depth_max:.2f}) | "
-        f"excavated volume {g.volume:.2f} m³ | floor slope {_signed(g.floor_slope_pct)} %",
+        f"Trench: length {_fmt(g.length, 2, 'm')} | top width {_fmt(g.width_top, 2, 'm')} | "
+        f"bottom width {_fmt(g.width_bottom, 2, 'm')}",
+        # Depths are measured on the trench axis (ground on the axis minus the floor): on
+        # ground that falls across the trench a corner can be deeper than "max".
+        f"Depth on axis: mean {_fmt(g.depth_mean, 2, 'm')} (min {_fmt(g.depth_min)}, "
+        f"max {_fmt(g.depth_max)}) | excavated volume {_fmt(g.volume, 2, 'm³')} | "
+        f"floor slope {_signed(g.floor_slope_pct)} %",
     ]
     ps, pg, pf = view.profile_s, view.profile_ground, view.profile_floor
     ok = np.isfinite(ps) & np.isfinite(pg) & np.isfinite(pf)
     if ok.any():
         i0, i1 = np.flatnonzero(ok)[[0, -1]]
         lines.append(
-            f"Elevations: {format_station(float(ps[i0]))} ground {pg[i0] + zoff:.3f} / floor "
-            f"{pf[i0] + zoff:.3f} | {format_station(float(ps[i1]))} ground {pg[i1] + zoff:.3f} / "
-            f"floor {pf[i1] + zoff:.3f}"
+            f"Elevations: {format_station(float(ps[i0]))} ground {_fmt(pg[i0] + zoff, 3)} / "
+            f"floor {_fmt(pf[i0] + zoff, 3)} | {format_station(float(ps[i1]))} ground "
+            f"{_fmt(pg[i1] + zoff, 3)} / floor {_fmt(pf[i1] + zoff, 3)}"
         )
     if analysis.utilities:
         lines += _wrap_items(
             "Utilities: ",
             [
-                f"{_literal(u.id)} %%c{u.diameter_mm:.0f} mm at {format_station(u.station)}, "
-                f"cover {u.cover:.2f} m"
+                f"{_literal(u.id)} %%c{_fmt(u.diameter_mm, 0, 'mm')} at "
+                f"{format_station(u.station)}, cover {_fmt(u.cover, 2, 'm')}"
                 for u in analysis.utilities
             ],
         )
