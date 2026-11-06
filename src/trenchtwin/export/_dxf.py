@@ -11,6 +11,7 @@ title block with the measurements and the QA result, and the true 3-D geometry
 from __future__ import annotations
 
 import io
+import itertools
 import math
 import re
 from collections.abc import Iterable, Sequence
@@ -18,7 +19,8 @@ from typing import Any
 
 import ezdxf
 import numpy as np
-from ezdxf import bbox, disassemble, zoom
+import numpy.typing as npt
+from ezdxf import bbox, disassemble, path, zoom
 from ezdxf.document import Drawing
 from ezdxf.entities import DXFEntity, MText, Text
 from ezdxf.enums import TextEntityAlignment
@@ -32,6 +34,7 @@ from trenchtwin.asbuilt import (
     Disc,
     PipeView,
     SectionView,
+    Segment,
     TrenchView,
     build_view,
     cover_value_box,
@@ -350,7 +353,7 @@ def _plan(sheet: _Sheet, view: TrenchView, outline: FloatArray) -> None:
         )
 
     for p in view.pipes:
-        _plan_pipe(sheet, view, p, avoid_station=view.section.station)
+        _plan_pipe(sheet, view, p)
 
     # Section cut line A-A with its letters outside the trench.
     # The letters sit beyond the station labels (-v) and the length dimension (+v).
@@ -383,6 +386,9 @@ def _plan(sheet: _Sheet, view: TrenchView, outline: FloatArray) -> None:
             view.world_xy(0.0, wt2),
             (0.0 - lo) + 3.0 * th,
         )
+
+    # Pipe labels last, each clear of everything drawn so far (labels placed before it too).
+    _plan_pipe_labels(sheet, view)
 
 
 def _aligned_dim(
@@ -452,62 +458,360 @@ def station_step(length: float, text_height: float) -> tuple[float, int]:
     return 100.0, 0
 
 
-def _plan_pipe(sheet: _Sheet, view: TrenchView, p: PipeView, avoid_station: float) -> None:
-    th = sheet.th
+def _plan_pipe(sheet: _Sheet, view: TrenchView, p: PipeView) -> None:
+    """Pipe outline (a band, or a circle when it is seen end-on) and its axis."""
     a = view.world_xy(p.s0, p.o0)
     b = view.world_xy(p.s1, p.o1)
     sheet.line(_xy(a), _xy(b), "TT_PIPE_AXIS")
     ring = _capsule(a, b, p.radius)
     if ring is None:
         sheet.layout.add_circle(_xy(a), p.radius, dxfattribs={"layer": "TT_PIPE"})
-        d = np.asarray(view.u)
     else:
         sheet.layout.add_lwpolyline(ring, format="xyb", close=True, dxfattribs={"layer": "TT_PIPE"})
-        d = (b - a) / float(np.linalg.norm(b - a))
-    label = f"{_literal(p.id)} %%c{_fmt(p.diameter_mm, 0, 'mm')}  cover {_fmt(p.cover, 2, 'm')}"
+
+
+def plan_pipe_label(p: PipeView) -> str:
+    """Plan label of a pipe: id, diameter and cover (``%%c`` is CAD's diameter sign)."""
+    return _clean(
+        f"{_literal(p.id)} %%c{_fmt(p.diameter_mm, 0, 'mm')} cover {_fmt(p.cover, 2, 'm')}"
+    )
+
+
+def _segments_meet_boxes(segs: FloatArray, boxes: FloatArray) -> npt.NDArray[np.bool_]:
+    """(N, M) whether segment i meets box j (Liang-Barsky clipping, vectorised).
+
+    ``segs`` is (N, 4) as x0, y0, x1, y1; ``boxes`` is (M, 4) as x0, y0, x1, y1.
+    """
+    x0, y0 = segs[:, 0, None], segs[:, 1, None]
+    dx, dy = segs[:, 2, None] - x0, segs[:, 3, None] - y0
+    bx0, by0, bx1, by1 = (boxes[None, :, k] for k in range(4))
+    p = np.stack(np.broadcast_arrays(-dx, dx, -dy, dy))  # (4, N, M)
+    q = np.stack(np.broadcast_arrays(x0 - bx0, bx1 - x0, y0 - by0, by1 - y0))
+    parallel = p == 0.0
+    t = q / np.where(parallel, 1.0, p)
+    t0 = np.max(np.where(p < 0.0, t, 0.0), axis=0)
+    t1 = np.min(np.where(p > 0.0, t, 1.0), axis=0)
+    return np.asarray(~np.any(parallel & (q < 0.0), axis=0) & (t0 <= t1))
+
+
+def _point_to_segment(px: Any, py: Any, x0: Any, y0: Any, x1: Any, y1: Any) -> FloatArray:
+    """Distance from points to segments, elementwise with numpy broadcasting."""
+    dx, dy = x1 - x0, y1 - y0
+    n2 = dx * dx + dy * dy
+    t = np.clip(((px - x0) * dx + (py - y0) * dy) / np.where(n2 > 0.0, n2, 1.0), 0.0, 1.0)
+    return np.asarray(np.hypot(x0 + t * dx - px, y0 + t * dy - py), dtype=np.float64)
+
+
+def _segment_to_segments(seg: Segment, segs: FloatArray) -> FloatArray:
+    """Distance from one segment to each of the (M, 4) segments (0 where they cross)."""
+    ax0, ay0, ax1, ay1 = seg
+    bx0, by0, bx1, by1 = segs.T
+
+    def side(px: Any, py: Any, qx: Any, qy: Any, rx: Any, ry: Any) -> Any:
+        return (qx - px) * (ry - py) - (qy - py) * (rx - px)
+
+    cross = (side(ax0, ay0, ax1, ay1, bx0, by0) * side(ax0, ay0, ax1, ay1, bx1, by1) < 0.0) & (
+        side(bx0, by0, bx1, by1, ax0, ay0) * side(bx0, by0, bx1, by1, ax1, ay1) < 0.0
+    )
+    dist = np.min(
+        np.stack(
+            [
+                _point_to_segment(ax0, ay0, bx0, by0, bx1, by1),
+                _point_to_segment(ax1, ay1, bx0, by0, bx1, by1),
+                _point_to_segment(bx0, by0, ax0, ay0, ax1, ay1),
+                _point_to_segment(bx1, by1, ax0, ay0, ax1, ay1),
+            ]
+        ),
+        axis=0,
+    )
+    return np.asarray(np.where(cross, 0.0, dist), dtype=np.float64)
+
+
+class _PlanClearance:
+    """What a plan label must keep clear of, in the trench frame (station, offset): the text
+    of the plan (stations, section letters, dimension values, labels placed so far), its
+    lines (trench edges, axis, ticks, cut line, dimension lines, leaders) and the pipe
+    bodies (capsules around their axes). Every test keeps ``pad`` of white space around a
+    label. The tests are vectorised: a long trench has hundreds of segments, a crowded one
+    a thousand candidate spots.
+    """
+
+    def __init__(self, pad: float, pipes: Sequence[PipeView]) -> None:
+        self.pad = pad
+        self.boxes = np.zeros((0, 4))
+        #: Boxes only labels keep clear of (a leader may cross them): the row of stations.
+        self.bands = np.zeros((0, 4))
+        self.segments = np.zeros((0, 4))
+        #: Pipe axes (M, 4) and radii (M,).
+        self.axes = np.array([(p.s0, p.o0, p.s1, p.o1) for p in pipes], dtype=np.float64)
+        self.axes = self.axes.reshape(-1, 4)
+        self.radii = np.array([p.radius for p in pipes], dtype=np.float64)
+
+    def add_box(self, box: Box) -> None:
+        self.boxes = np.vstack([self.boxes, box])
+
+    def add_segments(self, segs: FloatArray) -> None:
+        self.segments = np.vstack([self.segments, np.asarray(segs, dtype=np.float64)])
+
+    def free(self, boxes: FloatArray) -> npt.NDArray[np.bool_]:
+        """(K,) whether each of the (K, 4) ``boxes`` (with the pad) meets no text, no line
+        and no pipe body."""
+        b = np.asarray(boxes, dtype=np.float64) + np.array([-1.0, -1.0, 1.0, 1.0]) * self.pad
+        o = np.vstack([self.boxes, self.bands])
+        hit = np.any(
+            (o[:, None, 0] < b[None, :, 2])
+            & (b[None, :, 0] < o[:, None, 2])
+            & (o[:, None, 1] < b[None, :, 3])
+            & (b[None, :, 1] < o[:, None, 3]),
+            axis=0,
+        )
+        if len(self.segments):
+            hit |= _segments_meet_boxes(self.segments, b).any(axis=0)
+        if len(self.axes):
+            hit |= (self._box_to_axes(b) < self.radii[:, None]).any(axis=0)
+        return np.asarray(~hit)
+
+    def _box_to_axes(self, b: FloatArray) -> FloatArray:
+        """(M, K) distance from each pipe axis to each box (0 where they meet)."""
+        x0, y0, x1, y1 = (self.axes[:, k, None] for k in range(4))
+        bx0, by0, bx1, by1 = (b[None, :, k] for k in range(4))
+        ends = [
+            np.hypot(
+                np.maximum(np.maximum(bx0 - ex, ex - bx1), 0.0),
+                np.maximum(np.maximum(by0 - ey, ey - by1), 0.0),
+            )
+            for ex, ey in ((x0, y0), (x1, y1))
+        ]
+        corners = [
+            _point_to_segment(cx, cy, x0, y0, x1, y1) for cx in (bx0, bx1) for cy in (by0, by1)
+        ]
+        meet = _segments_meet_boxes(self.axes, b)
+        return np.asarray(
+            np.where(meet, 0.0, np.min(np.stack(ends + corners), axis=0)), dtype=np.float64
+        )
+
+    def leaders_clear_of_text(self, segs: FloatArray) -> npt.NDArray[np.bool_]:
+        """(N,) whether each of the (N, 4) leader lines crosses no text (lines it may)."""
+        if not len(self.boxes):
+            return np.ones(len(segs), dtype=bool)
+        return np.asarray(~_segments_meet_boxes(segs, self.boxes).any(axis=1))
+
+    def leader_clear_of_pipes(self, seg: Segment, own: int) -> bool:
+        """Whether a leader keeps clear of every pipe but its own (index ``own``)."""
+        if len(self.axes) < 2:
+            return True
+        clearance = _segment_to_segments(seg, self.axes) - self.radii - self.pad
+        clearance[own] = np.inf
+        return bool((clearance >= 0.0).all())
+
+
+def _plan_clearance(
+    layout: BaseLayout, view: TrenchView, pad: float, chord: float
+) -> _PlanClearance:
+    """Everything drawn in ``layout`` so far as a :class:`_PlanClearance` in the trench frame:
+    text as boxes (estimated like the drawing extents), the row of station labels as a band
+    no label may enter, every other entity (dimensions decomposed) as its outline flattened
+    to segments of at most ``chord`` deviation, and the pipes as their exact bodies (their
+    outlines are left out: a leader starts on one)."""
+    clear = _PlanClearance(pad, view.pipes)
+    origin = view.offset[:2] + view.origin_xy
+
+    def frame(xy: FloatArray) -> FloatArray:
+        rel = np.asarray(xy, dtype=np.float64)[:, :2] - origin
+        return np.c_[rel @ view.u, rel @ view.v]
+
+    segs: list[FloatArray] = []
+    stations: list[FloatArray] = []
+    for entity in disassemble.recursive_decompose(layout):
+        if entity.dxf.get("layer") in ("TT_PIPE", "TT_PIPE_AXIS"):
+            continue
+        if isinstance(entity, Text | MText):
+            corners = _text_corners(entity)
+            if corners:
+                so = frame(np.array([(c.x, c.y) for c in corners]))
+                clear.add_box((*so.min(axis=0), *so.max(axis=0)))
+                if entity.dxf.get("layer") == "TT_STATIONS":
+                    stations.append(so[:, 1])
+            continue
+        try:
+            outline = path.make_path(entity)
+        except TypeError:  # POINT and other entities without an outline
+            continue
+        pts = np.array([(v.x, v.y) for v in outline.flattening(chord)], dtype=np.float64)
+        if len(pts) >= 2:
+            so = frame(pts)
+            segs.append(np.c_[so[:-1], so[1:]])
+    if segs:
+        clear.add_segments(np.vstack(segs))
+    if stations:
+        # A label in the row of station labels (between two of them) would read as one.
+        o = np.concatenate(stations)
+        clear.bands = np.array([(-np.inf, float(np.min(o)), np.inf, float(np.max(o)))])
+    return clear
+
+
+#: Station parameters along a longitudinal pipe tried for its label, in order.
+_PLAN_LABEL_T = (0.25, 0.75, 0.5, 0.125, 0.875, 0.375, 0.625)
+#: Gaps between a pipe and a label beside it, in label text heights.
+_PLAN_LABEL_GAPS = (0.45, 1.0)
+#: Rows of labels outside the trench on each side at most, and spots tested at a time.
+_PLAN_MAX_ROWS = 8
+_PLAN_BATCH = 96
+
+
+def _plan_label_spots(
+    view: TrenchView, p: PipeView, w: float, below: float, above: float, rows: int, h: float
+) -> Iterable[tuple[float, float, tuple[float, float] | None]]:
+    """Candidate centres (station, offset) of the label of ``p`` in order of preference, each
+    with the point of the pipe its leader starts from (None: beside the pipe, no leader).
+
+    First beside the pipe (a longitudinal pipe: either side, at its quarter points, then
+    further along; a transverse pipe: up- or down-station of it, at several offsets), then
+    in rows outside the trench, on the pipe's own side first (a leader across the trench
+    would be hard to follow), tied to it by a leader.
+    """
+    ds, do = p.s1 - p.s0, p.o1 - p.o0
+    own = 1.0 if p.o_mid >= 0.0 else -1.0
+    half = {1.0: below, -1.0: above}  # from the centre to the box edge facing the pipe
+    sa = view.section.station
     if p.is_longitudinal:
-        # Beside the pipe, away from the trench axis, at the quarter point farther
-        # from the section cut line so that label and cut line never cross.
-        nrm = np.array([-d[1], d[0]])
-        s_q1, s_q3 = (p.s0 + t * (p.s1 - p.s0) for t in (0.25, 0.75))
-        t = 0.25 if abs(s_q1 - avoid_station) >= abs(s_q3 - avoid_station) else 0.75
-        sign = 1.0 if p.o_mid >= 0 else -1.0
-        side = 1.0 if float(nrm @ view.v) * sign >= 0 else -1.0
-        at = a + t * (b - a) + side * nrm * (p.radius + 0.75 * th)
-        reach = abs(p.o_mid) + p.radius + 0.75 * th + 0.4 * th  # outer edge of the label
-        if reach > 0.5 * view.width_top - 0.1 * th:
-            # Too narrow inside the trench: just outside the top edge. A pipe near the axis
-            # is labelled on the +v side, which has more room (the station labels are on
-            # -v); otherwise on its own side, clear of the station labels.
-            s_at = p.s0 + t * (p.s1 - p.s0)
-            if p.o_mid > -0.25 * view.width_top:
-                at = view.world_xy(s_at, view.half_lateral + 1.2 * th)
-            else:
-                at = view.world_xy(s_at, -(view.half_lateral + 0.65 * th))
+        cos_a = max(abs(ds) / max(math.hypot(ds, do), 1e-9), 0.5)
+        r_o = p.radius / cos_a  # half thickness of the band across the trench
+        ts = sorted(_PLAN_LABEL_T[:2], key=lambda t: -abs(p.s0 + t * ds - sa))
+        ts += list(_PLAN_LABEL_T[2:])
+        pts = [(p.s0 + t * ds, p.o0 + t * do) for t in ts]
+        for gap in _PLAN_LABEL_GAPS:
+            for s, o in pts:
+                for side in (own, -own):
+                    yield s, o + side * (r_o + gap * h + half[side]), None
+        for side in (own, -own):
+            for k in range(rows):
+                co = side * (view.half_lateral + (0.6 + 1.7 * k) * h + half[side])
+                for shift in _shifts(w, h):
+                    for s, o in pts:
+                        yield s + shift, co, (s, o + side * r_o)
+        return
+    sin_a = max(abs(do) / max(math.hypot(ds, do), 1e-9), 0.5)
+    r_s = p.radius / sin_a  # half thickness of the band along the trench
+    lo_o, hi_o = min(p.o0, p.o1), max(p.o0, p.o1)
+
+    def s_at(o: float) -> float:
+        return p.s_mid if abs(do) < 1e-9 else p.s0 + (o - p.o0) * ds / do
+
+    wt = view.width_top
+    offsets = [min(max(f * wt, lo_o), hi_o) for f in (0.25, -0.25, 0.375, -0.375, 0.125, -0.125)]
+    for gap in _PLAN_LABEL_GAPS:
+        for o in offsets:
+            for side in (1.0, -1.0):  # up-station first
+                yield s_at(o) + side * (r_s + gap * h + 0.5 * w), o, None
+    for side in (1.0, -1.0):
+        o_end = hi_o if side > 0 else lo_o
+        for k in range(rows):
+            co = side * (view.half_lateral + (0.6 + 1.7 * k) * h + half[side])
+            for shift in _shifts(w, h):
+                yield s_at(o_end) + shift, co, (s_at(o_end), o_end + side * p.radius)
+
+
+def _shifts(w: float, h: float) -> list[float]:
+    """Along-trench shifts of a label outside the trench from the point it labels: none
+    first, then by half a label and more either way (its leader then runs at a slant
+    around what is in the way)."""
+    step = 0.5 * w + h
+    return [0.0] + [sign * k * step for k in (1, 2, 3, 4) for sign in (1.0, -1.0)]
+
+
+def _plan_pipe_labels(sheet: _Sheet, view: TrenchView) -> None:
+    """Label every pipe in the plan, clear of everything drawn and of each other.
+
+    Labels are written along the trench axis (like the stations), beside their pipe when
+    there is room, else outside the trench with a leader line to the pipe. Text is
+    measured at one cap height per character (:data:`_CHAR_WIDTH_MAX`), so it stays clear
+    with any CAD font. Should no spot be free, the label goes beyond everything on the
+    pipe's side.
+    """
+    if not view.pipes:
+        return
+    h = 0.8 * sheet.th
+    clear = _plan_clearance(sheet.layout, view, pad=0.25 * h, chord=0.05 * h)
+    rot = _readable_deg(float(view.u[0]), float(view.u[1]))
+    up = math.cos(math.radians(rot)) * view.u[0] + math.sin(math.radians(rot)) * view.u[1] > 0
+    # Box of a MIDDLE_CENTER text around its anchor across the trench: TEXT descends 0.3 h
+    # below its baseline; written down-station, the text's "down" is the frame's +offset.
+    below, above = (0.8 * h, 0.5 * h) if up else (0.5 * h, 0.8 * h)
+    rows = min(len(view.pipes) + 2, _PLAN_MAX_ROWS)
+    for i, p in enumerate(view.pipes):
+        text = plan_pipe_label(p)
+        w = _CHAR_WIDTH_MAX * h * len(plain_text(text))  # as written: plan_pipe_label is clean
+        placed: tuple[Box, Segment | None] | None = None
+        # Beside the pipe in order of preference, else the shortest leader first.
+        boxes: list[Box] = []
+        leaders: list[Segment | None] = []
+        for cs, co, start in _plan_label_spots(view, p, w, below, above, rows, h):
+            box = (cs - 0.5 * w, co - below, cs + 0.5 * w, co + above)
+            boxes.append(box)
+            if start is None:
+                leaders.append(None)
+            else:  # the leader ends on the near edge of the label
+                end = (min(max(start[0], box[0]), box[2]), min(max(start[1], box[1]), box[3]))
+                leaders.append((*start, *end))
+        order = sorted(
+            range(len(boxes)),
+            key=lambda k: 0.0 if (ld := leaders[k]) is None else math.dist(ld[:2], ld[2:]),
+        )
+        # A leader crosses neither text nor other pipes; failing that it may cross pipes
+        # (out of a bundle), and last of all text. Spots are tested in batches, in order.
+        free: list[int] = []  # spots whose leader crosses no text
+        for n in range(0, len(order), _PLAN_BATCH):
+            batch = order[n : n + _PLAN_BATCH]
+            ok = clear.free(np.array([boxes[k] for k in batch]))
+            segs = np.array([leaders[k] or (0.0, 0.0, 0.0, 0.0) for k in batch])
+            ok &= clear.leaders_clear_of_text(segs) | np.array([leaders[k] is None for k in batch])
+            for k in itertools.compress(batch, ok):
+                free.append(k)
+                ld = leaders[k]
+                if ld is None or clear.leader_clear_of_pipes(ld, i):
+                    placed = boxes[k], ld
+                    break
+            if placed is not None:
+                break
+        if placed is None and free:  # out of a bundle: the leader crosses other pipes
+            placed = boxes[free[0]], leaders[free[0]]
+        if placed is None:  # a free spot whose leader crosses text, rather than none
+            for n in range(0, len(order), _PLAN_BATCH):
+                batch = order[n : n + _PLAN_BATCH]
+                ok = clear.free(np.array([boxes[k] for k in batch]))
+                if ok.any():
+                    k = next(itertools.compress(batch, ok))
+                    placed = boxes[k], leaders[k]
+                    break
+        if placed is None:
+            # Beyond everything drawn on the pipe's side.
+            side = 1.0 if p.o_mid >= 0.0 else -1.0
+            reach = max(
+                np.abs(clear.boxes[:, 1::2]).max(initial=0.0),
+                np.abs(clear.segments[:, 1::2]).max(initial=0.0),
+                view.half_lateral,
+            )
+            co = side * (reach + h + (below if side > 0 else above))
+            box = (p.s_mid - 0.5 * w, co - below, p.s_mid + 0.5 * w, co + above)
+            edge = co - side * (below if side > 0 else above)
+            placed = box, (p.s_mid, p.o_mid + side * p.radius, p.s_mid, edge)
+        label_box, leader = placed
+        clear.add_box(label_box)
+        if leader is not None:
+            clear.add_segments(np.array([leader]))
+            sheet.line(
+                _xy(view.world_xy(leader[0], leader[1])),
+                _xy(view.world_xy(leader[2], leader[3])),
+                "TT_TEXT",
+            )
         sheet.text(
-            label,
-            _xy(at),
-            height=0.8 * th,
-            rotation=_readable_deg(float(d[0]), float(d[1])),
+            text,
+            _xy(view.world_xy(0.5 * (label_box[0] + label_box[2]), label_box[1] + below)),
+            height=h,
+            rotation=rot,
             align=TextEntityAlignment.MIDDLE_CENTER,
         )
-        return
-    # Transverse pipes are short in plan: write the label along the trench axis,
-    # starting just up-station of the pipe, halfway between axis and left edge.
-    rot = _readable_deg(float(view.u[0]), float(view.u[1]))
-    reads_up_station = (
-        math.cos(math.radians(rot)) * view.u[0] + math.sin(math.radians(rot)) * view.u[1] > 0
-    )
-    gap = p.radius / max(math.sin(math.radians(p.crossing_angle_deg)), 0.5) + 0.6 * th
-    sheet.text(
-        label,
-        _xy(view.world_xy(p.s_mid + gap, 0.25 * view.width_top)),
-        height=0.8 * th,
-        rotation=rot,
-        align=TextEntityAlignment.MIDDLE_LEFT
-        if reads_up_station
-        else TextEntityAlignment.MIDDLE_RIGHT,
-    )
 
 
 def _north_arrow(sheet: _Sheet, at: tuple[float, float], georeferenced: bool) -> None:

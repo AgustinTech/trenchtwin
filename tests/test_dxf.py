@@ -611,3 +611,183 @@ def test_values_that_are_not_finite_are_drawn_as_a_dash(sample_analysis) -> None
     assert "excavated volume —" in joined
     assert "floor slope — %" in joined
     assert "cover —" in joined
+
+
+# ---------------------------------------------------------------------------
+# Plan pipe labels: clear of each other, the pipes and everything else in the plan
+# ---------------------------------------------------------------------------
+
+
+def _quad(at, rotation_deg: float, x0: float, y0: float, x1: float, y1: float) -> np.ndarray:
+    """Corners (counter-clockwise) of the box x0..x1, y0..y1 of a text at ``at``, rotated."""
+    c, s = np.cos(np.radians(rotation_deg)), np.sin(np.radians(rotation_deg))
+    local = np.array([(x0, y0), (x1, y0), (x1, y1), (x0, y1)])
+    return np.c_[
+        at[0] + c * local[:, 0] - s * local[:, 1], at[1] + s * local[:, 0] + c * local[:, 1]
+    ]
+
+
+def _text_quad(e) -> np.ndarray:
+    """A TEXT measured at one cap height per character (any CAD font is narrower), from 0.3
+    cap heights below the baseline to the cap height."""
+    h = e.dxf.height
+    w = h * len(plain_text(e.dxf.text))
+    halign, valign = e.dxf.get("halign", 0), e.dxf.get("valign", 0)
+    at = e.dxf.align_point if (halign or valign) else e.dxf.insert
+    x0 = {1: -w / 2, 2: -w, 4: -w / 2}.get(halign, 0.0)
+    base = {1: 0.3 * h, 2: -0.5 * h, 3: -h}.get(2 if halign == 4 else valign, 0.0)
+    return _quad(at, e.dxf.rotation, x0, base - 0.3 * h, x0 + w, base + h)
+
+
+def _mtext_quad(v) -> np.ndarray:
+    """A dimension value (MTEXT, centred), generously."""
+    h, n = v.dxf.char_height, len(v.plain_text())
+    return _quad(v.dxf.insert, v.get_rotation(), -n * h / 2, -0.65 * h, n * h / 2, 0.65 * h)
+
+
+def _quads_overlap(a: np.ndarray, b: np.ndarray) -> bool:
+    """Separating-axis test for two convex quadrilaterals (touching is not overlapping)."""
+    for poly in (a, b):
+        for i in range(4):
+            edge = poly[(i + 1) % 4] - poly[i]
+            axis = np.array([-edge[1], edge[0]])
+            pa, pb = a @ axis, b @ axis
+            if pa.max() <= pb.min() + 1e-9 or pb.max() <= pa.min() + 1e-9:
+                return False
+    return True
+
+
+def _inside(quad: np.ndarray, pts: np.ndarray) -> np.ndarray:
+    """Which ``pts`` lie strictly inside the counter-clockwise ``quad``."""
+    inside = np.ones(len(pts), bool)
+    for i in range(4):
+        a, b = quad[i], quad[(i + 1) % 4]
+        inside &= (b[0] - a[0]) * (pts[:, 1] - a[1]) - (b[1] - a[1]) * (pts[:, 0] - a[0]) > 0
+    return inside
+
+
+def _shrunk(quad: np.ndarray, by: float) -> np.ndarray:
+    centre = quad.mean(axis=0)
+    return centre + (quad - centre) * (1.0 - by)
+
+
+def _along(a, b, n: int = 801) -> np.ndarray:
+    t = np.linspace(0.0, 1.0, n)[:, None]
+    return np.asarray(a)[None, :2] + t * (np.asarray(b)[None, :2] - np.asarray(a)[None, :2])
+
+
+def _distance_to_quad(quad: np.ndarray, pts: np.ndarray) -> float:
+    """Smallest distance from ``pts`` to the filled ``quad`` (0 when one is inside)."""
+    if _inside(quad, pts).any():
+        return 0.0
+    best = np.inf
+    for i in range(4):
+        a, b = quad[i], quad[(i + 1) % 4]
+        d = b - a
+        t = np.clip(((pts - a) @ d) / (d @ d), 0.0, 1.0)[:, None]
+        best = min(best, float(np.hypot(*(a + t * d - pts).T).min()))
+    return best
+
+
+def _pipe_label_layouts() -> dict[str, tuple[float, list[tuple[float, float, float]]]]:
+    cases = dict(CROWDED)
+    # Long narrow trenches with two pipes whose labels do not fit inside (verifier repro).
+    cases["two_in_1.2m"] = (1.2, [(-0.28, 110, 0), (0.25, 160, 0)])
+    cases["two_in_0.8m"] = (0.8, [(-0.18, 110, 0), (0.2, 160, 0)])
+    cases["three_close"] = (1.0, [(-0.25, 160, 0), (0.0, 110, 0), (0.25, 160, 0)])
+    return cases
+
+
+def _check_plan_labels(analysis: Analysis, where: str) -> None:
+    """Every pipe has one plan label; no label overlaps any other text (labels, stations,
+    section letters, dimension values, title block), any line of the plan, a leader or a
+    pipe, or sits in the row of station labels; every leader runs from a pipe outline to
+    the edge of a label."""
+    doc = _read(to_dxf(analysis))
+    _audit_clean(doc)
+    msp = doc.modelspace()
+    view = build_view(analysis)
+    labels = list(msp.query('TEXT[layer=="TT_TEXT"]'))
+    assert sorted(e.dxf.text.split(" ")[0] for e in labels) == sorted(p.id for p in view.pipes)
+    others = [_text_quad(e) for e in msp.query("TEXT") if e not in labels]
+    for dim in msp.query("DIMENSION"):
+        others += [_mtext_quad(v) for v in dim.virtual_entities() if v.dxftype() == "MTEXT"]
+    leaders = [(e.dxf.start, e.dxf.end) for e in msp.query('LINE[layer=="TT_TEXT"]')]
+    lines = [
+        (e.dxf.start, e.dxf.end)
+        for e in msp.query("LINE")
+        if e.dxf.layer not in ("TT_TEXT", "TT_3D_PIPES")
+    ]
+    for poly in msp.query("LWPOLYLINE"):
+        pts = [(x, y, 0.0) for x, y in poly.get_points("xy")]
+        lines += list(itertools.pairwise([*pts, pts[0]] if poly.closed else pts))
+    for dim in msp.query("DIMENSION"):
+        lines += [(v.dxf.start, v.dxf.end) for v in dim.virtual_entities() if v.dxftype() == "LINE"]
+    quads = [_text_quad(e) for e in labels]
+
+    def offsets(q: np.ndarray) -> tuple[float, float]:  # across the trench, in the frame
+        _, o = view.to_frame(q - view.offset[:2])
+        return float(o.min()), float(o.max())
+
+    rows = [offsets(_text_quad(e)) for e in msp.query('TEXT[layer=="TT_STATIONS"]')]
+    row = (min(r[0] for r in rows), max(r[1] for r in rows))
+    for e, q in zip(labels, quads, strict=True):
+        tag = f"{where}: {e.dxf.text}"
+        lo, hi = offsets(q)
+        assert hi <= row[0] or lo >= row[1], f"{tag} is in the row of stations"
+        assert not any(_quads_overlap(q, o) for o in others), tag
+        assert not any(_quads_overlap(q, o) for o in quads if o is not q), tag
+        inner = _shrunk(q, 0.02)  # a leader ends on the label's edge
+        for a, b in lines + leaders:
+            assert not _inside(inner, _along(a, b)).any(), (tag, a, b)
+        for p in view.pipes:
+            axis = _along(view.world_xy(p.s0, p.o0), view.world_xy(p.s1, p.o1))
+            assert _distance_to_quad(q, axis) >= p.radius, (tag, p.id)
+    for a, b in leaders:
+        gaps = []
+        for p in view.pipes:
+            axis = _along(view.world_xy(p.s0, p.o0), view.world_xy(p.s1, p.o1), 4001)
+            gaps.append(abs(float(np.hypot(*(axis - np.asarray(a)[:2]).T).min()) - p.radius))
+        assert min(gaps) < 0.01, (where, gaps)
+        assert min(_distance_to_quad(q, np.asarray(b)[None, :2]) for q in quads) < 1e-6, where
+
+
+@pytest.mark.parametrize("case", sorted(_pipe_label_layouts()))
+@pytest.mark.parametrize("heading", [0.0, 123.0, 250.0])
+def test_plan_pipe_labels_stay_clear(sample_analysis, case: str, heading: float) -> None:
+    width, pipes = _pipe_label_layouts()[case]
+    analysis = _rotated(with_pipes(sample_analysis, width, pipes), heading)
+    _check_plan_labels(analysis, f"{case} @ {heading}")
+
+
+def test_plan_labels_of_close_crossing_pipes_stay_clear(sample_analysis) -> None:
+    """Transverse pipes 0.4 m apart, one oblique and one along the trench."""
+    template = sample_analysis.utilities[0]
+    crossing = [
+        dataclasses.replace(
+            template, id=f"X{i}", axis_point=np.array([s, 0.0, -1.1]), station=s, radius=r
+        )
+        for i, (s, r) in enumerate([(6.0, 0.08), (6.4, 0.055), (6.8, 0.1), (7.3, 0.08)])
+    ]
+    along = dataclasses.replace(
+        template,
+        id="L1",
+        axis_point=np.array([10.0, 0.3, -1.4]),
+        direction=np.array([1.0, 0.0, 0.0]),
+        radius=0.08,
+        crossing_angle_deg=0.0,
+        station=10.0,
+        visible_length=18.0,
+    )
+    oblique = dataclasses.replace(
+        template,
+        id="O1",
+        axis_point=np.array([12.0, 0.0, -1.2]),
+        direction=np.array([np.cos(np.radians(60)), np.sin(np.radians(60)), 0.0]),
+        radius=0.08,
+        crossing_angle_deg=60.0,
+        station=12.0,
+    )
+    analysis = dataclasses.replace(sample_analysis, utilities=[*crossing, along, oblique])
+    for heading in (0.0, 200.0):
+        _check_plan_labels(_rotated(analysis, heading), f"crossing @ {heading}")
