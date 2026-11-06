@@ -90,22 +90,25 @@ def test_scan_noise_is_measured_about_local_planes_of_the_ground() -> None:
     assert trench.scan_sigma == pytest.approx(0.005, rel=0.2)
 
 
-def test_sparse_ducts_on_a_narrow_floor_are_reported() -> None:
-    # too few points for the ducts to be fitted or the floor to be checked at the wall foot:
-    # the floor level sits on the ducts, which the analysis must say
-    cloud, _ = shaped_trench(
+@pytest.mark.parametrize("seed", [2, 3])
+def test_sparse_ducts_on_a_narrow_floor_are_reported(seed: int) -> None:
+    # a phone sees the floor and the walls of a narrow, deep trench at grazing angles: too few
+    # points there for the ducts to be fitted or the floor to be checked at the wall foot, so
+    # the floor level sits on the ducts (3-4 cm short), which the analysis must say
+    cloud, truth = shaped_trench(
         length=5.3,
         width=0.26,
         depth=1.7,
         pipes=((0.025, 0.043), (0.032, -0.052)),
         density=400.0,
+        visibility=0.25,
         noise=0.0065,
-        seed=9,
+        seed=seed,
     )
     an = analyze(cloud, AnalysisConfig())
-    assert _warned(an, "could not be checked against the foot of the walls") or _warned(
-        an, "Something not identified as a pipe lies on the floor"
-    )
+    assert an.utilities == []
+    assert an.geometry.depth_mean < truth["depth"] - 0.02
+    assert _warned(an, "could not be checked against the foot of the walls")
 
 
 @pytest.mark.parametrize(("radius", "warned"), [(0.0, False), (80.0, False), (25.0, True)])
@@ -135,3 +138,32 @@ def test_a_circle_whose_crown_is_unseen_is_no_pipe() -> None:
     top = rng.uniform(math.radians(20), math.radians(160), n)
     crown = np.column_stack([r * np.cos(top), r + r * np.sin(top)])
     assert _coverage_ok(crown, u, x, 6.0)
+
+
+def test_the_pipe_search_follows_only_floor_relief_seen_from_wall_to_wall() -> None:
+    from trenchtwin.core._geometry import FloorModel
+    from trenchtwin.core._pipeline import _floor_relief
+
+    st = np.arange(9) * 0.25
+    wave = 0.04 * np.sin(2.0 * math.pi * st / 1.0 + 0.3)
+    ones = np.ones(9, dtype=bool)
+
+    def relief(h: np.ndarray, seen: np.ndarray | None) -> np.ndarray:
+        floor = FloorModel(st, h, ones, 0.005, False, ~ones, wall_to_wall=seen)
+        return _floor_relief(floor, st, 0.0, 0.0, 0.005)
+
+    # a wave seen from wall to wall is followed where it departs from the line beyond noise
+    out = relief(wave, ones)
+    big = np.abs(wave) > 0.01
+    np.testing.assert_allclose(out[big], wave[big])
+    assert np.all(out[~big] == 0.0)
+    # levels that may sit on a pipe (not seen from wall to wall) are never followed
+    assert np.all(relief(wave, None) == 0.0)
+    assert np.all(relief(wave, np.arange(9) < 2) == 0.0)
+    # a station between two seen ones is interpolated; a longer gap is unknown
+    gap1 = ones.copy()
+    gap1[4] = False
+    assert relief(np.full(9, 0.03), gap1)[4] == pytest.approx(0.03)
+    gap3 = ones.copy()
+    gap3[3:6] = False
+    assert np.all(relief(np.full(9, 0.03), gap3)[3:6] == 0.0)

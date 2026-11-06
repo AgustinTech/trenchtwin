@@ -296,15 +296,18 @@ def _refine_floor_line(
     right: WallLine,
     stations_u: np.ndarray,
     half_window: float,
-) -> _Detection:
-    """The detection with its floor line re-fitted through a first floor profile.
+) -> tuple[_Detection, np.ndarray]:
+    """The detection with its floor line re-fitted through a first floor profile, and the
+    profile's departure from that line at each station (zeros when it is not used).
 
     The profile is measured without any pipe excluded (none are known yet); its station
     levels are the lowest layer between the walls, checked against the wall foot, so a pipe
     the detector's line sat on does not hold it. A robust line through the stations that saw
     the floor (or the wall foot) replaces the detector's line when it spans enough of the
-    trench; otherwise the detection is returned unchanged.
+    trench; otherwise the detection is returned unchanged. The departures let the pipe
+    search follow a floor that undulates along the trench (see :func:`_detect_utilities`).
     """
+    flat = np.zeros(len(stations_u))
     o_z = float(det.frame.origin[2])
     floor = fit_floor(
         suv,
@@ -320,11 +323,42 @@ def _refine_floor_line(
     )
     ok = floor.measured | floor.covered
     if floor.fallback or int(ok.sum()) < 3 or np.ptp(stations_u[ok]) < 0.5 * det.length:
-        return det
+        return det, flat
     a, b, _ = robust_line(stations_u[ok], floor.h[ok])
     if not (math.isfinite(a) and abs(b) < 0.3):
-        return det
-    return replace(det, floor_z=float(a) + o_z, floor_slope=float(b))
+        return det, flat
+    return replace(det, floor_z=float(a) + o_z, floor_slope=float(b)), _floor_relief(
+        floor, stations_u, float(a), float(b), det.noise
+    )
+
+
+def _floor_relief(
+    floor: FloorModel, stations_u: np.ndarray, a: float, b: float, noise: float
+) -> np.ndarray:
+    """Departure (m) of the floor from the line ``a + b u`` at each station where it is told
+    (zeros elsewhere).
+
+    Only the stations where the floor was seen from wall to wall follow the floor's own
+    relief: elsewhere a station's level may sit on whatever covers the floor (a pipe the
+    profile does not know yet) or come from the wall foot, and a pipe search that followed it
+    would lose the pipe holding it up. Between two such stations at most two steps apart the
+    departure is interpolated; across a longer gap or beyond them it is unknown and zero. A
+    departure within two noise sigmas of the line is scan noise, not relief: the pipe search
+    keeps the plain floor line there.
+    """
+    out = np.zeros(len(stations_u))
+    seen = floor.wall_to_wall
+    if seen is None or int(seen.sum()) < 3 or len(stations_u) < 2:
+        return out
+    idx = np.flatnonzero(seen)
+    dev = floor.h[idx] - (a + b * stations_u[idx])
+    dev = np.where(np.abs(dev) > 2.0 * noise, dev, 0.0)
+    out[idx] = dev
+    for k in range(len(idx) - 1):
+        i, j = int(idx[k]), int(idx[k + 1])
+        if 1 < j - i <= 2:
+            out[i + 1 : j] = np.interp(stations_u[i + 1 : j], stations_u[[i, j]], dev[k : k + 2])
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -339,6 +373,7 @@ def _detect_utilities(
     left: WallLine,
     right: WallLine,
     config: AnalysisConfig,
+    relief: tuple[np.ndarray, np.ndarray],
 ) -> list[Utility]:
     frame, length = det.frame, det.length
     floor_z, ground_z_centre = det.floor_z, det.ground_z_centre
@@ -369,7 +404,9 @@ def _detect_utilities(
     n_cl = max(2, round(length / 0.1) + 1)
     u_cl = np.linspace(-length / 2, length / 2, n_cl)
     cl_xyz = frame.from_frame(np.column_stack([u_cl, np.zeros(n_cl), np.zeros(n_cl)]))
-    cl_xyz[:, 2] = floor_z + det.floor_slope * u_cl
+    # the centre line follows the measured floor, so the pipe search does not take the crests
+    # of a floor undulating along the trench for things standing on it
+    cl_xyz[:, 2] = floor_z + det.floor_slope * u_cl + np.interp(u_cl, *relief)
 
     legacy_trench = LegacyTrench(
         ground_z=ground_z_centre,
@@ -945,13 +982,13 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     # The pipe detector looks for pipes above the floor line: a first floor profile (lowest
     # layer between the walls, checked against the wall foot) replaces the detector's line,
     # which lands on a pipe crown when pipes cover most of a narrow floor.
-    det = _refine_floor_line(suv, det, left, right, stations_u, half_window)
+    det, relief = _refine_floor_line(suv, det, left, right, stations_u, half_window)
     floor_h0 = det.floor_z - float(frame.origin[2])
     t1 = _tick("floor_line", t1)
 
     # Utilities run BEFORE the floor: the pipe neighbourhoods are excluded from the floor
     # points, so a pipe lying on the floor cannot lift the floor level (and depth/volume).
-    utilities = _detect_utilities(xyz, suv, det, left, right, config)
+    utilities = _detect_utilities(xyz, suv, det, left, right, config, (stations_u, relief))
     pipes_f = _pipes_in_frame(utilities, frame)
     for util in utilities:
         if det.noise > _PIPE_NOISE_RATIO * util.radius:

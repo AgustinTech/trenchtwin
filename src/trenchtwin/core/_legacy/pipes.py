@@ -683,6 +683,23 @@ def _prefer_resting(
     return xr if score_rest >= (1.0 - slack) * score_free else x
 
 
+def _centre_line_relief(u: np.ndarray, cl_u: np.ndarray, cl_w: np.ndarray) -> np.ndarray:
+    """Height of the centre line above its own least-squares line, at each ``u`` (0 if straight).
+
+    A caller that has measured the floor along the trench passes it as the centre line; a
+    straight centre line gives zeros, and the search is the plain one above a plane.
+    """
+    if cl_u.size < 3 or float(np.ptp(cl_u)) <= 0.0:
+        return np.zeros(len(u))
+    order = np.argsort(cl_u, kind="stable")
+    cu, cw = cl_u[order], cl_w[order]
+    b, a = np.polyfit(cu, cw, 1)
+    dev = cw - (a + b * cu)
+    if float(np.max(np.abs(dev))) < 1e-6:
+        return np.zeros(len(u))
+    return np.asarray(np.interp(u, cu, dev))
+
+
 def _floor_layer_vu(
     v: np.ndarray, w: np.ndarray, u: np.ndarray, level: float, sigma: float
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -729,10 +746,21 @@ def _support_ratio(x: np.ndarray, u_inl: np.ndarray, n_inl: int, lim: _Limits) -
 
 
 def _floor_points(
-    v: np.ndarray, w: np.ndarray, u: np.ndarray, level: float, sigma: float
+    v: np.ndarray,
+    w: np.ndarray,
+    u: np.ndarray,
+    level: float,
+    sigma: float,
+    w_floor: np.ndarray | None = None,
 ) -> np.ndarray:
-    """``(v, w, u)`` of the floor-layer points, evenly thinned to at most 20 000."""
-    idx = np.flatnonzero(np.abs(w - level) < 2.5 * max(sigma, 0.002))
+    """``(v, w, u)`` of the floor-layer points, evenly thinned to at most 20 000.
+
+    The layer is ``level`` on ``w_floor`` (heights above a floor that follows the centre line,
+    ``w`` when not given); the points keep their ``w``.
+    """
+    idx = np.flatnonzero(
+        np.abs((w if w_floor is None else w_floor) - level) < 2.5 * max(sigma, 0.002)
+    )
     if idx.size > 20_000:
         idx = idx[:: -(-idx.size // 20_000)]
     return np.column_stack([v[idx], w[idx], u[idx]])
@@ -871,14 +899,18 @@ def detect_pipes(
     axis = (axis + slope * up) / math.hypot(1.0, slope)
     up = np.cross(axis, lateral)
     u, v, w = rel @ axis, rel @ lateral, rel @ up
-    cl_u = (np.asarray(trench.centre_line, dtype=np.float64) - origin) @ axis
+    cl_rel = np.asarray(trench.centre_line, dtype=np.float64) - origin
+    cl_u = cl_rel @ axis
     u_range = (float(cl_u.min()), float(cl_u.max()))
+    # heights above the floor where the centre line follows it along the trench (a floor that
+    # undulates): the floor layer and the candidates are taken on them, the circles on ``w``
+    w_floor = w - _centre_line_relief(u, cl_u, cl_rel @ up)
 
     # ---- candidates: points above the floor layer ---------------------------------------------
-    floor_off, sigma = _floor_layer(w, floor_window)
+    floor_off, sigma = _floor_layer(w_floor, floor_window)
     sigma_c = min(sigma, _SIGMA_MAX)  # guard against a garbage estimate; tolerances follow it
     cut = floor_off + max(3.0 * sigma_c, 0.012)
-    above = w > cut
+    above = w_floor > cut
     if int(above.sum()) < min_inliers:
         return []
     q = np.column_stack([v[above], w[above]])
@@ -893,9 +925,9 @@ def detect_pipes(
         half_width=0.5 * float(trench.width),
         length=u_range[1] - u_range[0],
         floor=floor_off,
-        floor_pts=_floor_points(v, w, u, floor_off, sigma),
+        floor_pts=_floor_points(v, w, u, floor_off, sigma, w_floor),
         cut=cut,
-        density=_surface_density(*_floor_layer_vu(v, w, u, floor_off, sigma)),
+        density=_surface_density(*_floor_layer_vu(v, w_floor, u, floor_off, sigma)),
     )
     tol_remove = max(3.5 * sigma_c, 0.01)
 

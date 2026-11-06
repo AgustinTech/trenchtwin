@@ -84,7 +84,8 @@ def shaped_trench(
     tans = {1.0: math.tan(math.radians(batter_l_deg)), -1.0: math.tan(math.radians(batter_r_deg))}
     phase = dict(zip((1.0, -1.0), rng.uniform(0.0, 2.0 * math.pi, 2), strict=True))
 
-    wave_phase = float(rng.uniform(0.0, 2.0 * math.pi))
+    # drawn only for a wavy floor, so that every other scene keeps its random stream
+    wave_phase = float(rng.uniform(0.0, 2.0 * math.pi)) if floor_wave else 0.0
 
     def floor_z(u: np.ndarray | float) -> np.ndarray:
         ua = np.asarray(u)

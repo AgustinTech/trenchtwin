@@ -243,10 +243,10 @@ class FloorModel:
     #: few points there) nor was seen from wall to wall: whatever covered the floor there
     #: unidentified would hold the level up unnoticed. ``None``: no station is unchecked.
     unchecked: np.ndarray | None = None
-    #: Median height (m) of the station levels above the wall foot where both were measured:
-    #: about zero or below for a clear floor (the foot leans up into the walls), above it when
-    #: something unidentified covers the floor between the walls at every station.
-    foot_offset: float = 0.0
+    #: True where the station's level is the centre of a floor layer seen consistently from
+    #: wall to wall (lateral strips that agree): nothing covers the floor there, so the level
+    #: follows the floor's own relief along the trench. ``None``: no such station.
+    wall_to_wall: np.ndarray | None = None
 
     def at(self, u: np.ndarray | float) -> np.ndarray:
         """Floor height at arbitrary ``u`` (linear between stations, constant beyond)."""
@@ -781,8 +781,6 @@ def fit_floor(
             else:
                 h_st[i] = foot[i]
                 covered[i] = True
-    both = np.isfinite(h_st) & np.isfinite(foot) & ~covered
-    foot_offset = float(np.median((h_st - foot)[both])) if both.any() else 0.0
     h_st = h_st + ref_st
     measured = np.isfinite(h_st) & ~covered
     fallback = not np.isfinite(h_st).any()
@@ -800,7 +798,7 @@ def fit_floor(
         covered=covered,
         sigma_above=sigma_above,
         unchecked=measured & ~np.isfinite(foot) & ~wall_to_wall,
-        foot_offset=foot_offset,
+        wall_to_wall=wall_to_wall & measured,
     )
 
 
