@@ -31,8 +31,7 @@ Pipeline (:func:`detect_pipes`):
    is a sizeable fraction of the radius only the crown clears the candidate cut; the cylinder
    resting on the local floor is then preferred unless the free fit has clearly more support.
    The best refined hypothesis wins, its points (a few sigmas wide band) are removed, and the
-   search repeats until nothing credible is left. Fits that interpenetrate a better-supported
-   one (fragments of an oblique pipe) are dropped at the end.
+   search repeats until nothing credible is left.
 5. **Extent**: start and end are the extreme inlier positions along the axis; an end that falls
    within a few centimetres of a trench end wall (the mask is inset from the walls) is snapped to the
    wall, since a pipe cannot be seen through the wall.
@@ -853,68 +852,6 @@ def detect_pipes(
             fits.append((x, remaining[inl]))
             gone = np.abs(_residuals(x, q[remaining], uu[remaining])) < tol_remove
             remaining = remaining[~gone]
-    kept = _drop_interpenetrating(fits, q, uu, lim.tol_score)
-    if len(kept) < len(fits):  # the survivors may have lost points to the dropped fragments
-        kept = [_polish(x, m, q, uu, lim) for x, m in kept]
-        kept = [(x, m) for x, m in kept if _support_ratio(x, uu[m], len(m), lim) >= _MIN_SUPPORT]
-    found = [_make_pipe(x, q[m], uu[m], (origin, axis, lateral, up), u_range) for x, m in kept]
+    found = [_make_pipe(x, q[m], uu[m], (origin, axis, lateral, up), u_range) for x, m in fits]
     found.sort(key=lambda item: item[0])
     return [pipe for _, pipe in found]
-
-
-def _polish(
-    x: np.ndarray, members: np.ndarray, q: np.ndarray, u: np.ndarray, lim: _Limits
-) -> tuple[np.ndarray, np.ndarray]:
-    """Refit a kept cylinder on all candidate points near it (not only those left to it).
-
-    Returns the new ``(parameters, member indices)``, or the old ones when the refit is not sane.
-    """
-    r_bounds = (0.5 * lim.r_lo, 2.0 * lim.r_hi)
-    for _ in range(3):
-        near = np.flatnonzero(np.abs(_residuals(x, q, u)) < lim.tol)
-        if near.size < max(8, members.size):
-            break
-        drift = float(np.ptp(u[near])) > 0.5
-        x_new = _lm_cylinder(q[near], u[near], x, drift)
-        if not _sane(x_new, r_bounds) or _drift_too_large(x_new):
-            break
-        x_new = _prefer_resting(x_new, q[near], u[near], lim, r_bounds)
-        x, members = x_new, np.flatnonzero(np.abs(_residuals(x_new, q, u)) < lim.tol)
-    return x, members
-
-
-def _drop_interpenetrating(
-    fits: list[tuple[np.ndarray, np.ndarray]], q: np.ndarray, u: np.ndarray, tol: float
-) -> list[tuple[np.ndarray, np.ndarray]]:
-    """Drop fitted cylinders that pass through a better-supported one.
-
-    Two real pipes cannot occupy the same space: where both exist along the axis, their axes are
-    at least the sum of their radii apart. A pipe that runs obliquely across the trench can leave
-    short, mis-oriented fragments (fitted while the pipe itself was only partly extracted) that
-    cross it; of two cylinders that interpenetrate, the one that explains fewer of all the
-    candidate points (MSAC score over every point above the floor) is not a pipe.
-    """
-    if len(fits) < 2:
-        return fits
-    scores = [_msac(_residuals(x, q, u), tol) for x, _ in fits]
-    spans = [(float(u[m].min()), float(u[m].max())) for _, m in fits]
-    order = sorted(range(len(fits)), key=lambda i: -scores[i])
-    kept: list[int] = []
-    for i in order:
-        xi = fits[i][0]
-        clash = False
-        for j in kept:
-            xj = fits[j][0]
-            lo, hi = max(spans[i][0], spans[j][0]), min(spans[i][1], spans[j][1])
-            if hi <= lo:
-                continue
-            us = np.linspace(lo, hi, 64)
-            gap = np.hypot(
-                (xi[0] - xj[0]) + (xi[3] - xj[3]) * us, (xi[1] - xj[1]) + (xi[4] - xj[4]) * us
-            )
-            if float(gap.min()) < 0.8 * (xi[2] + xj[2]):
-                clash = True
-                break
-        if not clash:
-            kept.append(i)
-    return [fits[i] for i in sorted(kept)]

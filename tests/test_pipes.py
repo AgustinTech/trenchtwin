@@ -9,7 +9,6 @@ from scene_builder import shaped_trench
 from trenchtwin.core import analyze
 from trenchtwin.core._legacy.models import PointCloud, Trench
 from trenchtwin.core._legacy.pipes import (
-    _drop_interpenetrating,
     _floor_layer,
     _residuals,
     detect_pipes,
@@ -141,24 +140,6 @@ def test_cylinder_residual_is_perpendicular_to_an_oblique_axis():
     assert np.abs(res).max() < 1e-9
 
 
-def test_interpenetrating_fragment_is_dropped_but_touching_pipes_are_kept():
-    rng = np.random.default_rng(2)
-    u = rng.uniform(-2, 2, 4000)
-    phi = rng.uniform(0, math.pi, 4000)
-
-    def surface(x):
-        return np.column_stack([x[0] + x[3] * u + x[2] * np.cos(phi), x[1] + x[2] * np.sin(phi)])
-
-    pipe_a = np.array([0.0, 0.08, 0.08, 0.0, 0.0])
-    pipe_b = np.array([0.165, 0.055, 0.055, 0.0, 0.0])  # 3 cm clear of pipe_a
-    fragment = np.array([0.02, 0.06, 0.05, 0.05, 0.0])  # cuts through pipe_a
-    q = np.vstack([surface(pipe_a), surface(pipe_b)])
-    uu = np.concatenate([u, u])
-    fits = [(fragment, np.arange(100)), (pipe_a, np.arange(4000)), (pipe_b, 4000 + np.arange(4000))]
-    kept = _drop_interpenetrating(fits, q, uu, 0.005)
-    assert [float(x[0]) for x, _ in kept] == [0.0, 0.165]
-
-
 def test_hanging_pipe_at_20mm_noise_is_not_pulled_onto_the_floor():
     """The resting-on-the-floor model is for crowns seen at high noise, not for hanging pipes."""
     depth = 1.4
@@ -225,3 +206,27 @@ def test_pipe_bedded_into_the_floor_keeps_its_size_at_10mm_noise(bed):
         found.append([u.diameter_mm for u in analyze(cloud).utilities])
     assert all(len(d) == 1 for d in found)
     assert [d[0] for d in found] == pytest.approx([110.0] * 3, abs=8.0)
+
+
+@pytest.mark.parametrize(
+    ("angle", "radius"),
+    [(17.0, DN110), (-20.0, DN160), (25.0, DN110), (-30.0, DN160)],
+)
+def test_house_connection_at_17_to_30_degrees_is_one_pipe_end_to_end(angle, radius):
+    """Regression: a pipe crossing the trench at 17-30 deg (past the then +-15 deg shear
+    search) came out as one to three short along-axis pipes of wrong sizes (a DN110 at 17 deg
+    as 123/103/103 mm), all passing QA. One pipe, its size and its crossing angle."""
+    cloud, _ = shaped_trench(
+        length=6.0,
+        width=1.1,
+        depth=1.2,
+        pipes=((radius, 0.05, 0.0, angle),),
+        density=2500.0,
+        noise=0.006,
+        yaw_deg=-63.0,
+        seed=3,
+    )
+    utilities = analyze(cloud).utilities
+    assert len(utilities) == 1
+    assert utilities[0].diameter_mm == pytest.approx(2000 * radius, abs=4.0)
+    assert utilities[0].crossing_angle_deg == pytest.approx(abs(angle), abs=1.5)

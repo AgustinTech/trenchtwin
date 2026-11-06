@@ -46,7 +46,9 @@ def shaped_trench(
     ``relief_wavelength``, random phase per wall); the walls' mean surfaces are the planar
     ones, and the truth is that of the planes. ``pipes`` are ``(radius, lateral offset)``
     pairs, or ``(radius, lateral offset, bed)`` for a pipe whose bottom lies ``bed`` (m) below
-    the floor (negative: lifted above it); only its part above the floor is seen.
+    the floor (negative: lifted above it), or ``(radius, lateral offset, bed, angle_deg)`` for
+    one crossing the axis at ``angle_deg`` in plan (through ``(0, offset)``); only its part
+    above the floor and inside the trench is seen.
     Returns ``(cloud, truth)``: ``width_bottom``, ``width_top`` (at the trench centre, between
     the two rim points), ``depth`` (on the centre line of the bottom), ``volume``,
     ``floor_slope_pct`` and the wall angles from horizontal.
@@ -82,8 +84,9 @@ def shaped_trench(
     n = count(length * width)
     u, v = rng.uniform(-half_l, half_l, n), rng.uniform(-width / 2, width / 2, n)
     hidden = np.zeros(n, dtype=bool)
-    for r, off, *_ in pipes:
-        hidden |= np.abs(v - off) < r
+    for r, off, *rest in pipes:
+        a = math.radians(float(rest[1])) if len(rest) > 1 else 0.0
+        hidden |= np.abs(-math.sin(a) * u + math.cos(a) * (v - off)) < r
     parts.append(np.column_stack([u, v, floor_z(u)])[~hidden])
     # side walls from the floor to the ground
     for side in (1.0, -1.0):
@@ -110,11 +113,21 @@ def shaped_trench(
     # pipes: the upper half of each cylinder, seen from above
     for r, off, *rest in pipes:
         bed = float(rest[0]) if rest else 0.0
-        n = count(math.pi * r * length)
-        u, phi = rng.uniform(-half_l, half_l, n), rng.uniform(0.0, math.pi, n)
-        z = floor_z(u) + r - bed + r * np.sin(phi)
-        seen = z > floor_z(u)
-        parts.append(np.column_stack([u, off + r * np.cos(phi), z])[seen])
+        a = math.radians(float(rest[1])) if len(rest) > 1 else 0.0
+        reach = half_l / max(math.cos(a), 0.05)
+        n = count(math.pi * r * 2.0 * reach)
+        t, phi = rng.uniform(-reach, reach, n), rng.uniform(0.0, math.pi, n)
+        u = t * math.cos(a) - r * np.cos(phi) * math.sin(a)
+        v = off + t * math.sin(a) + r * np.cos(phi) * math.cos(a)
+        # an oblique pipe on a sloping floor runs level with the floor along its own axis
+        z = floor_z(t * math.cos(a)) + r - bed + r * np.sin(phi)
+        seen = (
+            (z > floor_z(u))
+            & (np.abs(u) < half_l)
+            & (v < wall_v(1.0, u, z))
+            & (v > wall_v(-1.0, u, z))
+        )
+        parts.append(np.column_stack([u, v, z])[seen])
     # ground around the opening
     margin = 1.5
     reach = width / 2 + 2.0 * depth * max(tans.values()) + relief + margin
