@@ -64,7 +64,9 @@ def _outputs(cloud: PointCloud, result: Analysis, name: str) -> list[_Output]:
     from trenchtwin.report import render_html, render_pdf
 
     def text(render: Callable[[], str]) -> Callable[[Path], object]:
-        return lambda path: path.write_text(render())
+        # UTF-8 whatever the locale: the DXF R2018 and the HTML report declare UTF-8, and a
+        # cp1252 (Windows) or Latin-1 default would garble "m³", "ß" or "Ø" in them.
+        return lambda path: path.write_text(render(), encoding="utf-8")
 
     def classified(path: Path) -> None:
         write_cloud(cloud, path, labels=result.labels)

@@ -39,9 +39,9 @@ def scan_dir(scan_id: str) -> Path:
 def _atomic_write(path: Path, data: bytes | str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.parent / (path.name + ".tmp")
-    mode = "wb" if isinstance(data, bytes) else "w"
-    with open(tmp, mode) as f:
-        f.write(data)
+    payload = data if isinstance(data, bytes) else data.encode("utf-8")
+    with open(tmp, "wb") as f:
+        f.write(payload)
     tmp.rename(path)
 
 
@@ -54,7 +54,7 @@ def load_meta(scan_id: str) -> dict[str, Any] | None:
     if not p.exists():
         return None
     try:
-        return json.loads(p.read_text())
+        return json.loads(p.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return None
 
@@ -124,7 +124,7 @@ def load_analysis_json(scan_id: str) -> dict[str, Any] | None:
     if not p.exists():
         return None
     try:
-        return json.loads(p.read_text())
+        return json.loads(p.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError):
         return None
 

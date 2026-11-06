@@ -270,6 +270,43 @@ def test_a_failing_deliverable_does_not_cost_the_other_outputs(
     assert err.strip().endswith("Failed to write: report.pdf")
 
 
+def test_text_outputs_are_utf8_whatever_the_locale(tmp_path: Path) -> None:
+    """DXF R2018 and the HTML report are UTF-8 files (every DXF title block says "m³").
+
+    Regression: they were written in the locale's encoding, so under cp1252 (Windows) or
+    Latin-1 the DXF was not valid UTF-8, and under an ASCII locale the CLI failed to write
+    them. A subprocess runs the CLI in the C locale without UTF-8 mode.
+    """
+    import os
+    import subprocess
+    import sys
+
+    env = {
+        **os.environ,
+        "LC_ALL": "C",
+        "LANG": "C",
+        "PYTHONUTF8": "0",
+        "PYTHONCOERCECLOCALE": "0",
+        "PYTHONIOENCODING": "utf-8",  # the terminal output is not under test
+    }
+    probe = [sys.executable, "-c", "import locale; print(locale.getpreferredencoding(False))"]
+    encoding = subprocess.run(probe, env=env, capture_output=True, text=True, check=True).stdout
+    if "utf" in encoding.lower().replace("-", ""):
+        pytest.skip(f"the C locale is {encoding.strip()} on this host")
+    src = _write_scan(tmp_path, length=6.0, seed=1)
+    out = tmp_path / "out"
+    cmd = [sys.executable, "-m", "trenchtwin.cli", "process", str(src), "--out", str(out)]
+    run = subprocess.run(cmd, env=env, capture_output=True, text=True, encoding="utf-8")
+    assert run.returncode == 0, run.stderr
+    dxf = (out / "drawing.dxf").read_bytes().decode("utf-8")
+    assert "excavated volume" in dxf
+    assert "m³" in dxf
+    assert "�" not in dxf
+    html = (out / "report.html").read_bytes().decode("utf-8")
+    assert "<meta charset='utf-8'/>" in html.lower()
+    assert "m³" in html
+
+
 def test_importing_exports_and_reports_loads_no_drawing_library() -> None:
     """ezdxf and reportlab are imported on first use: commands that draw nothing stay fast."""
     import subprocess
