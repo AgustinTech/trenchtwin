@@ -90,15 +90,21 @@ def _local_sigma(p: np.ndarray) -> float:
     xy = p[:, :2] - p[:, :2].min(axis=0)
 
     def cells(side: float) -> np.ndarray:
+        # cell ids on the grid; compacted only when the grid is too large to count directly
         ij = np.floor(xy / side).astype(np.int64)
-        return np.asarray(ij[:, 0] * (int(ij[:, 1].max()) + 1) + ij[:, 1])
+        ny = int(ij[:, 1].max()) + 1
+        lin = np.asarray(ij[:, 0] * ny + ij[:, 1])
+        if (int(ij[:, 0].max()) + 1) * ny > _MAX_GRID_CELLS:
+            lin = np.unique(lin, return_inverse=True)[1].ravel()
+        return lin
 
     probe = 0.25
-    density = len(p) / (np.unique(cells(probe)).size * probe * probe)
+    density = len(p) / (np.count_nonzero(np.bincount(cells(probe))) * probe * probe)
     cell = float(np.clip(math.sqrt(_NOISE_CELL_POINTS / density), *_NOISE_CELL_M))
-    _, cid = np.unique(cells(cell), return_inverse=True)
+    cid = cells(cell)
     n = np.bincount(cid).astype(np.float64)
-    centred = [c - (np.bincount(cid, c) / n)[cid] for c in (xy[:, 0], xy[:, 1], p[:, 2])]
+    inv_n = 1.0 / np.maximum(n, 1.0)
+    centred = [c - (np.bincount(cid, c) * inv_n)[cid] for c in (xy[:, 0], xy[:, 1], p[:, 2])]
     x, y, z = centred
     sxx, sxy, syy = np.bincount(cid, x * x), np.bincount(cid, x * y), np.bincount(cid, y * y)
     sxz, syz = np.bincount(cid, x * z), np.bincount(cid, y * z)

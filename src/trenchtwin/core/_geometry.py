@@ -758,14 +758,15 @@ def fit_floor(
     foot = _station_layers(
         u[foot_pts], rel[foot_pts], stations_u, max(half_window, _FOOT_HALF_WINDOW), noise
     )
-    foot_here = _station_layers(
-        u[foot_pts], rel[foot_pts], stations_u, half_window, noise, _MIN_FOOT_POINTS
-    )
     covered = np.zeros(n_st, dtype=bool)
     tol = max(0.03, 4.0 * noise)
     gap = max(0.02, 2.5 * noise)
     raised = np.isfinite(foot) & ~(lowest - foot <= gap)  # NaN: raised
-    raised &= ~(lowest - foot_here <= gap) & ~(wall_to_wall & np.isfinite(foot_here))
+    if raised.any():
+        foot_here = _station_layers(
+            u[foot_pts], rel[foot_pts], stations_u, half_window, noise, _MIN_FOOT_POINTS, raised
+        )
+        raised &= ~(lowest - foot_here <= gap) & ~(wall_to_wall & np.isfinite(foot_here))
     h_st = np.where(np.isfinite(centre), centre, lowest)
     if raised.any():
         uc, hc = _sorted_by_u(u[cand], rel[cand])
@@ -821,15 +822,18 @@ def _station_layers(
     half_window: float,
     noise: float,
     min_points: int = _MIN_STATION_POINTS,
+    only: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Lowest dense layer of ``h`` in the window of each station (NaN: too few points)."""
+    """Lowest dense layer of ``h`` in the window of each station (NaN: too few points, or
+    not among the stations ``only`` selects)."""
     out = np.full(len(stations_u), np.nan)
     if u.size < min_points:
         return out
     us, hs = _sorted_by_u(u, h)
     lo = np.searchsorted(us, stations_u - half_window, side="left")
     hi = np.searchsorted(us, stations_u + half_window, side="right")
-    for i in range(len(stations_u)):
+    todo = range(len(stations_u)) if only is None else np.flatnonzero(only)
+    for i in todo:
         if hi[i] - lo[i] >= min_points:
             out[i] = _lowest_layer(hs[lo[i] : hi[i]], noise)
     return out
@@ -882,13 +886,22 @@ def _along_shape(du: np.ndarray, r: np.ndarray, half_window: float) -> np.ndarra
     """
     side = half_window / 3.0
     if min(int(np.count_nonzero(du < -side)), int(np.count_nonzero(du > side))) >= 5:
-        design = np.column_stack([np.ones(du.size), du, du * du])
+        order = 3
     elif float(np.ptp(du)) > 2.0 * half_window / 3.0:
-        design = np.column_stack([np.ones(du.size), du])
+        order = 2
     else:
         return np.zeros(du.size)
-    coef = np.linalg.lstsq(design, r, rcond=None)[0]
-    return np.asarray(design[:, 1:] @ coef[1:])
+    # normal equations of the small (n, order) design: its power sums and moments
+    d2 = du * du
+    pw = [float(du.size), float(du.sum()), float(d2.sum()), float(d2 @ du), float(d2 @ d2)]
+    gram = np.array([[pw[i + j] for j in range(order)] for i in range(order)])
+    mom = np.array([float(r.sum()), float(du @ r), float(d2 @ r)][:order])
+    try:
+        coef = np.linalg.solve(gram, mom)
+    except np.linalg.LinAlgError:
+        return np.zeros(du.size)
+    shape = coef[1] * du
+    return np.asarray(shape + coef[2] * d2 if order == 3 else shape)
 
 
 def _strip_centre(
@@ -938,23 +951,36 @@ def _strip_centre(
         return float("nan"), 0.0
     err = 1.2533 * spread / np.sqrt(np.maximum(cnt, 1))
     c = float(np.min((med + 2.0 * err)[ok]))
-    floor = ok
+    floor = np.zeros_like(ok)
     for _ in range(4):
         group = ok & (np.abs(med - c) <= _STRIP_AGREE * err + 0.25 * noise)
         if not group.any():
             return float("nan"), 0.0
+        if np.array_equal(group, floor):
+            break  # a fixed point: the same strips give the same centre
         floor = group
         c = float(np.median(med[floor]))
     n_ok = int(ok.sum())
     if n_ok - int(floor.sum()) > int(_STRIP_OUTLIERS * n_ok):
         return float("nan"), 0.0
-    pts = e[floor[k]]
-    q25, mid, q75 = np.percentile(pts, [25.0, 50.0, 75.0])
+    pts = np.sort(e[floor[k]])
+    q25, mid, q75 = _sorted_quantiles(pts, (0.25, 0.5, 0.75))
     t = 1.5 * max(float(q75 - q25) / 1.349, noise)
     if float(np.mean(pts < mid - t)) > float(np.mean(pts > mid + t)) + _STRIP_SKEW:
         return float("nan"), 0.0
     strips = np.flatnonzero(floor)
     return float(mid), float(strips[-1] - strips[0] + 1) * span / n_s
+
+
+def _sorted_quantiles(s: np.ndarray, qs: tuple[float, ...]) -> list[float]:
+    """Quantiles of the sorted array ``s`` (linear interpolation, as ``np.quantile``)."""
+    out = []
+    for q in qs:
+        pos = q * (s.size - 1)
+        lo = int(pos)
+        hi = min(lo + 1, s.size - 1)
+        out.append(float(s[lo] + (s[hi] - s[lo]) * (pos - lo)))
+    return out
 
 
 def _lowest_layer(z: np.ndarray, noise: float) -> float:
