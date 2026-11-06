@@ -33,7 +33,8 @@ PIPE_MATCH_GATE_M = 0.25
 TRUTH_NOTES = (
     "Volume is gross on both sides: excavated volume below ground, pipes not subtracted.",
     "Axis offset: distance from the detected pipe axis point to the true axis line.",
-    "Depths are on the trench axis (ground on the axis minus floor), as the analysis measures.",
+    "Depths are on the trench axis (ground on the axis minus floor), as the analysis measures;",
+    "the deepest-corner row adds the cross-trench ground rise, which the axis cannot see.",
 )
 
 
@@ -136,8 +137,12 @@ def compare_to_truth(analysis: Analysis, truth: Mapping[str, Any]) -> list[Truth
         _row("Bottom width (m)", g.width_bottom, truth["width"]),
         _row("Mean depth (m)", g.depth_mean, truth["depth"]),
         _row("Max depth on axis (m)", g.depth_max, axis_max_depth(truth)),
-        _row("Volume, gross (m³)", g.volume, gross_volume(truth), 2),
     ]
+    if "max_depth_m" in truth:
+        # The reports' max depth against the deepest corner of the scene: on tilted ground
+        # the axis maximum under-reports it by the cross-trench rise (a known limit).
+        rows.append(_row("Max depth vs deepest corner (m)", g.depth_max, truth["max_depth_m"]))
+    rows.append(_row("Volume, gross (m³)", g.volume, gross_volume(truth), 2))
     truth_pipes = list(truth.get("pipes", []))
     n_det, n_true = len(analysis.utilities), len(truth_pipes)
     rows.append(TruthRow("Pipes detected", str(n_det), str(n_true), f"{n_det - n_true:+d}"))

@@ -148,3 +148,17 @@ def test_level_truth_without_a_ground_normal(sample_analysis: Analysis) -> None:
     assert axis_max_depth(truth) == 1.5
     row = _by_metric(compare_to_truth(sample_analysis, truth))["Max depth on axis (m)"]
     assert (row.measured, row.truth, row.error) == ("1.520", "1.500", "+0.020")
+
+
+def test_max_depth_is_also_compared_with_the_deepest_corner(sample_analysis: Analysis) -> None:
+    """The reports' max depth against the scene's deepest corner: the axis maximum misses the
+    cross-trench rise on tilted ground, and the table shows that shortfall instead of hiding it."""
+    rows = _by_metric(compare_to_truth(sample_analysis, _truth(sample_analysis, max_depth_m=1.55)))
+    corner = rows["Max depth vs deepest corner (m)"]
+    assert (corner.measured, corner.truth, corner.error) == ("1.520", "1.550", "-0.030")
+    assert rows["Max depth on axis (m)"].truth == "1.500"
+    truth = _truth(sample_analysis)
+    del truth["max_depth_m"]
+    assert "Max depth vs deepest corner (m)" not in _by_metric(
+        compare_to_truth(sample_analysis, truth)
+    )

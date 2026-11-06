@@ -206,6 +206,9 @@ def test_demo_prints_measured_vs_truth_table(
     # Depth on the axis against the axis truth: millimetres, not the 12 mm corner rise.
     (row,) = [ln for ln in table.splitlines() if ln.strip().startswith("Max depth on axis")]
     assert abs(float(row.split()[-3])) < 0.005
+    # ...and against the deepest corner, which the axis maximum under-reports (2 deg tilt).
+    (row,) = [ln for ln in table.splitlines() if ln.strip().startswith("Max depth vs deepest")]
+    assert -0.03 < float(row.split()[-3]) < 0.0
 
 
 def test_process_writes_pdf_report(tmp_path: Path) -> None:
