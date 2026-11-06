@@ -52,6 +52,12 @@ _MAX_AXIS_DRIFT = 2e-4
 #: scenes no scene without a missed pipe came above 1.46 and 2.5 mm.
 _FLOOR_SKEW_RATIO = 1.5
 _FLOOR_SKEW_MIN = 0.004
+#: The floor profile is reported as unverified when more than this fraction of its measured
+#: stations could not be checked against the wall foot (see ``FloorModel.unchecked``).
+_UNCHECKED_FLOOR_FRACTION = 0.5
+#: The trench is reported as curved when its walls bow more than this (m) off a straight line
+#: over its length (the sagitta): every measurement uses one straight axis.
+_MAX_BOW = 0.1
 #: A pipe's diameter is reported as uncertain when the scan noise exceeds this fraction of its
 #: radius: only the crown then stands clear of the floor noise. On 261 pipes of fresh harness
 #: scenes the diameter error stayed under 9 mm (mean 0.2-2.2 mm) below a ratio of 0.25 (noise
@@ -921,6 +927,16 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
                 f"The {name} wall could not be fitted (too few wall points); its position "
                 "comes from the trench footprint and is assumed vertical."
             )
+    if left.n > 0 and right.n > 0:
+        # both walls bow the same way when the trench curves in plan (opposite bows are a
+        # trench wider or narrower in the middle); the sagitta over the trench length
+        bow = 0.5 * (left.bend + right.bend) * (length / 2) ** 2
+        if abs(bow) > _MAX_BOW:
+            warnings_list.append(
+                f"The trench curves in plan: its walls bow {100 * abs(bow):.0f} cm off a straight "
+                "line over its length. Width, cross-sections and pipe positions are measured "
+                "across one straight axis, so they may be off by a few centimetres."
+            )
     t1 = _tick("walls", t1)
 
     n_st = max(2, round(length / config.profile_step) + 1)
@@ -968,6 +984,15 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
             f"The floor between the walls is hidden at {int(floor.covered.sum())} of "
             f"{len(floor.covered)} profile stations (an undetected pipe or debris may lie on it); "
             "depth and volume use the foot of the walls there."
+        )
+    n_unchecked = 0 if floor.unchecked is None else int(floor.unchecked.sum())
+    n_measured = int(floor.measured.sum())
+    if n_unchecked > _UNCHECKED_FLOOR_FRACTION * n_measured:
+        warnings_list.append(
+            f"The floor level could not be checked against the foot of the walls at "
+            f"{n_unchecked} of {n_measured} measured profile stations (too few points near the "
+            "walls: a sparse scan). Small ducts lying on the floor unidentified would hold it "
+            "up unnoticed there, and depth and volume may then be a few centimetres short."
         )
     excess = floor.sigma_above - floor.sigma
     if floor.sigma_above > _FLOOR_SKEW_RATIO * floor.sigma and excess > _FLOOR_SKEW_MIN:

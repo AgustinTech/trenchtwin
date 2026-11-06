@@ -1,0 +1,137 @@
+"""Floors and grounds that are not planes, sparse scans and curved trenches.
+
+Regressions from a verification round on scenes the project generator cannot build: a floor
+undulating along the axis (bucket scallops), a floor rougher than the rest of the scan, a
+steep floor, decimetres of ground relief around a narrow trench, a sparse scan of ducts on a
+narrow floor and a trench curving in plan. The scenes come from :mod:`scene_builder`, which
+shares nothing with the analysis code.
+"""
+
+from __future__ import annotations
+
+import math
+
+import numpy as np
+import pytest
+
+from scene_builder import shaped_trench
+from trenchtwin.config import AnalysisConfig
+from trenchtwin.core import analyze
+from trenchtwin.core._legacy.models import PointCloud as LegacyCloud
+from trenchtwin.core._legacy.pipes import _coverage_ok
+from trenchtwin.core._legacy.trench import detect_trench
+
+
+def _warned(an, text: str) -> bool:
+    return any(text in w for w in an.warnings)
+
+
+@pytest.mark.parametrize(("width", "wavelength"), [(0.6, 1.0), (0.8, 1.5), (1.5, 0.6)])
+def test_undulating_floor_is_no_pipe_and_its_mean_is_the_depth(
+    width: float, wavelength: float
+) -> None:
+    # +-4 cm scallops along an empty trench: in a view along the axis they fill a band of
+    # heights that circles fit, and the lowest layer of a station sits in their troughs
+    cloud, truth = shaped_trench(
+        width=width, floor_wave=0.04, floor_wavelength=wavelength, noise=0.005, seed=3
+    )
+    an = analyze(cloud, AnalysisConfig())
+    assert an.utilities == []
+    assert an.geometry.depth_mean == pytest.approx(truth["depth"], abs=0.005)
+
+
+def test_a_pipe_on_an_undulating_floor_is_found_once() -> None:
+    cloud, truth = shaped_trench(
+        width=0.8, floor_wave=0.04, floor_wavelength=1.0, pipes=((0.055, 0.15),), seed=4
+    )
+    an = analyze(cloud, AnalysisConfig())
+    assert [round(u.diameter_mm, -1) for u in an.utilities] == [110.0]
+    assert an.geometry.depth_mean == pytest.approx(truth["depth"], abs=0.006)
+
+
+@pytest.mark.parametrize("floor_noise", [0.01, 0.015])
+def test_a_floor_rougher_than_the_ground_is_measured_at_its_centre(floor_noise: float) -> None:
+    # the floor seen at grazing angles is noisier than the ground: its lowest layer lies a
+    # noise sigma or more below it, and its spread is no sign of debris on it
+    cloud, truth = shaped_trench(
+        width=0.8, floor_noise=floor_noise, pipes=((0.055, 0.2),), noise=0.004, seed=5
+    )
+    an = analyze(cloud, AnalysisConfig())
+    assert an.geometry.depth_mean == pytest.approx(truth["depth"], abs=0.005)
+    assert not _warned(an, "Something not identified as a pipe lies on the floor")
+
+
+def test_a_steep_floor_is_measured_at_its_centre() -> None:
+    cloud, truth = shaped_trench(width=0.8, floor_slope=0.08, noise=0.006, seed=6)
+    an = analyze(cloud, AnalysisConfig())
+    assert an.geometry.depth_mean == pytest.approx(truth["depth"], abs=0.005)
+
+
+@pytest.mark.parametrize("relief", [0.07, 0.1])
+def test_ground_relief_is_not_scan_noise(relief: float) -> None:
+    # a narrow trench with a centred DN110 under a ground rising and falling by decimetres:
+    # taking the relief for scan noise widened every floor and pipe threshold until the floor
+    # beside the pipe was lost and the pipe was reported as uncertain
+    cloud, truth = shaped_trench(
+        width=0.3, pipes=((0.055, 0.0),), ground_relief=relief, noise=0.004, seed=7
+    )
+    an = analyze(cloud, AnalysisConfig())
+    assert [round(u.diameter_mm, -1) for u in an.utilities] == [110.0]
+    assert not _warned(an, "scan noise")
+    assert not _warned(an, "floor between the walls is hidden")
+    # the ground plane is fitted through the relief, so depth carries a little of it
+    assert an.geometry.depth_mean == pytest.approx(truth["depth"], abs=0.015)
+
+
+def test_scan_noise_is_measured_about_local_planes_of_the_ground() -> None:
+    cloud, _ = shaped_trench(width=0.6, ground_relief=0.1, noise=0.005, seed=8)
+    trench = detect_trench(LegacyCloud(points=cloud.xyz), seed=0)
+    assert trench.ground_sigma > 0.012
+    assert trench.scan_sigma == pytest.approx(0.005, rel=0.2)
+
+
+def test_sparse_ducts_on_a_narrow_floor_are_reported() -> None:
+    # too few points for the ducts to be fitted or the floor to be checked at the wall foot:
+    # the floor level sits on the ducts, which the analysis must say
+    cloud, _ = shaped_trench(
+        length=5.3,
+        width=0.26,
+        depth=1.7,
+        pipes=((0.025, 0.043), (0.032, -0.052)),
+        density=400.0,
+        noise=0.0065,
+        seed=9,
+    )
+    an = analyze(cloud, AnalysisConfig())
+    assert _warned(an, "could not be checked against the foot of the walls") or _warned(
+        an, "Something not identified as a pipe lies on the floor"
+    )
+
+
+@pytest.mark.parametrize(("radius", "warned"), [(0.0, False), (80.0, False), (25.0, True)])
+def test_a_trench_curving_in_plan_is_reported(radius: float, warned: bool) -> None:
+    # over 6 m an arc of radius 25 m bows 18 cm off its chord, one of 80 m 5.6 cm
+    cloud, truth = shaped_trench(width=0.6, curve_radius=radius, seed=10)
+    an = analyze(cloud, AnalysisConfig())
+    assert _warned(an, "The trench curves in plan") is warned
+    assert an.geometry.width_bottom == pytest.approx(truth["width_bottom"], abs=0.01)
+
+
+def test_a_circle_whose_crown_is_unseen_is_no_pipe() -> None:
+    # inliers on the side and bottom of a circle (a wall and a floor crest in the corner of a
+    # trench) and none on its top: a scan from above always sees a pipe's crown
+    rng = np.random.default_rng(0)
+    r, n = 0.3, 600
+    x = np.array([0.0, r, r, 0.0, 0.0])  # centre (0, r), radius r, along the axis
+    u = rng.uniform(-3.0, 3.0, n)
+    ang = np.concatenate(
+        [
+            rng.uniform(math.radians(-180), math.radians(-60), n // 2),  # bottom and side
+            rng.uniform(math.radians(150), math.radians(180), n - n // 2),  # up the wall
+        ]
+    )
+    q = np.column_stack([r * np.cos(ang), r + r * np.sin(ang)])
+    assert not _coverage_ok(q, u, x, 6.0)
+    top = rng.uniform(math.radians(20), math.radians(160), n)
+    crown = np.column_stack([r * np.cos(top), r + r * np.sin(top)])
+    assert _coverage_ok(crown, u, x, 6.0)

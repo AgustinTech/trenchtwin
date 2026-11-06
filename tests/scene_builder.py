@@ -32,6 +32,11 @@ def shaped_trench(
     ground_slope: float = 0.0,
     ground_cross_slope: float = 0.0,
     floor_slope: float = 0.0,
+    floor_wave: float = 0.0,
+    floor_wavelength: float = 1.0,
+    floor_noise: float = 0.0,
+    ground_relief: float = 0.0,
+    curve_radius: float = 0.0,
     pipes: tuple[tuple[float, ...], ...] = (),
     pipe_gradient: float | None = None,
     density: float = 1500.0,
@@ -65,14 +70,26 @@ def shaped_trench(
     Returns ``(cloud, truth)``: ``width_bottom``, ``width_top`` (at the trench centre, between
     the two rim points), ``depth`` (on the centre line of the bottom), ``volume``,
     ``floor_slope_pct`` and the wall angles from horizontal.
+
+    ``floor_wave`` undulates the floor along the axis (amplitude in m, ``floor_wavelength``;
+    the walls reach down to it and the pipes rest on its crests), ``floor_noise`` adds
+    vertical noise to the floor points only (a floor rougher than the rest of the scan), and
+    ``ground_relief`` lets the ground around the opening rise and fall (amplitude in m over
+    wavelengths of 7 m along and 5 m across the axis) while the trench stays as built.
+    ``curve_radius`` bends the whole trench in plan into an arc of that radius (0: straight);
+    the truth is measured across the curved axis.
     """
     rng = np.random.default_rng(seed)
     half_l = length / 2.0
     tans = {1.0: math.tan(math.radians(batter_l_deg)), -1.0: math.tan(math.radians(batter_r_deg))}
     phase = dict(zip((1.0, -1.0), rng.uniform(0.0, 2.0 * math.pi, 2), strict=True))
 
+    wave_phase = float(rng.uniform(0.0, 2.0 * math.pi))
+
     def floor_z(u: np.ndarray | float) -> np.ndarray:
-        return np.asarray(-depth + floor_slope * np.asarray(u))
+        ua = np.asarray(u)
+        wave = floor_wave * np.sin(2.0 * math.pi * ua / floor_wavelength + wave_phase)
+        return np.asarray(-depth + floor_slope * ua + wave)
 
     def ground_z(u: np.ndarray, v: np.ndarray) -> np.ndarray:
         return np.asarray(ground_slope * u + ground_cross_slope * v)
@@ -105,7 +122,8 @@ def shaped_trench(
             t = math.cos(a) * u + math.sin(a) * (v - off)
             under &= -depth + pipe_gradient * t + r - bed > floor_z(u)
         hidden |= under
-    parts.append(np.column_stack([u, v, floor_z(u)])[~hidden])
+    zf = floor_z(u) + (rng.normal(0.0, floor_noise, n) if floor_noise > 0 else 0.0)
+    parts.append(np.column_stack([u, v, zf])[~hidden])
     # side walls from the floor to the ground
     for side in (1.0, -1.0):
         u = rng.uniform(-half_l, half_l, 2001)
@@ -140,7 +158,9 @@ def shaped_trench(
         u = t * math.cos(a) - r * np.cos(phi) * math.sin(a)
         v = off + t * math.sin(a) + r * np.cos(phi) * math.cos(a)
         # an oblique pipe on a sloping floor runs level with the floor along its own axis
-        base = floor_z(t * math.cos(a)) if pipe_gradient is None else -depth + pipe_gradient * t
+        # a straight pipe on an undulating floor rests on its crests
+        flat = -depth + floor_slope * t * math.cos(a) + floor_wave
+        base = flat if pipe_gradient is None else -depth + pipe_gradient * t
         z = base + r - bed + r * np.sin(phi)
         seen = (
             (z > floor_z(u))
@@ -157,6 +177,11 @@ def shaped_trench(
     v = rng.uniform(-reach, reach, n)
     z = ground_z(u, v)
     opening = (np.abs(u) < half_l) & (v < wall_v(1.0, u, z)) & (v > wall_v(-1.0, u, z))
+    if ground_relief > 0:
+        phases = rng.uniform(0.0, 2.0 * math.pi, 2)
+        z = z + ground_relief * np.sin(2.0 * math.pi * u / 7.0 + phases[0]) * np.cos(
+            2.0 * math.pi * v / 5.0 + phases[1]
+        )
     parts.append(np.column_stack([u, v, z])[~opening])
 
     local = np.vstack(parts)
@@ -169,6 +194,13 @@ def shaped_trench(
     lo_box, hi_box = local.min(axis=0), local.max(axis=0)
     local = np.vstack([local, rng.uniform(lo_box, hi_box, (n_out, 3))])
     local = local[rng.permutation(len(local))]
+    if curve_radius > 0:
+        # bend the axis into an arc (+v towards the centre of the curve)
+        theta = local[:, 0] / curve_radius
+        radial = curve_radius - local[:, 1]
+        local = np.column_stack(
+            [radial * np.sin(theta), curve_radius - radial * np.cos(theta), local[:, 2]]
+        )
 
     yaw = math.radians(yaw_deg)
     rot = np.array(

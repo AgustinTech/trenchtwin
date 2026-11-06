@@ -198,6 +198,9 @@ class WallLine:
     sigma: float
     n: int
     c: float = 0.0
+    #: Curvature of the wall in plan: its points lie ``bend * u**2`` (plus a constant) off the
+    #: plane, so a trench that curves bows both walls the same way (1/m).
+    bend: float = 0.0
 
     def at(self, h: np.ndarray | float) -> np.ndarray:
         """Lateral position of the wall at height ``h``."""
@@ -236,6 +239,14 @@ class FloorModel:
     #: One-sided noise of the floor points *above* the profile (m); well over ``sigma`` when
     #: something not identified as a pipe lies on the floor.
     sigma_above: float = 0.0
+    #: True where the station's level could not be checked against the foot of the walls (too
+    #: few points there) nor was seen from wall to wall: whatever covered the floor there
+    #: unidentified would hold the level up unnoticed. ``None``: no station is unchecked.
+    unchecked: np.ndarray | None = None
+    #: Median height (m) of the station levels above the wall foot where both were measured:
+    #: about zero or below for a clear floor (the foot leans up into the walls), above it when
+    #: something unidentified covers the floor between the walls at every station.
+    foot_offset: float = 0.0
 
     def at(self, u: np.ndarray | float) -> np.ndarray:
         """Floor height at arbitrary ``u`` (linear between stations, constant beyond)."""
@@ -561,7 +572,20 @@ def _fit_side_wall(
     a, b, c, sigma = _robust_plane(h[near], u[near], v[near])
     if not (math.isfinite(a) and math.isfinite(b) and math.isfinite(c)):
         return None
-    return WallLine(a=a, b=b, sigma=sigma, n=int(near.size), c=c)
+    return WallLine(
+        a=a, b=b, sigma=sigma, n=int(near.size), c=c, bend=_bend(near, u, v, h, a, b, c)
+    )
+
+
+def _bend(near: np.ndarray, u: np.ndarray, v: np.ndarray, h: np.ndarray, *abc: float) -> float:
+    """Least-squares ``k`` of the wall points' offsets from their plane as ``k u^2`` + const."""
+    a, b, c = abc
+    uu = u[near]
+    q = uu * uu - float(np.mean(uu * uu))
+    den = float(q @ q)
+    if den <= 0.0:
+        return 0.0
+    return float(q @ (v[near] - (a + b * h[near] + c * uu))) / den
 
 
 def fit_walls(
@@ -741,7 +765,7 @@ def fit_floor(
     tol = max(0.03, 4.0 * noise)
     gap = max(0.02, 2.5 * noise)
     raised = np.isfinite(foot) & ~(lowest - foot <= gap)  # NaN: raised
-    raised &= ~(lowest - foot_here <= gap) & ~wall_to_wall
+    raised &= ~(lowest - foot_here <= gap) & ~(wall_to_wall & np.isfinite(foot_here))
     h_st = np.where(np.isfinite(centre), centre, lowest)
     if raised.any():
         uc, hc = _sorted_by_u(u[cand], rel[cand])
@@ -757,6 +781,8 @@ def fit_floor(
             else:
                 h_st[i] = foot[i]
                 covered[i] = True
+    both = np.isfinite(h_st) & np.isfinite(foot) & ~covered
+    foot_offset = float(np.median((h_st - foot)[both])) if both.any() else 0.0
     h_st = h_st + ref_st
     measured = np.isfinite(h_st) & ~covered
     fallback = not np.isfinite(h_st).any()
@@ -773,6 +799,8 @@ def fit_floor(
         fallback=fallback,
         covered=covered,
         sigma_above=sigma_above,
+        unchecked=measured & ~np.isfinite(foot) & ~wall_to_wall,
+        foot_offset=foot_offset,
     )
 
 
