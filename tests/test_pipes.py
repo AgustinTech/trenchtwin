@@ -230,3 +230,28 @@ def test_house_connection_at_17_to_30_degrees_is_one_pipe_end_to_end(angle, radi
     assert len(utilities) == 1
     assert utilities[0].diameter_mm == pytest.approx(2000 * radius, abs=4.0)
     assert utilities[0].crossing_angle_deg == pytest.approx(abs(angle), abs=1.5)
+
+
+@pytest.mark.parametrize(
+    ("radius", "noise", "uncertain"),
+    [(0.025, 0.010, True), (0.0315, 0.010, True), (DN160, 0.004, False), (DN110, 0.006, False)],
+    ids=["DN50@10mm", "DN63@10mm", "DN160@4mm", "DN110@6mm"],
+)
+def test_diameter_of_a_small_pipe_at_high_noise_is_reported_as_uncertain(radius, noise, uncertain):
+    """A DN50 next to a wall or duct at 10 mm noise was sized 36-80 mm on fresh harness scenes
+    without any notice: once the noise exceeds a quarter of the radius only the crown stands
+    clear of the floor noise. Such a size is flagged; a pipe well above the noise is not."""
+    cloud, _ = shaped_trench(
+        length=5.0,
+        width=0.8,
+        depth=1.0,
+        pipes=((radius, 0.1),),
+        density=2500.0,
+        noise=noise,
+        yaw_deg=10.0,
+        seed=0,
+    )
+    result = analyze(cloud)
+    assert len(result.utilities) == 1
+    flagged = [w for w in result.warnings if w.startswith("U1:") and "diameter" in w]
+    assert bool(flagged) == uncertain
