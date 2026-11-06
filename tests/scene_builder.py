@@ -7,7 +7,8 @@ shared with the analysis code.
 
 Local frame: ``u`` along the axis, ``v`` across it (+v left), ``z`` up with the ground at
 ``z = ground_slope * u`` (0 at the trench centre) and the floor at
-``z = -depth + floor_slope * u``. Pipes rest on the floor along the axis.
+``z = -depth + floor_slope * u``. Pipes run along the axis, resting on the floor or bedded
+into it.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ def shaped_trench(
     ground_slope: float = 0.0,
     ground_cross_slope: float = 0.0,
     floor_slope: float = 0.0,
-    pipes: tuple[tuple[float, float], ...] = (),
+    pipes: tuple[tuple[float, ...], ...] = (),
     density: float = 1500.0,
     noise: float = 0.005,
     outliers: float = 0.002,
@@ -44,8 +45,10 @@ def shaped_trench(
     the amplitude (m) of a sinusoidal bulge of each side wall along the axis (wavelength
     ``relief_wavelength``, random phase per wall); the walls' mean surfaces are the planar
     ones, and the truth is that of the planes. ``pipes`` are ``(radius, lateral offset)``
-    pairs. Returns ``(cloud, truth)``: ``width_bottom``, ``width_top`` (at the trench centre,
-    between the two rim points), ``depth`` (on the centre line of the bottom), ``volume``,
+    pairs, or ``(radius, lateral offset, bed)`` for a pipe whose bottom lies ``bed`` (m) below
+    the floor (negative: lifted above it); only its part above the floor is seen.
+    Returns ``(cloud, truth)``: ``width_bottom``, ``width_top`` (at the trench centre, between
+    the two rim points), ``depth`` (on the centre line of the bottom), ``volume``,
     ``floor_slope_pct`` and the wall angles from horizontal.
     """
     rng = np.random.default_rng(seed)
@@ -79,7 +82,7 @@ def shaped_trench(
     n = count(length * width)
     u, v = rng.uniform(-half_l, half_l, n), rng.uniform(-width / 2, width / 2, n)
     hidden = np.zeros(n, dtype=bool)
-    for r, off in pipes:
+    for r, off, *_ in pipes:
         hidden |= np.abs(v - off) < r
     parts.append(np.column_stack([u, v, floor_z(u)])[~hidden])
     # side walls from the floor to the ground
@@ -105,11 +108,13 @@ def shaped_trench(
         inside = (v < wall_v(1.0, uu, z)) & (v > wall_v(-1.0, uu, z)) & (z < ground_z(uu, v))
         parts.append(np.column_stack([uu, v, z])[inside])
     # pipes: the upper half of each cylinder, seen from above
-    for r, off in pipes:
+    for r, off, *rest in pipes:
+        bed = float(rest[0]) if rest else 0.0
         n = count(math.pi * r * length)
         u, phi = rng.uniform(-half_l, half_l, n), rng.uniform(0.0, math.pi, n)
-        z = floor_z(u) + r + r * np.sin(phi)
-        parts.append(np.column_stack([u, off + r * np.cos(phi), z]))
+        z = floor_z(u) + r - bed + r * np.sin(phi)
+        seen = z > floor_z(u)
+        parts.append(np.column_stack([u, off + r * np.cos(phi), z])[seen])
     # ground around the opening
     margin = 1.5
     reach = width / 2 + 2.0 * depth * max(tans.values()) + relief + margin

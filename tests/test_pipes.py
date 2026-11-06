@@ -188,3 +188,26 @@ def test_large_pipe_filling_a_slot_trench_is_found_with_its_size(radius, noise):
     assert len(result.utilities) == 1
     assert result.utilities[0].diameter_mm == pytest.approx(2000 * radius, abs=15.0)
     assert result.geometry.depth_mean == pytest.approx(truth["depth"], abs=0.005)
+
+
+@pytest.mark.parametrize("bed", [0.015, 0.03])
+def test_pipe_bedded_into_the_floor_keeps_its_size_at_10mm_noise(bed):
+    """Regression: the model of a pipe resting on the floor was preferred for any crown seen at
+    high noise, so a DN110 sitting 15 mm into its bedding came out 99 mm (the resting cylinder
+    turns the hidden part into a smaller radius). A free fit whose bottom lies within the
+    bedding tolerance of the floor is kept."""
+    found = []
+    for seed in range(3):
+        cloud, _ = shaped_trench(
+            length=5.0,
+            width=0.8,
+            depth=1.2,
+            pipes=((DN110, 0.05, bed),),
+            density=2000.0,
+            noise=0.01,
+            yaw_deg=20.0 + seed,
+            seed=seed,
+        )
+        found.append([u.diameter_mm for u in analyze(cloud).utilities])
+    assert all(len(d) == 1 for d in found)
+    assert [d[0] for d in found] == pytest.approx([110.0] * 3, abs=8.0)
