@@ -4,6 +4,7 @@ OBJ uploads and the messages users see when a file or a result is unusable."""
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -12,6 +13,7 @@ import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from scipy.spatial import Delaunay
+from scipy.spatial.transform import Rotation
 
 from trenchtwin.api import _store as store
 from trenchtwin.api._app import create_app
@@ -75,13 +77,59 @@ class TestPlausibility:
             ({"width_top": 35.0}, "35.0 m wide"),
             ({"depth_mean": 40.0}, "40.0 m deep"),
             ({"depth_mean": 0.001}, "only 1.0 mm deep"),
-            ({"depth_mean": 0.0}, "no measurable depth"),
-            ({"depth_mean": float("nan")}, "no measurable depth"),
+            ({"depth_mean": 0.0}, "depth could not be measured"),
+            ({"depth_mean": float("nan")}, "depth could not be measured"),
         ],
     )
     def test_absurd_measurements_become_errors(self, reference, change, needle) -> None:
         with pytest.raises(ImplausibleScanError, match=needle):
             check_geometry(replace(reference.geometry, **change), PlausibilityLimits())
+
+    def test_settled_settings_are_not_blamed(self, reference) -> None:
+        # Units and up axis given or detected with high confidence: a missing depth is a depth
+        # the analysis could not measure, not a reason to change settings that are right.
+        empty = replace(reference.geometry, depth_mean=0.0)
+        with pytest.raises(ImplausibleScanError) as exc:
+            check_geometry(empty, PlausibilityLimits(), settled=("units", "up_axis"))
+        message = str(exc.value)
+        assert message.startswith("The trench depth could not be measured: no cross-section")
+        assert "could not tell them from the walls and pipes" in message
+        assert "units" not in message
+        assert "up axis" not in message
+        shallow = replace(reference.geometry, depth_mean=0.01)
+        with pytest.raises(ImplausibleScanError, match=r"only 1\.0 cm deep") as exc:
+            check_geometry(shallow, PlausibilityLimits(), settled=("units", "up_axis"))
+        assert "--units" not in str(exc.value)
+
+    @pytest.mark.parametrize(
+        ("settled", "units_hint", "up_hint"),
+        [((), True, True), (("units",), False, True), (("up_axis",), True, False)],
+    )
+    def test_only_doubtful_settings_are_suggested(
+        self, reference, settled, units_hint, up_hint
+    ) -> None:
+        for change in ({"depth_mean": 0.0}, {"depth_mean": 40.0}):
+            with pytest.raises(ImplausibleScanError) as exc:
+                check_geometry(
+                    replace(reference.geometry, **change), PlausibilityLimits(), settled=settled
+                )
+            assert ("--units" in str(exc.value)) is units_hint
+            assert ("--up-axis" in str(exc.value)) is up_hint
+
+    def test_building_pit_needs_settled_units(self, reference) -> None:
+        # A 1.2 x 1.0 x 1.0 m pit in mm read as cm: 12 m long, 10 m wide, 10 m deep.
+        pit = replace(reference.geometry, length=12.0, width_top=10.0, depth_mean=10.0)
+        with pytest.raises(ImplausibleScanError, match="building pit") as exc:
+            check_geometry(pit, PlausibilityLimits(), settled=("up_axis",))
+        assert "--units" in str(exc.value)
+        check_geometry(pit, PlausibilityLimits(), settled=("units",))  # given: taken as real
+        deep_narrow = replace(reference.geometry, width_top=2.0, depth_mean=8.0)
+        check_geometry(deep_narrow, PlausibilityLimits())  # a deep sewer trench is plausible
+
+    @pytest.mark.parametrize("bad", [("unit",), "units", ("units", "crs")])
+    def test_unknown_settled_settings_are_refused(self, scene, bad) -> None:
+        with pytest.raises(ValueError, match="settings"):
+            analyze(PointCloud.from_world(scene[0]), settled=bad)
 
     def test_real_measurements_pass(self, reference, scene) -> None:
         check_geometry(reference.geometry, PlausibilityLimits())
@@ -127,9 +175,19 @@ class TestCli:
             main(["process", str(obj), "--out", str(tmp_path / "bad"), "--units", "m"])
         assert exc.value.code == 1
         err = capsys.readouterr().err
+        # Millimetres given as metres: the scan is 1000x too large to look for its up axis,
+        # and the message blames the units, not the up axis.
+        assert re.search(r"Read as metres, the scan spans 1\d\.\d km", err), err
+        assert "probably not in metres" in err
+        assert "--units" in err
+        assert "--up-axis" not in err
+        assert not (tmp_path / "bad" / "analysis.json").exists()
+        # With the up axis given too, the analysis' own size check says the same.
+        with pytest.raises(SystemExit):
+            main(["process", str(obj), "--out", str(tmp_path / "bad"), "--units=m", "--up-axis=y"])
+        err = capsys.readouterr().err
         assert "Analysis failed: The scan spans" in err
         assert "--units" in err
-        assert not (tmp_path / "bad" / "analysis.json").exists()
 
     def test_negative_axes_parse(self, tmp_path, scene, capsys) -> None:
         from trenchtwin.cli import main
@@ -138,6 +196,63 @@ class TestCli:
         np.savetxt(xyz, scene[0] @ rotation_to_z(axis_vector("-y")), fmt="%.4f")
         main(["process", str(xyz), "--out", str(tmp_path / "out"), "--up-axis=-y"])
         assert "up -y (as given)" in capsys.readouterr().out
+
+    @pytest.mark.parametrize(
+        ("options", "shown"),
+        [
+            (["--up-axis", "+y"], "up +y (as given)"),  # as describe() prints it
+            (["--up-axis=+y"], "up +y (as given)"),
+            (["--up-axis", "Y", "--units", "MM"], "units mm (as given)"),
+        ],
+    )
+    def test_printed_spellings_are_accepted(self, tmp_path, scene, options, shown, capsys) -> None:
+        from trenchtwin.cli import main
+
+        obj = _phone_obj(tmp_path / "scan.obj", scene[0])
+        main(["process", str(obj), "--out", str(tmp_path / "out"), *options])
+        assert shown in capsys.readouterr().out
+
+    def test_negative_axis_without_equals_sign(self, tmp_path, scene, capsys) -> None:
+        from trenchtwin.cli import main
+
+        xyz = tmp_path / "scan.xyz"
+        np.savetxt(xyz, scene[0] @ rotation_to_z(axis_vector("-y")), fmt="%.4f")
+        main(["process", str(xyz), "--up-axis", "-y", "--out", str(tmp_path / "out")])
+        assert "up -y (as given)" in capsys.readouterr().out
+
+    def test_input_warnings_reach_the_analysis(self, tmp_path, scene, capsys) -> None:
+        # A scan tilted away from every coordinate axis: up is the ground normal, and the
+        # result says so in analysis.json, not only on the terminal.
+        from trenchtwin.cli import main
+
+        tilt = Rotation.from_rotvec(np.radians(30.0) * np.array([1.0, 1.0, 0.0]) / np.sqrt(2.0))
+        xyz = tmp_path / "tilted.xyz"
+        np.savetxt(xyz, scene[0] @ tilt.as_matrix().T, fmt="%.4f")
+        main(["process", str(xyz), "--out", str(tmp_path / "out")])
+        assert "not aligned with a coordinate axis" in capsys.readouterr().err
+        warnings = json.loads((tmp_path / "out" / "analysis.json").read_text())["warnings"]
+        assert any("not aligned with a coordinate axis" in w for w in warnings)
+
+    def test_settled_settings_are_passed_to_the_analysis(
+        self, tmp_path, scene, monkeypatch
+    ) -> None:
+        import trenchtwin.core
+        from trenchtwin.cli import main
+
+        seen: dict = {}
+
+        def fake(cloud, config=None, **kwargs):
+            seen.update(kwargs)
+            raise trenchtwin.core.AnalysisError("stop here")
+
+        monkeypatch.setattr(trenchtwin.core, "analyze", fake)
+        obj = _phone_obj(tmp_path / "scan.obj", scene[0])
+        with pytest.raises(SystemExit):
+            main(["process", str(obj), "--out", str(tmp_path / "out")])
+        assert seen["settled"] == ("up_axis", "units")
+        with pytest.raises(SystemExit):
+            main(["process", str(obj), "--out", str(tmp_path / "out"), "--units=mm"])
+        assert set(seen["settled"]) == {"up_axis", "units"}
 
     @pytest.mark.parametrize("option", [["--units", "km"], ["--up-axis", "w"]])
     def test_unknown_choices_exit_2(self, tmp_path, option, capsys) -> None:
@@ -219,6 +334,84 @@ class TestApi:
         )
 
     @pytest.mark.parametrize(
+        ("fields", "expected"),
+        [
+            ({"up_axis": "+y"}, ("y", "explicit")),  # as the API reports it back
+            ({"up_axis": " Y ", "units": "MM"}, ("y", "explicit")),
+        ],
+    )
+    def test_reported_spellings_are_accepted(
+        self, client, tmp_path, scene, fields, expected
+    ) -> None:
+        obj = _phone_obj(tmp_path / "scan.obj", scene[0])
+        r = client.post(
+            "/api/scans",
+            files={"file": ("scan.obj", obj.read_bytes(), "text/plain")},
+            data=fields,
+        )
+        assert r.status_code == 202, r.text
+        meta = r.json()["input"]
+        assert (meta["up_axis"], meta["up_method"]) == ("+" + expected[0], expected[1])
+        assert meta["units"] == "mm"
+
+    def test_input_warnings_reach_the_analysis(self, client, tmp_path, scene) -> None:
+        tilt = Rotation.from_rotvec(np.radians(30.0) * np.array([1.0, 1.0, 0.0]) / np.sqrt(2.0))
+        xyz = tmp_path / "tilted.xyz"
+        np.savetxt(xyz, scene[0] @ tilt.as_matrix().T, fmt="%.4f")
+        r = client.post(
+            "/api/scans", files={"file": ("tilted.xyz", xyz.read_bytes(), "text/plain")}
+        )
+        assert r.status_code == 202, r.text
+        assert any("not aligned" in w for w in r.json()["input"]["warnings"])
+        done = _wait(client, r.json()["id"])
+        assert done["status"] == "done", done["error"]
+        assert any("not aligned" in w for w in done["analysis"]["warnings"])
+
+    def test_settled_settings_are_passed_to_the_analysis(
+        self, client, monkeypatch, tmp_path, scene
+    ) -> None:
+        import trenchtwin.core
+
+        seen: dict = {}
+
+        def fake(cloud, config=None, **kwargs):
+            seen.update(kwargs)
+            raise trenchtwin.core.AnalysisError("stop here")
+
+        monkeypatch.setattr(trenchtwin.core, "analyze", fake)
+        obj = _phone_obj(tmp_path / "scan.obj", scene[0])
+        r = client.post("/api/scans", files={"file": ("scan.obj", obj.read_bytes(), "text/plain")})
+        assert r.json()["input"]["settled"] == ["up_axis", "units"]
+        assert _wait(client, r.json()["id"])["error"] == "stop here"
+        assert list(seen["settled"]) == ["up_axis", "units"]
+
+    def test_store_keeps_only_readable_suffixes(self, client) -> None:
+        scan_id = store.new_id()
+        assert store.save_source(scan_id, b"v 0 0 0\n", ".obj").name == "source.obj"
+        for bad in (".exe", ".OBJ", "", "/../x"):
+            with pytest.raises(ValueError, match="Unsupported source suffix"):
+                store.save_source(scan_id, b"", bad)
+
+    def test_up_axis_ambiguity_names_the_field(self, client, tmp_path) -> None:
+        rng = np.random.default_rng(5)
+        a, h = rng.uniform(0.0, 6.0, 20_000), rng.uniform(0.0, 3.0, 20_000)
+        corner = np.vstack(
+            [np.column_stack([a, np.zeros_like(a), h]), np.column_stack([np.zeros_like(a), a, h])]
+        )
+        xyz = tmp_path / "corner.xyz"
+        np.savetxt(xyz, corner + rng.normal(0.0, 0.003, corner.shape), fmt="%.4f")
+        r = client.post(
+            "/api/scans",
+            files={"file": ("corner.xyz", xyz.read_bytes(), "text/plain")},
+            data={"units": "m"},
+        )
+        assert r.status_code == 422, r.text
+        error = r.json()["detail"]["error"]
+        assert (error["code"], error["field"]) == ("ambiguous_scan", "up_axis")
+        assert "up_axis" in error["message"]
+        assert _stored_scans() == []
+
+    @pytest.mark.parametrize(
         ("field", "value"), [("up_axis", "up"), ("units", "km"), ("crs", "EPSG:0")]
     )
     def test_invalid_fields_are_rejected_before_storing(
@@ -249,6 +442,19 @@ class TestApi:
             "/api/scans",
             files={"file": ("scan.obj", obj.read_bytes(), "text/plain")},
             data={"units": "m"},  # ... declared as metres
+        )
+        # Too large to detect the up axis in: refused at once, naming the field to set.
+        assert r.status_code == 422, r.text
+        error = r.json()["detail"]["error"]
+        assert (error["code"], error["field"]) == ("ambiguous_scan", "units")
+        assert "probably not in metres" in error["message"]
+        assert "could not be read" not in error["message"]  # it was read; the units are wrong
+        assert _stored_scans() == []
+        # With the up axis given, the upload is stored and the analysis fails clearly.
+        r = client.post(
+            "/api/scans",
+            files={"file": ("scan.obj", obj.read_bytes(), "text/plain")},
+            data={"units": "m", "up_axis": "y"},
         )
         assert r.status_code == 202, r.text
         done = _wait(client, r.json()["id"])

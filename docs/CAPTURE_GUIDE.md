@@ -86,12 +86,14 @@ trench lying on its side, the folding rule 1000 m long), set what the file holds
 
 ```bash
 trenchtwin process "Scan 3.ply" --out out/scan3 --up-axis y --units m
-trenchtwin process scan.xyz --out out/scan --up-axis=-z      # negative axes need the '='
+trenchtwin process scan.xyz --out out/scan --up-axis -z
 ```
 
-`--up-axis` takes `auto x y z -x -y -z`, `--units` takes `auto m cm mm`. A scan whose size no
-trench can have (10 km long, 1 mm deep) is rejected with a message naming the option to set,
-instead of producing numbers.
+`--up-axis` takes `auto x y z -x -y -z` (and `+x +y +z`, as the detection line prints them),
+`--units` takes `auto m cm mm`. When the geometry does not show the up axis or the units, the
+run stops before any analysis with a message naming the option to set; it never guesses. A
+scan whose size no trench can have (10 km long, 1 mm deep) is rejected the same way instead of
+producing numbers.
 
 With control points (local `x, y, z` in TrenchTwin's z-up metre frame, as in the `classified.ply` of a run
 without control points):
@@ -112,20 +114,31 @@ The scan summary's `input` member reports what was detected (see [api.md](api.md
 
 - Check the detection line and any warnings, then the length of the folding rule.
 - Open `report.html`: depth, width, volume, pipes and the QA checks.
-- If the analysis reports no measurable depth, check that the scan shows the floor and at least
-  1 m of ground on both sides of the trench.
+- If the analysis reports that the depth could not be measured, check that the scan shows the
+  floor along the whole trench and at least 1 m of ground on both sides.
 
 ## How reliable is the detection?
 
-- The up axis is the direction along which the scan is a single-layer height field (snapped to a
-  coordinate axis within 12°, since phone apps align their frame with gravity). Which way along
-  it is up comes from the trench itself: its floor has walls rising on both sides. Apps write a
-  positive up axis, so that is assumed unless the geometry clearly says otherwise.
-- The units come from the point spacing and the size of the scan; metres win whenever plausible.
-- Both have been tested on synthetic trenches written in every orientation, unit, origin and as
-  meshes (`tests/io/test_io_phone_exports.py`: identical measurements), not on a corpus of real
-  app exports. A large flat-topped object beside the trench (a parked van) makes up and down
-  ambiguous: the positive axis is kept and a warning asks for `--up-axis`.
+- **Up axis.** The trench floor decides: it is the only flat surface with walls rising on two
+  opposite sides, and only the vertical axis shows it. Among the directions that show the floor,
+  the one along which the scan is a single-layer height field wins, snapped to a coordinate
+  axis within 12° (phone apps align their frame with gravity, so a sloping street does not tilt
+  the result). The floor also says which way is up; apps write a positive up axis, so that is
+  assumed unless the geometry clearly says otherwise.
+- **Façades and walls.** A house façade or a garden wall seen face-on is as large and flat as
+  the ground of a house-connection scan, so flatness alone cannot tell it from the ground; the
+  trench floor can. With the floor in the scan, façades across the end of the trench or beside
+  it (1–5 m high, with or without ground behind them) are handled; without a visible floor
+  (a corner of two walls, a scan of the street only) the run stops and asks for `--up-axis`.
+- **Units.** Point spacing, size and relief (the depth with the ground beside it) are compared
+  with what a phone trench scan looks like in m, cm and mm; metres win whenever plausible. When
+  two units fit almost equally well (a dense, shallow scan reads like a sparse, deep one ten
+  times larger) the run stops and asks for `--units`.
+- **What was tested.** Synthetic trenches written in every orientation, unit, origin and file
+  type, as meshes, and with façades, spoil heaps and a parked van
+  (`tests/io/test_io_phone_exports.py`, `tests/io/test_io_orient.py`: identical measurements),
+  not a corpus of real app exports. A large flat-topped object beside the trench (a parked van)
+  makes up and down ambiguous: the positive axis is kept and a warning asks for `--up-axis`.
 
 ---
 
@@ -145,6 +158,8 @@ obra y del responsable de seguridad.
 4. **Procesado:** `trenchtwin process "Scan 3.ply" --out out/scan3`. El programa detecta el eje
    vertical (y-up de ARKit, z-up, invertido) y las unidades (m, cm, mm) y dice con qué confianza.
    Si aparece un `Warning:` o el resultado no es plausible, indíquelos con `--up-axis y` y
-   `--units m`.
+   `--units m`. Si la geometría no decide (p. ej. sin fondo de zanja visible, solo fachadas), el
+   programa se detiene y pide `--up-axis` o `--units` en lugar de adivinar. Una fachada junto a
+   la zanja no es problema mientras el fondo de la zanja esté en el escaneo.
 5. **Comprobación:** mida el metro plegable en `classified.ply` (p. ej. con CloudCompare; debe
    dar 1,00 m) y revise `report.html`.

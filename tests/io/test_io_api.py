@@ -25,16 +25,21 @@ def test_public_api() -> None:
         "ASPRS_TO_LABEL",
         "LABEL_TO_ASPRS",
         "READ_SUFFIXES",
+        "SETTLED_CONFIDENCE",
         "UNITS",
         "UP_AXES",
+        "UP_AXIS_ALIASES",
         "WRITE_SUFFIXES",
         "Y_UP_TO_Z_UP",
+        "AmbiguousScanError",
         "CloudFormatError",
         "Scan",
         "Units",
         "UnitsEstimate",
         "UpAxis",
         "UpEstimate",
+        "canonical_units",
+        "canonical_up_axis",
         "estimate_units",
         "estimate_up",
         "load_scan",
@@ -44,6 +49,7 @@ def test_public_api() -> None:
         "write_cloud",
     }
     assert issubclass(CloudFormatError, ValueError)
+    assert issubclass(tio.AmbiguousScanError, CloudFormatError)  # shown to users as is
     assert READ_SUFFIXES == (".xyz", ".txt", ".csv", ".pts", ".ply", ".las", ".laz", ".obj")
     assert WRITE_SUFFIXES == (".xyz", ".ply", ".las", ".laz")
     assert all(s == s.lower() for s in READ_SUFFIXES + WRITE_SUFFIXES)
@@ -192,16 +198,32 @@ class TestUpAxis:
         np.testing.assert_array_equal(cloud.world, [[440000.5, 4474000.25, 10.0]])
         np.testing.assert_array_equal(cloud.offset, [440000.0, 4474000.0, 0.0])
 
-    @pytest.mark.parametrize("bad", ["up", "Y", "+-z", ""])
+    @pytest.mark.parametrize("bad", ["up", "Up", "+-z", "++y", "yz", ""])
     def test_unknown_up_axis(self, phone_scan, bad) -> None:
+        # The message names the value as given, not as normalised.
         with pytest.raises(CloudFormatError, match=re.escape(f"Unknown up axis '{bad}'; use one")):
             read_cloud(phone_scan.path, up_axis=bad)
 
-    @pytest.mark.parametrize("bad", ["auto", "km", "M", "inch"])
+    @pytest.mark.parametrize("bad", ["auto", "km", "metre", "inch", ""])
     def test_unknown_units(self, phone_scan, bad) -> None:
         # read_cloud converts exactly as told; detection ("auto") is load_scan's job.
         with pytest.raises(CloudFormatError, match=rf"Unknown units '{bad}'"):
             read_cloud(phone_scan.path, units=bad)
+
+    @pytest.mark.parametrize(
+        ("given", "same_as"), [("+y", "y"), ("Y", "y"), (" -Z ", "-z"), ("+X", "x")]
+    )
+    def test_up_axis_spellings(self, phone_scan, given, same_as) -> None:
+        # Scan.describe prints "+y": what the tool prints must be accepted back.
+        expected = read_cloud(phone_scan.path, up_axis=same_as).world
+        np.testing.assert_array_equal(read_cloud(phone_scan.path, up_axis=given).world, expected)
+        assert tio.canonical_up_axis(given) == same_as
+
+    @pytest.mark.parametrize(("given", "same_as"), [("MM", "mm"), (" cm", "cm"), ("M", "m")])
+    def test_units_spellings(self, phone_scan, given, same_as) -> None:
+        expected = read_cloud(phone_scan.path, units=same_as).world
+        np.testing.assert_array_equal(read_cloud(phone_scan.path, units=given).world, expected)
+        assert tio.canonical_units(given) == same_as
 
     @pytest.mark.parametrize(
         ("axis", "expected"),

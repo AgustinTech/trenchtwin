@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from scipy.spatial.transform import Rotation
 
-from trenchtwin.io import Y_UP_TO_Z_UP, Scan, load_scan, write_cloud
+from trenchtwin.io import Y_UP_TO_Z_UP, AmbiguousScanError, Scan, load_scan, write_cloud
 from trenchtwin.io._orient import (
     MIN_POINTS,
     SNAP_DEG,
@@ -218,10 +218,11 @@ class TestEstimateUnits:
         assert estimate.scale == {"m": 1.0, "cm": 0.01, "mm": 0.001}[unit]
 
     def test_statistics(self, trench) -> None:
-        spacing, extent = scan_statistics(trench)
+        spacing, extent, relief = scan_statistics(trench)
         # Random surface samples at 700 pts/m²: mean nearest-neighbour distance 0.5/√700 = 1.9 cm.
         assert spacing == pytest.approx(0.5 / math.sqrt(700.0), rel=0.35)
         assert 10.0 < extent < 11.0  # 5 m trench + 3 m of ground at each end, 1st–99th pct
+        assert relief == pytest.approx(1.1, abs=0.1)  # the trench depth: the scan's thickness
         # Clouds above 200 000 points are subsampled; the spacing is corrected for density.
         dense, _ = generate_trench(length=5.0, width=0.8, depth=1.1, density=5000.0, seed=3)
         assert len(dense) > 200_000
@@ -243,6 +244,176 @@ class TestEstimateUnits:
         assert estimate_units(absurd[: MIN_POINTS - 1]) == UnitsEstimate("m", "convention", 0.0)
 
 
+def _with_facade(
+    *,
+    across_end: bool,
+    gap: float,
+    height: float,
+    ground_behind: bool,
+    seed: int,
+    length: float = 6.0,
+    ground_extent: float = 3.5,
+) -> FloatArray:
+    """A ``length`` x 1.0 x 1.2 m trench (one DN160 pipe) with a house façade, z-up metres.
+
+    The façade (2 000 pts/m², 10 m wide) stands ``gap`` beyond the trench end
+    (``across_end``) or ``gap`` beside the trench, parallel to it. Without
+    ``ground_behind`` the house hides the ground behind its façade.
+    """
+    cloud, truth = generate_trench(
+        length=length,
+        width=1.0,
+        depth=1.2,
+        pipes=[{"radius": 0.08, "offset": 0.1, "z": -1.2 + 0.08}],
+        ground_extent=ground_extent,
+        density=1000.0,
+        yaw_deg=25.0 + 40.0 * seed,
+        seed=seed,
+    )
+    centre, axis, lateral = (np.asarray(truth[k]) for k in ("centre", "axis", "lateral"))
+    rel = cloud.world - centre
+    rng = np.random.default_rng(seed)
+    n = int(10.0 * height * 2000.0)
+    along, up = rng.uniform(-5.0, 5.0, n), rng.uniform(0.0, height, n)
+    if across_end:
+        hidden = rel @ axis > length / 2 + gap
+        facade = (length / 2 + gap) * axis + along[:, None] * lateral
+    else:
+        hidden = rel @ lateral > 0.5 + gap
+        facade = (0.5 + gap) * lateral + along[:, None] * axis
+    facade = centre + facade + np.outer(up, [0.0, 0.0, 1.0])
+    facade += rng.normal(0.0, 0.004, facade.shape)
+    world = cloud.world[~hidden] if not ground_behind else cloud.world
+    return np.vstack([world, facade])
+
+
+class TestFacades:
+    """A house façade is as large and flat as the ground of a house-connection scan.
+
+    Seen face-on it is a single layer like the ground, so the layer cue ties;
+    only the vertical axis shows the trench floor between its walls.
+    """
+
+    @pytest.mark.parametrize(
+        ("across_end", "gap", "height", "ground_behind"),
+        [
+            (True, 0.5, 2.5, False),
+            (True, 1.0, 1.5, True),
+            (True, 2.0, 1.0, False),
+            (False, 3.0, 2.5, False),  # 10 x 2.5 m beside the trench
+            (False, 1.5, 5.0, False),
+        ],
+    )
+    @pytest.mark.parametrize("axis", ["y", "-y", "z"])
+    def test_facade_does_not_win_the_up_axis(
+        self, across_end, gap, height, ground_behind, axis
+    ) -> None:
+        world = _with_facade(
+            across_end=across_end, gap=gap, height=height, ground_behind=ground_behind, seed=7
+        )
+        estimate = estimate_up(_as_file(world, axis), convention="z")
+        assert (estimate.label, estimate.method) == (_label(axis), "geometry")
+        assert estimate.confidence >= 0.7
+
+    @pytest.mark.parametrize(("gap", "height"), [(1.5, 3.0), (0.5, 5.0), (1.0, 8.0)])
+    @pytest.mark.parametrize("axis", ["y", "z"])
+    def test_pit_before_a_big_facade(self, gap, height, axis) -> None:
+        # A 1.5 m house-connection pit with 1 m of ground and a façade far larger than both.
+        # The corner between ground and façade is a height field seen along its bisector,
+        # 45° from up; that direction shows almost no floor and must not be chosen.
+        world = _with_facade(
+            across_end=True,
+            gap=gap,
+            height=height,
+            ground_behind=False,
+            seed=3,
+            length=1.5,
+            ground_extent=1.0,
+        )
+        estimate = estimate_up(_as_file(world, axis), convention="z")
+        assert (estimate.label, estimate.method) == (_label(axis), "geometry")
+        assert estimate.confidence >= 0.7
+
+    def test_facade_scan_in_arkit_frame_measures_like_the_original(self, tmp_path) -> None:
+        # The case that used to be measured lying on its side: 11 m long, 4.3 m deep.
+        from trenchtwin.core import analyze
+
+        world = _with_facade(across_end=False, gap=3.0, height=2.5, ground_behind=False, seed=8)
+        path = tmp_path / "facade.ply"
+        write_cloud(PointCloud.from_world(_as_file(world, "y")), path)
+        scan = load_scan(path)
+        assert (scan.up.label, scan.up.method) == ("+y", "geometry")
+        assert scan.settled == ("up_axis", "units")
+        reference = analyze(PointCloud.from_world(world)).geometry
+        measured = analyze(scan.cloud).geometry
+        assert measured.length == pytest.approx(reference.length, abs=0.01)
+        assert measured.depth_mean == pytest.approx(reference.depth_mean, abs=0.01)
+        assert measured.volume == pytest.approx(reference.volume, rel=0.01)
+        assert measured.length == pytest.approx(6.0, abs=0.3)
+        assert measured.depth_mean == pytest.approx(1.2, abs=0.06)
+
+    def test_corner_of_walls_without_ground_is_refused(self, tmp_path) -> None:
+        # Two façades at a corner and nothing else: no ground, no floor. Neither horizontal
+        # direction wins, so load_scan asks for the up axis instead of guessing.
+        rng = np.random.default_rng(5)
+        n = 20_000
+        a, h = rng.uniform(0.0, 6.0, n), rng.uniform(0.0, 3.0, n)
+        wall_1 = np.column_stack([a, np.zeros(n), h])
+        wall_2 = np.column_stack([np.zeros(n), a, h])
+        world = np.vstack([wall_1, wall_2]) + rng.normal(0.0, 0.003, (2 * n, 3))
+        path = tmp_path / "corner.ply"
+        write_cloud(PointCloud.from_world(_as_file(world, "y")), path)
+        with pytest.raises(AmbiguousScanError, match="does not show which way is up") as exc:
+            load_scan(path, units="m")
+        assert exc.value.setting == "up_axis"
+        assert "--up-axis" in str(exc.value)
+        assert load_scan(path, units="m", up_axis="y").up.method == "explicit"
+
+
+class TestUnitsRegressions:
+    """Units that used to be detected 10x wrong (the result then passed every check)."""
+
+    def test_dense_millimetre_pit_is_not_read_as_centimetres(self) -> None:
+        # A 1.2 x 1.0 x 1.0 m house-connection pit at 20 000 pts/m², little ground: read as
+        # centimetres it would be a 12 x 10 x 10 m pit of 1200 m³.
+        cloud, _ = generate_trench(
+            length=1.2,
+            width=1.0,
+            depth=1.0,
+            ground_extent=0.3,
+            density=20_000.0,
+            pipes=[],
+            seed=21,
+        )
+        estimate = estimate_units(_as_file(cloud.world, "y") * 1000.0)
+        assert (estimate.unit, estimate.method) == ("mm", "geometry")
+        assert estimate.confidence >= 0.5
+
+    def test_sparse_long_centimetre_scan_is_not_read_as_millimetres(self) -> None:
+        # 25 m of trench at about 5 cm spacing: read as millimetres it would be 2.5 m long.
+        cloud, _ = generate_trench(
+            length=25.0, width=0.8, depth=1.1, ground_extent=1.0, density=100.0, seed=22
+        )
+        estimate = estimate_units(cloud.world * 100.0)
+        assert (estimate.unit, estimate.method) == ("cm", "geometry")
+        assert estimate.confidence >= 0.5
+
+    def test_tie_between_units_is_refused(self, tmp_path) -> None:
+        # Two levels 430 units apart, a point every 3 units: in mm a 4 m site with a 0.43 m
+        # step scanned every 3 mm, in cm a 40 m site with a 4.3 m step scanned every 3 cm.
+        # Both are plausible phone scans, so load_scan asks instead of guessing.
+        rng = np.random.default_rng(6)
+        xy = rng.uniform(0.0, 4000.0, size=(400_000, 2))
+        z = np.where(xy[:, 0] < 2000.0, 0.0, -430.0) + rng.normal(0.0, 1.0, len(xy))
+        world = np.column_stack([xy, z])
+        path = tmp_path / "slab.ply"
+        write_cloud(PointCloud.from_world(world), path)
+        with pytest.raises(AmbiguousScanError, match="fits both") as exc:
+            load_scan(path)
+        assert exc.value.setting == "units"
+        assert "--units" in str(exc.value)
+
+
 class TestScanReport:
     def test_describe_and_dict(self, trench, tmp_path) -> None:
         path = tmp_path / "scan.ply"
@@ -254,6 +425,7 @@ class TestScanReport:
         assert summary["up_axis"] == "+y"
         assert summary["up_vector"] == [0.0, 1.0, 0.0]
         assert (summary["units"], summary["units_method"]) == ("mm", "geometry")
+        assert summary["settled"] == ["up_axis", "units"]
         assert summary["warnings"] == []
 
     @pytest.mark.parametrize(
@@ -275,6 +447,26 @@ class TestScanReport:
         )
         assert len(scan.warnings) == 1
         assert needle in scan.warnings[0]
+
+    @pytest.mark.parametrize(
+        ("up", "units", "settled"),
+        [
+            (("explicit", 1.0), ("explicit", 1.0), ("up_axis", "units")),
+            (("crs", 1.0), ("crs", 1.0), ("up_axis", "units")),
+            (("geometry", 0.8), ("geometry", 0.8), ("up_axis", "units")),
+            (("geometry", 0.79), ("geometry", 1.0), ("units",)),
+            (("axis", 0.0), ("geometry", 0.5), ()),  # the sign was assumed, the unit is unsure
+            (("convention", 0.0), ("convention", 0.0), ()),
+        ],
+    )
+    def test_settled_settings(self, up, units, settled) -> None:
+        scan = Scan(
+            PointCloud(np.zeros((1, 3))),
+            UpEstimate(axis_vector("y"), *up),
+            UnitsEstimate("mm", *units),
+        )
+        assert scan.settled == settled
+        assert scan.to_dict()["settled"] == list(settled)
 
     @pytest.mark.parametrize("method", ["explicit", "crs"])
     def test_given_choices_never_warn(self, method) -> None:

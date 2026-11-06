@@ -65,6 +65,7 @@ from trenchtwin.io._crs import normalize_crs
 from trenchtwin.io._las import ASPRS_TO_LABEL, LABEL_TO_ASPRS, read_las, write_las
 from trenchtwin.io._obj import read_obj
 from trenchtwin.io._orient import (
+    _EXTENT_RANGE,
     MIN_POINTS,
     UNIT_SCALE,
     UNITS,
@@ -101,6 +102,9 @@ LOW_UNIT_CONFIDENCE: Final = 0.9
 #: Confidence below which :func:`load_scan` refuses an automatic unit choice: another unit
 #: fits the scan almost as well (a margin under 0.3 on the log scale of ``unit_scores``).
 MIN_UNIT_CONFIDENCE: Final = 0.3
+#: Confidence from which a detected up axis or unit counts as settled (:attr:`Scan.settled`):
+#: an implausible result is then not blamed on it.
+SETTLED_CONFIDENCE: Final = 0.8
 #: Accepted spellings of the positive axes (``Scan.describe`` prints ``"+y"``).
 UP_AXIS_ALIASES: Final[dict[str, str]] = {"+x": "x", "+y": "y", "+z": "z"}
 
@@ -113,9 +117,11 @@ class AmbiguousScanError(CloudFormatError):
     """The file was read, but its geometry does not decide its up axis or its units.
 
     :func:`load_scan` raises it instead of guessing: a wrong guess would
-    produce plausible-looking but wrong measurements. ``setting`` names what
-    must be given explicitly (``"up_axis"`` or ``"units"``); the message, written
-    for end users, says why and how.
+    produce plausible-looking but wrong measurements. It is also raised when
+    the units (given, or the only ones the file could be in) make the scan a
+    size no trench scan has, since the up axis cannot be detected then.
+    ``setting`` names what must be given explicitly (``"up_axis"`` or
+    ``"units"``); the message, written for end users, says why and how.
     """
 
     def __init__(self, message: str, *, setting: str) -> None:
@@ -131,7 +137,7 @@ def canonical_up_axis(value: object) -> str:
     """
     text = str(value).strip().lower()
     text = UP_AXIS_ALIASES.get(text, text)
-    _check_choice("up axis", text, UP_AXES, extra=tuple(UP_AXIS_ALIASES))
+    _check_choice("up axis", value, text, UP_AXES, extra=tuple(UP_AXIS_ALIASES))
     return text
 
 
@@ -142,7 +148,7 @@ def canonical_units(value: object) -> str:
         CloudFormatError: not a unit.
     """
     text = str(value).strip().lower()
-    _check_choice("units", text, UNITS)
+    _check_choice("units", value, text, UNITS)
     return text
 
 
@@ -182,7 +188,7 @@ def read_cloud(
     """
     axis = canonical_up_axis(up_axis)
     unit = str(units).strip().lower()
-    _check_choice("units", unit, tuple(UNIT_SCALE))
+    _check_choice("units", units, unit, tuple(UNIT_SCALE))
     override = normalize_crs(crs, strict=True)
     path = Path(path)
     reader = _reader_for(path)
@@ -223,8 +229,32 @@ class Scan:
             "units": self.units.unit,
             "units_method": self.units.method,
             "units_confidence": round(self.units.confidence, 3),
+            "settled": list(self.settled),
             "warnings": self.warnings,
         }
+
+    @property
+    def settled(self) -> tuple[str, ...]:
+        """The settings not in doubt, of ``("up_axis", "units")``.
+
+        A setting is settled when it was given, follows from a CRS, or was
+        detected with a confidence of at least :data:`SETTLED_CONFIDENCE` (an
+        up axis whose sign was only assumed never is). The analysis does not
+        blame an implausible result on a settled setting
+        (:func:`trenchtwin.core.analyze`, ``settled``).
+        """
+
+        def sure(method: str, confidence: float) -> bool:
+            return method in ("explicit", "crs") or (
+                method == "geometry" and confidence >= SETTLED_CONFIDENCE
+            )
+
+        out: list[str] = []
+        if sure(self.up.method, self.up.confidence):
+            out.append("up_axis")
+        if sure(self.units.method, self.units.confidence):
+            out.append("units")
+        return tuple(out)
 
     @property
     def warnings(self) -> list[str]:
@@ -290,8 +320,11 @@ def load_scan(
     (:func:`estimate_up`). When the geometry does not decide (another unit
     fits almost as well, or no direction shows ground or a trench floor), it
     raises :class:`AmbiguousScanError` rather than guess. Explicit values
-    are applied as given. Georeferenced data (a CRS in the file or in ``crs``)
-    are z-up metres by definition and are not re-estimated.
+    are applied as given, but the up axis is only detected in a scan whose
+    size, in the units given or detected, a trench scan can have (0.3 m to
+    2 km); otherwise the units are what is wrong. Georeferenced data (a CRS in
+    the file or in ``crs``) are z-up metres by definition and are not
+    re-estimated.
 
     Args:
         path: The file to read; see :data:`READ_SUFFIXES`.
@@ -303,8 +336,10 @@ def load_scan(
         The z-up metre cloud and the estimates that produced it.
 
     Raises:
-        AmbiguousScanError: ``"auto"`` could not tell the up axis or the units.
-        CloudFormatError: as :func:`read_cloud`.
+        AmbiguousScanError: ``"auto"`` could not tell the up axis or the units,
+            or the up axis is ``"auto"`` and the units make the scan too large or
+            too small for a trench scan.
+        CloudFormatError: as :func:`read_cloud`, or an unknown ``up_axis`` or ``units``.
         OSError: the file cannot be opened.
     """
     axis = canonical_up_axis(up_axis)
@@ -329,6 +364,7 @@ def load_scan(
     elif georeferenced:
         up_estimate = UpEstimate(axis_vector("z"), "crs", 1.0)
     else:
+        _check_size(world, unit_estimate)  # the up axis can only be found in a metre-sized scan
         up_estimate = estimate_up(world, convention=_convention(reader))
         if up_estimate.method == "convention" and len(world) >= MIN_POINTS:
             raise AmbiguousScanError(
@@ -364,6 +400,38 @@ def _ambiguous_units(estimate: UnitsEstimate) -> str:
     )
 
 
+def _check_size(world: FloatArray, units: UnitsEstimate) -> None:
+    """Refuse a scan (in metres) whose robust extent no trench scan has.
+
+    Detected units always give a plausible extent, so this catches units that
+    were given wrongly and files that fit none of the units. Raises
+    :class:`AmbiguousScanError` (``setting="units"``).
+    """
+    if len(world) < MIN_POINTS:
+        return
+    if units.extent > 0.0:  # measured by estimate_units, in file units
+        extent = units.extent * units.scale
+    else:
+        lo, hi = np.percentile(world, [1.0, 99.0], axis=0)
+        extent = float(np.max(hi - lo))
+    smallest, largest = _EXTENT_RANGE
+    if smallest <= extent <= largest:
+        return
+    read = f"Read as {_UNIT_NAMES[units.unit]}, the scan spans {_length(extent)}"
+    if extent > largest:
+        problem = f"{read}, more than any trench scan (at most {_length(largest)})"
+    else:
+        problem = f"{read}, less than any trench scan (at least {_length(smallest)})"
+    if units.method == "explicit":
+        cause = f"the file is probably not in {_UNIT_NAMES[units.unit]}"
+    else:
+        cause = "its point spacing and size fit none of m, cm or mm"
+    raise AmbiguousScanError(
+        f"{problem}: {cause}. Set the units explicitly ({_UNITS_OPTION}: m, cm or mm).",
+        setting="units",
+    )
+
+
 def _length(metres: float) -> str:
     """``12.3 km``, ``8.5 m``, ``42 cm``, ``4.5 mm``: readable at every scale."""
     if metres >= 1000.0:
@@ -385,11 +453,17 @@ def _how(method: str, confidence: float) -> str:
 
 
 def _check_choice(
-    what: str, value: object, allowed: tuple[str, ...], *, extra: tuple[str, ...] = ()
+    what: str,
+    given: object,
+    value: str,
+    allowed: tuple[str, ...],
+    *,
+    extra: tuple[str, ...] = (),
 ) -> None:
+    """Raise unless ``value`` (``given``, normalised) is one of ``allowed``; name ``given``."""
     if value not in allowed:
         also = f" (or {', '.join(extra)})" if extra else ""
-        raise CloudFormatError(f"Unknown {what} {value!r}; use one of: {', '.join(allowed)}{also}.")
+        raise CloudFormatError(f"Unknown {what} {given!r}; use one of: {', '.join(allowed)}{also}.")
 
 
 def _convention(reader: _Reader) -> str:
@@ -507,6 +581,7 @@ __all__ = [
     "ASPRS_TO_LABEL",
     "LABEL_TO_ASPRS",
     "READ_SUFFIXES",
+    "SETTLED_CONFIDENCE",
     "UNITS",
     "UP_AXES",
     "UP_AXIS_ALIASES",

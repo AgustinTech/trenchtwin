@@ -28,7 +28,11 @@ of the same floor seen upside down. Only the vertical axis shows the floor
 (a façade seen from any side has no floor between walls), so a direction
 showing clearly more of it than any direction 45° or more away
 (:data:`MIN_FLOOR_MARGIN`) fixes the cone in which the layer cue then picks
-the exact direction. Without a floor in view, the layer cue decides alone.
+the exact direction, among the directions that show the floor themselves
+(the bisector of the corner between the ground and a façade is a height
+field too, and lies just inside the cone). Without a floor in view, the
+layer cue decides alone, and a façade as large as the ground leaves the
+axis undecided: :func:`~trenchtwin.io.load_scan` then asks for it.
 
 The layer cue cannot tell up from down. The floor cue can: seen upside down,
 the floor has a step *down* on both sides, like the roof of a box. The test
@@ -89,6 +93,8 @@ MIN_LAYER_SCORE: Final = 0.6
 MIN_AXIS_MARGIN: Final = 0.25
 #: Floor-cue margin at which the trench floor alone decides the vertical axis.
 MIN_FLOOR_MARGIN: Final = 0.5
+#: ... among the directions that show at least this share of the most floor any direction shows.
+_FLOOR_SHARE: Final = 0.5
 #: Fewer points than this are too few to estimate anything; conventions apply.
 MIN_POINTS: Final = 500
 
@@ -608,9 +614,10 @@ def estimate_up(world: FloatArray, *, convention: str = "z") -> UpEstimate:
     whatever else is in the scan. A house façade or a garden wall is a large
     flat surface too and can match the ground in the *layer* cue (single-layer
     cells, see the module docstring), but it shows no floor. The layer cue then
-    picks the exact direction within the floor's 45° cone (snapping to a
-    coordinate axis, see :data:`SNAP_DEG`), and decides alone when no
-    direction shows a floor (flat ground, a scan without a visible floor).
+    picks the exact direction among those within the floor's 45° cone that
+    show at least half as much floor themselves (snapping to a coordinate
+    axis, see :data:`SNAP_DEG`), and decides alone when no direction shows a
+    floor (flat ground, a scan without a visible floor).
 
     Args:
         world: ``(N, 3)`` coordinates in metres (any origin, any orientation).
@@ -654,15 +661,19 @@ def estimate_up(world: FloatArray, *, convention: str = "z") -> UpEstimate:
     near = np.abs(dirs @ dirs.T) >= math.cos(math.radians(45.0))  # same cone as each other
 
     def floor_margin(i: int) -> float:
-        here = float(floors[near[i]].max())
+        """How clearly direction ``i`` itself shows more floor than any direction 45° away."""
+        here = float(floors[i])
         rival = float(floors[~near[i]].max(initial=0.0))
         return min(1.0, here / _FULL_SUPPORT_CELLS) * _margin(here, rival)
 
-    # The floor cue restricts the choice to its cone when it is clear; the layer cue picks.
+    # A clear floor restricts the choice to the directions in its cone that show the floor
+    # themselves; the layer cue picks among them. Showing it matters: the bisector of the
+    # corner between the ground and a façade is a height field too (each surface is seen
+    # once), and it lies just inside the cone, but it shows little floor.
     allowed = np.ones(len(dirs), dtype=bool)
     i_floor = int(np.argmax(floors))
     if floor_margin(i_floor) >= MIN_FLOOR_MARGIN:
-        allowed = near[i_floor]
+        allowed = near[i_floor] & (floors >= _FLOOR_SHARE * floors[i_floor])
     best = int(np.flatnonzero(allowed)[np.argmax(layers[allowed])])
     axes = np.flatnonzero(allowed[:3])
     if len(axes):

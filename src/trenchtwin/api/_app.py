@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import logging
 import math
@@ -36,8 +37,10 @@ _LOG = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
-def _err(code: str, msg: str, status: int = 400) -> HTTPException:
-    return HTTPException(status_code=status, detail={"error": {"code": code, "message": msg}})
+def _err(code: str, msg: str, status: int = 400, **extra: str) -> HTTPException:
+    return HTTPException(
+        status_code=status, detail={"error": {"code": code, "message": msg, **extra}}
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -47,6 +50,7 @@ def _err(code: str, msg: str, status: int = 400) -> HTTPException:
 
 def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
     from trenchtwin.core import AnalysisError, analyze
+    from trenchtwin.core._plausibility import SETTINGS
     from trenchtwin.export import analysis_to_dict
 
     meta = store.load_meta(scan_id)
@@ -56,7 +60,10 @@ def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
         cloud = store.load_cloud_npz(scan_id)
         if cloud is None:
             raise AnalysisError("The stored point cloud is missing; upload the scan again.")
-        result = analyze(cloud, config)
+        # Settings that are certainly right (given, or detected with high confidence) are
+        # not blamed for an implausible result.
+        settled = [str(k) for k in (meta.get("input") or {}).get("settled", [])]
+        result = analyze(cloud, config, settled=[k for k in settled if k in SETTINGS])
         if meta.get("georef"):  # the stored cloud is already in map coordinates
             from trenchtwin.georef import GeorefFit, attach_georef
 
@@ -268,11 +275,12 @@ def create_app() -> FastAPI:
     ) -> dict:
         from trenchtwin.io import (
             READ_SUFFIXES,
-            UNITS,
-            UP_AXES,
+            AmbiguousScanError,
             CloudFormatError,
             Units,
             UpAxis,
+            canonical_units,
+            canonical_up_axis,
             load_scan,
         )
         from trenchtwin.io._crs import normalize_crs
@@ -291,12 +299,14 @@ def create_app() -> FastAPI:
             )
 
         # Validate every parameter before anything is stored.
-        up_axis = str(form.get("up_axis") or "auto").strip()
-        units = str(form.get("units") or "auto").strip()
-        if up_axis not in UP_AXES:
-            raise _err("bad_request", f"Field 'up_axis' must be one of: {', '.join(UP_AXES)}.")
-        if units not in UNITS:
-            raise _err("bad_request", f"Field 'units' must be one of: {', '.join(UNITS)}.")
+        try:  # case and blanks are ignored; +x, +y and +z are accepted for x, y and z
+            up_axis = canonical_up_axis(str(form.get("up_axis") or "auto"))
+        except CloudFormatError as exc:
+            raise _err("bad_request", f"Field 'up_axis': {exc}") from None
+        try:
+            units = canonical_units(str(form.get("units") or "auto"))
+        except CloudFormatError as exc:
+            raise _err("bad_request", f"Field 'units': {exc}") from None
         crs_str = str(form.get("crs") or "").strip() or None
         try:
             normalize_crs(crs_str, strict=True)
@@ -329,16 +339,22 @@ def create_app() -> FastAPI:
 
         name = str(form.get("name") or file.filename or scan_id)
 
-        try:
-            scan = load_scan(
-                source_path,
-                # With control points, 'crs' names the map coordinates: the scan is local.
-                crs=None if georef_fit is not None else crs_str,
-                up_axis=cast("UpAxis", up_axis),
-                units=cast("Units", units),
+        try:  # in the thread pool: detecting the up axis and units takes a moment
+            scan = await asyncio.get_running_loop().run_in_executor(
+                _EXECUTOR,
+                functools.partial(
+                    load_scan,
+                    source_path,
+                    # With control points, 'crs' names the map coordinates: the scan is local.
+                    crs=None if georef_fit is not None else crs_str,
+                    up_axis=cast("UpAxis", up_axis),
+                    units=cast("Units", units),
+                ),
             )
         except Exception as exc:
             store.delete_scan(scan_id)  # nothing usable was stored
+            if isinstance(exc, AmbiguousScanError):  # read, but the up axis or units are unclear
+                raise _err("ambiguous_scan", str(exc), 422, field=exc.setting) from None
             if isinstance(exc, CloudFormatError):  # written for end users, never holds paths
                 message = f"The uploaded file could not be read: {exc}"
             else:

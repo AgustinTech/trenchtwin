@@ -8,7 +8,7 @@ Portfolio project for [sizeless.de](https://sizeless.de): smartphone-LiDAR trenc
 - **Geometry** — length, width, depth, volume, floor slope and roughness, wall angles, cross-sections and longitudinal profile.
 - **Utilities** — detects buried pipes (cylinder fit) and reports diameter, cover, station and crossing angle.
 - **QA** — configurable checks against depth, width, floor slope, pipe cover and shoring requirements; each check produces a PASS / WARN / FAIL result.
-- **Phone scans** — reads 3D Scanner App, Scaniverse and Polycam exports (PLY, OBJ meshes, LAS) as they come: detects the up axis (ARKit y-up, z-up, flipped) and the units (m, cm, mm) from the geometry with a confidence score, or takes `--up-axis` / `--units`; absurd sizes (a 10 km trench) become an error that names the fix. How to scan a trench: [docs/CAPTURE_GUIDE.md](docs/CAPTURE_GUIDE.md).
+- **Phone scans** — designed for 3D Scanner App, Scaniverse and Polycam exports (PLY, OBJ meshes, LAS): detects the up axis (ARKit y-up, z-up, flipped) and the units (m, cm, mm) from the geometry with a confidence score, refuses to guess when the geometry does not decide, or takes `--up-axis` / `--units`; absurd sizes (a 10 km trench) become an error that names the fix. Validated on synthetic scans converted to every orientation, unit and file type, not yet on a corpus of real app exports. How to scan a trench: [docs/CAPTURE_GUIDE.md](docs/CAPTURE_GUIDE.md).
 - **Georeferencing** — places a local phone scan in a projected CRS from a few control points (CSV): 2D similarity fit with per-point residuals, leave-one-out check residuals and outlier detection; see [docs/GEOREFERENCING.md](docs/GEOREFERENCING.md).
 - **Exports** — self-contained HTML report, JSON, GeoJSON (WGS84 via pyproj), DXF R2000, CSV (sections, profile, utilities), classified LAS/LAZ/PLY.
 - **REST API** — FastAPI, background analysis, binary point buffer for the viewer, all exports as downloads.
@@ -77,7 +77,8 @@ See [docs/BENCHMARK.md](docs/BENCHMARK.md) for current numbers on synthetic scen
 
 `.xyz .txt .csv .pts` (Leica) `.ply` `.las .laz` `.obj` (phone LiDAR meshes; vertices are used).
 Up axis and units are detected (`--up-axis auto`, `--units auto`) unless given; files with a CRS
-are taken as z-up metres. The CLI prints what it detected and how sure it is.
+are taken as z-up metres. The CLI prints what it detected and how sure it is, and stops with a
+message naming the option to set when the geometry does not decide.
 
 ## License
 

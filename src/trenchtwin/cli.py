@@ -7,6 +7,7 @@ import importlib.util
 import json
 import math
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 
@@ -174,7 +175,8 @@ def _cmd_process(args: argparse.Namespace) -> None:
 
     print("Running analysis…")
     try:
-        result = analyze(cloud, config)
+        # Settings that are certainly right are not blamed for an implausible result.
+        result = analyze(cloud, config, settled=scan.settled)
     except AnalysisError as exc:
         print(f"Analysis failed: {exc}", file=sys.stderr)
         sys.exit(1)
@@ -237,8 +239,29 @@ def _positive_metres(text: str) -> float:
     return value
 
 
+def _choice(aliases: dict[str, str]) -> Callable[[str], str]:
+    """argparse type: case and blanks ignored, ``aliases`` mapped (``choices`` then checks)."""
+
+    def convert(text: str) -> str:
+        text = text.strip().lower()
+        return aliases.get(text, text)
+
+    return convert
+
+
+def _join_negative_axes(argv: list[str]) -> list[str]:
+    """``--up-axis -y`` → ``--up-axis=-y``: argparse takes ``-y`` for an option otherwise."""
+    out: list[str] = []
+    for token in argv:
+        if out and out[-1] == "--up-axis" and token.strip().lower() in ("-x", "-y", "-z"):
+            out[-1] = f"--up-axis={token}"
+        else:
+            out.append(token)
+    return out
+
+
 def main(argv: list[str] | None = None) -> None:
-    from trenchtwin.io import UNITS, UP_AXES
+    from trenchtwin.io import UNITS, UP_AXES, UP_AXIS_ALIASES
 
     parser = argparse.ArgumentParser(
         prog="trenchtwin",
@@ -253,7 +276,7 @@ def main(argv: list[str] | None = None) -> None:
 
     # process
     p_proc = sub.add_parser("process", help="Process a point cloud file.")
-    p_proc.add_argument("file", help="Input file (.xyz .ply .las .laz …)")
+    p_proc.add_argument("file", help="Input file (.ply .obj .las .laz .xyz .txt .csv .pts)")
     p_proc.add_argument("--out", default="out", help="Output directory")
     p_proc.add_argument(
         "--crs",
@@ -295,14 +318,16 @@ def main(argv: list[str] | None = None) -> None:
     p_proc.add_argument(
         "--up-axis",
         default="auto",
+        type=_choice(UP_AXIS_ALIASES),
         choices=UP_AXES,
         metavar="{" + ",".join(UP_AXES) + "}",
-        help="Vertical axis of the file (default: auto, detected from the trench's shape). "
-        "Write negative axes as --up-axis=-y. Phone apps (ARKit) export y-up.",
+        help="Vertical axis of the file (default: auto, detected from the trench's shape; "
+        "+x, +y and +z are accepted too). Phone apps (ARKit) export y-up.",
     )
     p_proc.add_argument(
         "--units",
         default="auto",
+        type=_choice({}),
         choices=UNITS,
         help="Length unit of the file (default: auto, detected from point spacing and size).",
     )
@@ -313,7 +338,7 @@ def main(argv: list[str] | None = None) -> None:
     p_serve.add_argument("--port", type=int, default=8000)
     p_serve.add_argument("--data-dir", default=None, help="Override TRENCHTWIN_DATA_DIR")
 
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_join_negative_axes(sys.argv[1:] if argv is None else argv))
     if args.command == "demo":
         _cmd_demo(args)
     elif args.command == "process":

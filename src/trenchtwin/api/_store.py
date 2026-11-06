@@ -12,10 +12,13 @@ from typing import Any
 
 import numpy as np
 
+from trenchtwin.io import READ_SUFFIXES
+
 _ID_RE = re.compile(r"^[0-9a-f]{10}$")
 _DATA_DIR = Path(os.environ.get("TRENCHTWIN_DATA_DIR", "./data"))
 _MAX_MB = int(os.environ.get("TRENCHTWIN_MAX_UPLOAD_MB", "2048"))
-_ALLOWED_SUFFIXES = {".xyz", ".txt", ".csv", ".pts", ".ply", ".las", ".laz", ".obj"}
+#: Suffixes a stored source file may have: exactly those the readers accept.
+_ALLOWED_SUFFIXES = frozenset(READ_SUFFIXES)
 
 
 def _scans_dir() -> Path:
@@ -60,6 +63,14 @@ def load_meta(scan_id: str) -> dict[str, Any] | None:
 
 
 def save_source(scan_id: str, data: bytes, suffix: str) -> Path:
+    """Store an upload as ``source<suffix>``; ``suffix`` must be a readable cloud type.
+
+    Raises:
+        ValueError: ``suffix`` is not one of :data:`trenchtwin.io.READ_SUFFIXES`
+            (the upload handler checks first; this keeps the store safe on its own).
+    """
+    if suffix not in _ALLOWED_SUFFIXES:
+        raise ValueError(f"Unsupported source suffix {suffix!r}.")
     p = scan_dir(scan_id) / f"source{suffix}"
     _atomic_write(p, data)
     return p
