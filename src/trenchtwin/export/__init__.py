@@ -173,6 +173,8 @@ def analysis_to_dict(analysis: Analysis, *, include_labels: bool = False) -> dic
         "warnings": list(analysis.warnings),
         "timings_ms": dict(analysis.timings_ms),
     }
+    # Control-point georeferencing (None when the scan was not georeferenced).
+    out["georef"] = None if analysis.georef is None else analysis.georef.to_dict()
     if include_labels:
         out["labels"] = analysis.labels.tolist()
     return out
@@ -180,6 +182,7 @@ def analysis_to_dict(analysis: Analysis, *, include_labels: bool = False) -> dic
 
 def analysis_from_dict(data: dict[str, Any]) -> Analysis:
     """Reconstruct an :class:`Analysis` from a dict produced by :func:`analysis_to_dict`."""
+    from trenchtwin.georef import GeorefFit
     from trenchtwin.model import (
         Analysis,
         Status,
@@ -308,6 +311,7 @@ def analysis_from_dict(data: dict[str, Any]) -> Analysis:
         labels=labels,
         warnings=list(data.get("warnings", [])),
         timings_ms=dict(data.get("timings_ms", {})),
+        georef=GeorefFit.from_dict(data["georef"]) if data.get("georef") else None,
     )
 
 
@@ -328,27 +332,33 @@ def to_dxf(analysis: Analysis, *, title: str | None = None) -> str:
 
 
 def to_geojson(analysis: Analysis) -> dict[str, Any]:
-    """RFC 7946 FeatureCollection. Transforms to WGS84 when pyproj is available."""
+    """RFC 7946 FeatureCollection. Transforms to WGS84 when pyproj is available.
+
+    Without a CRS (or without pyproj) the coordinates are written as they are, which
+    RFC 7946 does not allow; ``properties.wgs84`` says which of the two a file holds.
+    """
     offset = np.asarray(analysis.cloud.offset)
     crs = analysis.cloud.crs
+    transformer = None
+    if crs:
+        try:
+            from pyproj import Transformer
+
+            transformer = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
+        except Exception:
+            transformer = None
 
     def to_wgs84(xyz_local: np.ndarray) -> list:
         world = np.asarray(xyz_local) + offset
-        if crs:
-            try:
-                from pyproj import Transformer
-
-                tr = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
-                out = []
-                for pt in world:
-                    lon, lat = tr.transform(pt[0], pt[1])
-                    coord = [round(float(lon), 8), round(float(lat), 8)]
-                    if len(pt) > 2:
-                        coord.append(round(float(pt[2]), 4))
-                    out.append(coord)
-                return out
-            except Exception:
-                pass
+        if transformer is not None:
+            out = []
+            for pt in world:
+                lon, lat = transformer.transform(pt[0], pt[1])
+                coord = [round(float(lon), 8), round(float(lat), 8)]
+                if len(pt) > 2:
+                    coord.append(round(float(pt[2]), 4))
+                out.append(coord)
+            return out
         return [
             [round(float(p[0]), 4), round(float(p[1]), 4)]
             + ([round(float(p[2]), 4)] if len(p) > 2 else [])
@@ -419,6 +429,28 @@ def to_geojson(analysis: Analysis) -> dict[str, Any]:
             }
         )
 
+    # Control points of a georeferenced scan, with their fit residuals.
+    if analysis.georef is not None:
+        for cp in analysis.georef.control_points:
+            e, n, h = cp.world
+            coords = to_wgs84(np.array([[e, n, 0.0 if h is None else h]]) - offset)[0]
+            if h is None:  # no height known: a 2D position
+                coords = coords[:2]
+            features.append(
+                {
+                    "type": "Feature",
+                    "geometry": {"type": "Point", "coordinates": coords},
+                    "properties": {
+                        "type": "control_point",
+                        "name": cp.name,
+                        "residual_horizontal_m": round(cp.horizontal_m, 4),
+                        "residual_vertical_m": None if cp.d_up is None else round(cp.d_up, 4),
+                        "used": cp.used,
+                        "outlier": cp.outlier,
+                    },
+                }
+            )
+
     return {
         "type": "FeatureCollection",
         "features": features,
@@ -431,6 +463,10 @@ def to_geojson(analysis: Analysis) -> dict[str, Any]:
             "qa_status": _status_str(analysis.status),
             "n_utilities": len(analysis.utilities),
             "crs": crs,
+            # True: coordinates are WGS84 longitude/latitude (RFC 7946). False: they
+            # are the cloud's own coordinates (no CRS, or no pyproj to convert them).
+            "wgs84": transformer is not None,
+            "georef": None if analysis.georef is None else analysis.georef.describe(),
         },
     }
 

@@ -100,6 +100,7 @@ def test_geojson_with_known_crs(sample_analysis) -> None:
     gj = to_geojson(sample_analysis)
     assert gj["type"] == "FeatureCollection"
     assert gj["properties"]["crs"] == "EPSG:25830"
+    assert gj["properties"]["wgs84"] is True
     assert len(gj["features"]) == 2 + 2 * len(sample_analysis.utilities)
 
     outline = next(f for f in gj["features"] if f["properties"]["type"] == "trench_outline")
@@ -120,6 +121,7 @@ def test_geojson_without_crs_falls_back_to_raw_coords(sample_analysis) -> None:
     sample_analysis.cloud.crs = None
     gj = to_geojson(sample_analysis)
     assert gj["properties"]["crs"] is None
+    assert gj["properties"]["wgs84"] is False  # not RFC 7946: the file says so
     outline = next(f for f in gj["features"] if f["properties"]["type"] == "trench_outline")
     coords = outline["geometry"]["coordinates"][0]
     # No transform applied: values are raw world coordinates

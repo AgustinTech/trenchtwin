@@ -60,3 +60,30 @@ trenchtwin serve                               # API + viewer on http://127.0.0.
 ## History
 The first prototype (in-memory API, along-axis pipes only, reportlab PDF) is preserved in the git
 history (branch `mac-original`). Its benchmark set the accuracy bar the current code must meet.
+
+<!-- code-review-graph MCP tools -->
+## Code graph tools (code-review-graph MCP)
+
+Narrow scope with the graph, then read the source. The source wins if they disagree; an empty result can mean "not indexed".
+
+| Need | Tool |
+| --- | --- |
+| Review a change | `detect_changes_tool`, `get_review_context_tool` |
+| Blast radius / affected flows | `get_impact_radius_tool`, `get_affected_flows_tool` |
+| Callers, callees, tests | `query_graph_tool` (callers_of / callees_of / tests_for) |
+| Find code by name or idea | `semantic_search_nodes_tool` |
+| Overview | `get_architecture_overview_tool`, `get_minimal_context_tool` |
+
+The graph updates automatically (`--auto-watch` + hooks).
+<!-- /code-review-graph MCP tools -->
+
+## graphify
+
+This project has a knowledge graph at graphify-out/ with god nodes, community structure, and cross-file relationships.
+
+Rules:
+- When graphify-out/graph.json exists, run `graphify query "<question>"` before your first grep, search or source-file read for a codebase question, and put this rule in every subagent prompt that explores code. Read raw files only for lines the graph or an earlier read already located. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
+- If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
+- Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
+- After modifying code, run `graphify update .` to keep the graph current (AST-only, no API cost).
+- A committed graphify-out/graph.json is rewritten whole on every build, so a large diff to it in a pull request is expected. Do not flag it as churn or suggest skipping the graph rebuild or its hooks.
