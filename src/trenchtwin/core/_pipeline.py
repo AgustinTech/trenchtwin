@@ -55,7 +55,8 @@ _FLOOR_SKEW_MIN = 0.004
 #: A pipe's diameter is reported as uncertain when the scan noise exceeds this fraction of its
 #: radius: only the crown then stands clear of the floor noise. On 261 pipes of fresh harness
 #: scenes the diameter error stayed under 9 mm (mean 0.2-2.2 mm) below a ratio of 0.25 (noise
-#: over nominal radius) and reached 13-30 mm above it.
+#: over nominal radius) and reached 13-30 mm above it; the cover of a small pipe that does not
+#: run parallel to the floor was off by up to 4 cm there.
 _PIPE_NOISE_RATIO = 0.25
 #: Smallest half height (m) of the pipe detector's floor-layer search around the measured floor
 #: line (a rough floor deviates from the line by a few centimetres).
@@ -918,8 +919,8 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
         if det.ground_sigma > _PIPE_NOISE_RATIO * util.radius:
             warnings_list.append(
                 f"{util.id}: the scan noise ({1000 * det.ground_sigma:.0f} mm) is over a quarter "
-                f"of the pipe radius, so its {util.diameter_mm:.0f} mm diameter may be off by "
-                "up to a few centimetres."
+                f"of the pipe radius, so its {util.diameter_mm:.0f} mm diameter and its cover "
+                "may be off by up to a few centimetres."
             )
     t1 = _tick("utilities", t1)
 

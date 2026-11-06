@@ -255,3 +255,28 @@ def test_diameter_of_a_small_pipe_at_high_noise_is_reported_as_uncertain(radius,
     assert len(result.utilities) == 1
     flagged = [w for w in result.warnings if w.startswith("U1:") and "diameter" in w]
     assert bool(flagged) == uncertain
+
+
+@pytest.mark.parametrize("floor_slope", [0.015, -0.015])
+def test_small_pipe_off_the_floor_gradient_is_found_at_13mm_noise(floor_slope):
+    """Regression: a level DN63 in a trench whose floor falls 1.5 % (it rests on the floor at
+    mid length and leaves it towards the ends) was missed at 10-13 mm noise; the base found
+    it. Only its crown clears the noise, the resting model (parallel to the floor) does not
+    fit it, and the free fit was then rejected because its inliers lay on the lower half of
+    the circle. The pipe is found, with its size flagged as uncertain."""
+    cloud, _ = shaped_trench(
+        length=5.0,
+        width=1.1,
+        depth=1.2,
+        floor_slope=floor_slope,
+        pipe_gradient=0.0,
+        pipes=((0.0315, -0.15),),
+        density=3000.0,
+        noise=0.013,
+        yaw_deg=35.0,
+        seed=1,
+    )
+    result = analyze(cloud)
+    assert len(result.utilities) == 1
+    assert result.utilities[0].diameter_mm == pytest.approx(63.0, abs=15.0)
+    assert any(w.startswith("U1:") and "diameter" in w for w in result.warnings)

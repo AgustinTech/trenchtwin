@@ -413,11 +413,6 @@ def _refine_cylinder(
     return x
 
 
-def _seen_from_above(q: np.ndarray, u: np.ndarray, x: np.ndarray) -> bool:
-    """True when the inliers lie on the upper half of the circle on average (seen from above)."""
-    return bool(len(q) > 0 and float(np.mean(q[:, 1] - x[1] - x[4] * u)) > 0.0)
-
-
 def _coverage_ok(
     q: np.ndarray, u: np.ndarray, x: np.ndarray, length: float, width: float = math.inf
 ) -> bool:
@@ -538,7 +533,6 @@ def _best_cylinder(
             and (1.0 - _RADIUS_SLACK) * lim.r_lo <= r <= (1.0 + _RADIUS_SLACK) * lim.r_hi
             and abs(x[0]) <= lim.half_width + 0.05
             and x[1] - r >= bottom_min
-            and _seen_from_above(q[inl], u[inl], x)
             and _coverage_ok(q[inl], u[inl], x, lim.length, 2.0 * lim.half_width)
             and _support_ratio(x, u[inl], int(inl.sum()), lim) >= _MIN_SUPPORT
         )

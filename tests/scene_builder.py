@@ -33,6 +33,7 @@ def shaped_trench(
     ground_cross_slope: float = 0.0,
     floor_slope: float = 0.0,
     pipes: tuple[tuple[float, ...], ...] = (),
+    pipe_gradient: float | None = None,
     density: float = 1500.0,
     noise: float = 0.005,
     outliers: float = 0.002,
@@ -48,7 +49,9 @@ def shaped_trench(
     pairs, or ``(radius, lateral offset, bed)`` for a pipe whose bottom lies ``bed`` (m) below
     the floor (negative: lifted above it), or ``(radius, lateral offset, bed, angle_deg)`` for
     one crossing the axis at ``angle_deg`` in plan (through ``(0, offset)``); only its part
-    above the floor and inside the trench is seen.
+    above the floor and inside the trench is seen. The pipes run parallel to the floor, or
+    with the gradient ``pipe_gradient`` along their axis (resting on the floor at ``u = 0``,
+    lifted off it on one side and sunk into it on the other when the floor slopes otherwise).
     Returns ``(cloud, truth)``: ``width_bottom``, ``width_top`` (at the trench centre, between
     the two rim points), ``depth`` (on the centre line of the bottom), ``volume``,
     ``floor_slope_pct`` and the wall angles from horizontal.
@@ -85,8 +88,13 @@ def shaped_trench(
     u, v = rng.uniform(-half_l, half_l, n), rng.uniform(-width / 2, width / 2, n)
     hidden = np.zeros(n, dtype=bool)
     for r, off, *rest in pipes:
+        bed = float(rest[0]) if rest else 0.0
         a = math.radians(float(rest[1])) if len(rest) > 1 else 0.0
-        hidden |= np.abs(-math.sin(a) * u + math.cos(a) * (v - off)) < r
+        under = np.abs(-math.sin(a) * u + math.cos(a) * (v - off)) < r
+        if pipe_gradient is not None:  # hidden only where the axis is above the floor
+            t = math.cos(a) * u + math.sin(a) * (v - off)
+            under &= -depth + pipe_gradient * t + r - bed > floor_z(u)
+        hidden |= under
     parts.append(np.column_stack([u, v, floor_z(u)])[~hidden])
     # side walls from the floor to the ground
     for side in (1.0, -1.0):
@@ -120,7 +128,8 @@ def shaped_trench(
         u = t * math.cos(a) - r * np.cos(phi) * math.sin(a)
         v = off + t * math.sin(a) + r * np.cos(phi) * math.cos(a)
         # an oblique pipe on a sloping floor runs level with the floor along its own axis
-        z = floor_z(t * math.cos(a)) + r - bed + r * np.sin(phi)
+        base = floor_z(t * math.cos(a)) if pipe_gradient is None else -depth + pipe_gradient * t
+        z = base + r - bed + r * np.sin(phi)
         seen = (
             (z > floor_z(u))
             & (np.abs(u) < half_l)
