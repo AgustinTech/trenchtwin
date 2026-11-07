@@ -133,10 +133,10 @@ export class SectionView {
     ctx.textBaseline = 'top';
     ctx.textAlign = 'left';
     ctx.fillText('Left', x0, y1 + 5);
-    const leftEnd = x0 + ctx.measureText('Left').width + 6;
+    const leftEnd = x0 + ctx.measureText('Left').width + 12;
     ctx.textAlign = 'right';
     ctx.fillText('Right', x1, y1 + 5);
-    const rightStart = x1 - ctx.measureText('Right').width - 6;
+    const rightStart = x1 - ctx.measureText('Right').width - 12;
     ctx.textAlign = 'center';
     for (const [o, px] of xTicks) {
       const label = fmtM(Math.abs(o) < step / 1e3 ? 0 : Math.abs(o), dec, '').trim();
@@ -234,7 +234,8 @@ export class SectionView {
     ctx.textBaseline = 'bottom';
     ctx.fillText(fmtM(2 * halfTop), (X(-halfTop) + X(halfTop)) / 2, dimY - 3);
     const depthText = fmtM(depth);
-    const dimX = Math.min(X(halfTop) + 14, x1 - ctx.measureText(depthText).width - 8);
+    const rightEdge = Math.max(X(halfTop), X(-halfTop));
+    const dimX = Math.min(rightEdge + 14, x1 - ctx.measureText(depthText).width - 8);
     dimLine(ctx, dimX, Y(0), dimX, Y(-depth));
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
