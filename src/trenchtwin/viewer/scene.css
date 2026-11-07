@@ -1,0 +1,110 @@
+/* 3D scene chrome: labels glued to 3D anchors, the measuring hint and the
+   keyboard crosshair. Base classes (.tag, .capsule, .btn-text) and every
+   token come from styles.css; only scene-specific layout lives here. */
+
+/* ── labels over the canvas ─────────────────────────────────────────────── */
+#labels {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+  contain: strict;
+}
+#labels .tag {
+  position: absolute;
+  left: 0;
+  top: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  -webkit-user-select: none;
+  user-select: none;
+  will-change: transform;
+  transition: opacity 150ms cubic-bezier(.2, 0, 0, 1);
+}
+#labels .tag[data-faded] { opacity: 0; }
+#labels .tag-pipe {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+#labels .tag-pipe .dot { flex: none; }
+#labels .tag-measure {
+  border: 1.5px solid var(--accent-edge, #C2410C);
+}
+/* The live distance while aiming follows the pointer: no fade lag. */
+#labels .tag-live { transition: none; }
+
+/* ── measuring hint (top centre of the visible 3D area) ─────────────────── */
+#measure-hint {
+  position: fixed;
+  z-index: 10;
+  top: calc(var(--safe-t, 0px) + 8px + 44px + 12px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100vw - 32px);
+  padding-top: 0;
+  padding-bottom: 0;
+  padding-right: 4px;
+  min-height: 44px;
+  white-space: nowrap;
+  -webkit-user-select: none;
+  user-select: none;
+}
+#measure-hint[hidden] { display: none; }
+#measure-hint .hint-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 4px;
+}
+#measure-hint .btn-text { flex: none; }
+@media (min-width: 900px) {
+  #measure-hint {
+    top: 20px;
+    left: calc((100% - var(--inspector-w, 380px)) / 2);
+    max-width: calc(100% - var(--inspector-w, 380px) - 220px);
+  }
+}
+
+/* ── keyboard crosshair (canvas focused, measuring, last input a key) ───── */
+#crosshair {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+#crosshair[hidden] { display: none; }
+#crosshair::before,
+#crosshair::after {
+  content: "";
+  position: absolute;
+  box-sizing: border-box;
+}
+/* Ring with a clear centre so the point under it stays visible. */
+#crosshair::before {
+  width: 28px;
+  height: 28px;
+  left: -14px;
+  top: -14px;
+  border-radius: 50%;
+  border: 2px solid var(--accent, #FF9500);
+  box-shadow: 0 0 0 1px var(--surface, #fff);
+}
+#crosshair::after {
+  width: 4px;
+  height: 4px;
+  left: -2px;
+  top: -2px;
+  border-radius: 50%;
+  background: var(--accent-edge, #C2410C);
+}
+
+/* The canvas announces the measuring mode with a precise cursor (mouse). */
+#gl.measuring { cursor: crosshair; }
+#gl.aiming { cursor: none; }
