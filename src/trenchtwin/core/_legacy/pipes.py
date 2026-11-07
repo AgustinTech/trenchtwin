@@ -87,6 +87,7 @@ _REST_SLACK = 0.03  # the resting cylinder is used unless the free one has > 3 %
 _BEDDING_TOL = 0.02  # m, a free fit whose bottom is this close to the floor is taken as resting
 _DENSITY_CELL_M = 0.1  # cell of the floor occupancy grid that measures the scan density
 _MIN_SUPPORT = 0.5  # a pipe returns at least this fraction of the points its arc should
+_FOLLOW_GAIN = 1.1  # pipes bending with the floor relief must explain this much more
 _ARC_SLICE_M = 0.05  # slices across the axis in which the inliers must follow the arc
 _ARC_POWER = 1.4  # the arc test applies when the predicted heights spread over this many sigmas
 _MIN_ARC_SLOPE = 0.3  # inlier heights follow the predicted ones with at least this slope
@@ -908,11 +909,6 @@ def _unfollow(x: np.ndarray, u: np.ndarray, profile: tuple[np.ndarray, np.ndarra
     return out
 
 
-_FOLLOW_MODE = "both"
-_DEBUG = False
-_FOLLOW_MARGIN = 1.1
-
-
 # --------------------------------------------------------------------------------------
 # Public API
 # --------------------------------------------------------------------------------------
@@ -1016,23 +1012,15 @@ def detect_pipes(
     )
     tol_remove = max(3.5 * sigma_c, 0.01)
     kept = _search(q, uu, lim, max_pipes, tol_remove, seed)
-    if (
-        profile is not None
-        and float(np.max(np.abs(profile[1]))) > sigma_c
-        and _FOLLOW_MODE != "bridge"
-    ):
-        # A straight pipe bridges a floor that undulates along the trench and rests on its
-        # crests (the search above, circles on ``w``); a flexible one follows it, and is a
-        # straight cylinder only on the heights above the floor's relief. The data decide:
-        # the pipes that explain the candidates better (MSAC over all of them) are kept.
-        rel_h = _profile_at(uu, profile)
-        q_f = np.column_stack([q[:, 0], q[:, 1] - rel_h])
-        lim_f = replace(lim, relief=None)
-        kept_f = _search(q_f, uu, lim_f, max_pipes, tol_remove, seed)
-        s_b, s_f = _total_score(kept, q, uu, lim.tol_score), _total_score(kept_f, q_f, uu, lim.tol_score)
-        if _DEBUG:
-            print("    bridge", [round(2000 * x[2]) for x, _ in kept], round(s_b), "follow", [round(2000 * x[2]) for x, _ in kept_f], round(s_f))
-        if _FOLLOW_MODE == "follow" or s_f > _FOLLOW_MARGIN * s_b:
+    if profile is not None and float(np.max(np.abs(profile[1]))) > sigma_c:
+        # A stiff pipe bridges a floor that undulates along the trench and rests on its crests
+        # (the search above: circles on ``w``); a flexible one bends with it, and is a straight
+        # cylinder only on the heights above the floor's relief. The data decide: the pipes
+        # found that way replace the others when they explain the candidates clearly better.
+        q_f = np.column_stack([q[:, 0], q[:, 1] - _profile_at(uu, profile)])
+        kept_f = _search(q_f, uu, replace(lim, relief=None), max_pipes, tol_remove, seed)
+        score_f = _total_score(kept_f, q_f, uu, lim.tol_score)
+        if score_f > _FOLLOW_GAIN * _total_score(kept, q, uu, lim.tol_score):
             kept = [(_unfollow(x, uu[m], profile), m) for x, m in kept_f]
     found = [_make_pipe(x, q[m], uu[m], (origin, axis, lateral, up), u_range) for x, m in kept]
     found.sort(key=lambda item: item[0])

@@ -63,8 +63,6 @@ _RELIEF_SE = 3.0
 _RELIEF_MIN = 0.5
 #: ... at no fewer than this many stations.
 _RELIEF_STATIONS = 3
-_REDO_DEBUG = False
-_REDO_MARGIN = 1.0
 #: The pipe search runs again when the relief measured beside the pipes departs from the one
 #: it followed by more than this many scan-noise sigmas somewhere.
 _RELIEF_REDO = 1.0
@@ -561,39 +559,18 @@ def _detect_utilities(
 
 
 def _explained(
-    pipes_a: list[tuple[np.ndarray, np.ndarray, float]],
-    pipes_b: list[tuple[np.ndarray, np.ndarray, float]],
-    suv: np.ndarray,
-    noise: float,
-) -> tuple[float, float]:
-    """How well two sets of pipes (trench-frame axes) explain the points near any of them:
-    the MSAC score of those points about the nearest surface of each set."""
+    pipes: list[tuple[np.ndarray, np.ndarray, float]], pts: np.ndarray, noise: float
+) -> float:
+    """How well pipes (trench-frame axes, see :func:`_pipes_in_frame`) explain the points
+    ``pts``: the MSAC score of their distances to the nearest pipe surface (points within
+    1.5 noise sigmas count, closer ones more)."""
+    if not pipes:
+        return 0.0
     tol = max(1.5 * noise, 0.005)
-    axes = pipes_a + pipes_b
-    if not axes:
-        return 0.0, 0.0
-    lo = np.min([p[0] - (p[2] + 4.0 * tol) for p in axes], axis=0)
-    hi = np.max([p[0] + (p[2] + 4.0 * tol) for p in axes], axis=0)
-    box = np.all((suv[:, 1:] >= lo[1:]) & (suv[:, 1:] <= hi[1:]), axis=1)
-    pts = suv[box]
-
-    def dist(pipes: list[tuple[np.ndarray, np.ndarray, float]]) -> np.ndarray:
-        out = np.full(len(pts), np.inf)
-        for a, d, r in pipes:
-            rel = pts - a
-            out = np.minimum(out, np.abs(np.linalg.norm(rel - np.outer(rel @ d, d), axis=1) - r))
-        return out
-
-    da, db = dist(pipes_a), dist(pipes_b)
-    near = np.minimum(da, db) < 4.0 * tol
-    return (
-        _msac_score(da[near], tol),
-        _msac_score(db[near], tol),
-    )
-
-
-def _msac_score(dist: np.ndarray, tol: float) -> float:
-    """MSAC score of distances: points within ``tol`` count, closer ones more."""
+    dist = np.full(len(pts), np.inf)
+    for a, d, r in pipes:
+        rel = pts - a
+        dist = np.minimum(dist, np.abs(np.linalg.norm(rel - np.outer(rel @ d, d), axis=1) - r))
     return float(np.clip(1.0 - (dist / tol) ** 2, 0.0, None).sum())
 
 
@@ -1134,10 +1111,11 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     # trench it sees no relief from wall to wall. When the floor measured beside the pipes
     # undulates where the pipe search took it flat, the search runs again on that relief (a
     # pipe resting on the crests of a wavy floor was otherwise fitted down to its mean level).
-    # The relief is taken about the new profile's own line: a profile lower everywhere once the
-    # pipes are left out of it (ducts covering a narrow floor held the first one up) is offset
-    # from the line, not undulating about it, and following that offset at the few stations
-    # seen from wall to wall lost the ducts.
+    # Its pipes are kept when they explain the points clear of the floor at least as well (a
+    # pipe sunk into the floor would explain floor points): a search on relief can also lose
+    # a small duct, or size a pipe that bends with the floor worse. The relief is taken about
+    # the new profile's own line: a profile lower everywhere once the pipes are left out of it
+    # (ducts covering a narrow floor held the first one up) is offset, not undulating.
     line = _profile_line(floor, stations_u, length) or (floor_h0, det.floor_slope)
     relief = _floor_relief(floor, stations_u, line[0], line[1], det.noise, shape.relief)
     if utilities and np.max(np.abs(relief - shape.relief)) > _RELIEF_REDO * det.noise:
@@ -1145,10 +1123,9 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
             xyz, suv, det, left, right, config, replace(shape, relief=relief)
         )
         pipes2 = _pipes_in_frame(utilities2, frame)
-        s1, s2 = _explained(pipes_f, pipes2, suv, det.noise)
-        if _REDO_DEBUG:
-            print("   redo", [round(u.diameter_mm) for u in utilities], round(s1), [round(u.diameter_mm) for u in utilities2], round(s2))
-        if s2 > _REDO_MARGIN * s1:
+        lift = floor.at(suv[:, 0]) + shape.cross * (suv[:, 1] - shape.v_mid)
+        clear = suv[suv[:, 2] > lift + max(3.0 * det.noise, 0.012)]
+        if _explained(pipes2, clear, det.noise) >= _explained(pipes_f, clear, det.noise):
             utilities, pipes_f = utilities2, pipes2
             floor = fit_floor(
                 suv,
