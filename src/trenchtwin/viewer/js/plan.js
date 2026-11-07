@@ -192,7 +192,8 @@ export class MiniPlan {
     const grab = onKnob ? (e.clientX - r.left) - this.t.toX(this.station) : 0;
     this.drag = { id: e.pointerId, grab, x: e.clientX, y: e.clientY, live: onKnob || e.pointerType === 'mouse' };
     this.el.setPointerCapture(e.pointerId);
-    this.knob.focus({ preventScroll: true });
+    // Mouse users may continue with the arrow keys; touch gets no focus ring.
+    if (e.pointerType === 'mouse') this.knob.focus({ preventScroll: true });
     if (this.drag.live) this.el.classList.add('is-dragging');
     if (!onKnob && e.pointerType === 'mouse') {
       this.drag.target = this.stationAt(e.clientX);

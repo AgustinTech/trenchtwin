@@ -173,6 +173,9 @@ test('checks: worst first, a word for every status, plain titles without ids', (
   for (const s of strings(c)) assert.ok(!/\bU\d+\b/.test(s), `internal id in "${s}"`);
   assert.deepEqual(checkRows(null), { summary: '', counts: { pass: 0, warn: 0, fail: 0 }, overall: 'pass', rows: [], notes: [] });
   assert.equal(checkRows({ qa: [{ id: 'x', title: 'X', status: 'warn' }] }).summary, '1 warning');
+  // One spacing for percentages, whatever the limit string says.
+  const cov = checkRows({ qa: [{ id: 'floor.coverage', title: 'Floor coverage', status: 'pass', value: 90.2, unit: '%', limit: '≥ 90%', message: 'OK' }] });
+  assert.equal(plain(cov.rows[0].sub), 'Limit ≥ 90 %');
 });
 
 test('trench rows carry ± exactly on measured figures', () => {

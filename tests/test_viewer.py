@@ -155,7 +155,18 @@ def test_viewer_export_sheet_puts_the_report_first() -> None:
 # Static assets: everything the viewer loads is served locally (offline)
 # ---------------------------------------------------------------------------
 
-_IMPORT_RE = re.compile(r"""(?:import|from)\s*\(?\s*['"]([^'"]+)['"]""")
+# Module specifiers only: `import … from '…'`, `export … from '…'`, `import '…'` and
+# `import('…')`. Not any quoted word after "import" (e.g. icon('import', 32)).
+_IMPORT_RE = re.compile(
+    r"""^\s*(?:import|export)\b[^'";]*?\bfrom\s*['"]([^'"]+)['"]"""
+    r"""|^\s*import\s*['"]([^'"]+)['"]"""
+    r"""|\bimport\(\s*['"]([^'"]+)['"]\s*\)""",
+    re.M,
+)
+
+
+def _module_specs(text: str) -> list[str]:
+    return [next(g for g in groups if g) for groups in _IMPORT_RE.findall(text)]
 
 
 def _viewer_sources() -> list[Path]:
@@ -174,8 +185,9 @@ def test_viewer_modules_resolve_to_packaged_files(client: TestClient) -> None:
     """Every relative module import in the viewer's own JS is served with a JS type."""
     own = [p for p in _viewer_sources() if p.suffix == ".js" and "vendor" not in p.parts]
     assert own, "viewer/js modules missing"
+    assert "./core.js" in _module_specs((VIEWER / "js" / "panels.js").read_text())
     for src in own:
-        for spec in _IMPORT_RE.findall(src.read_text()):
+        for spec in _module_specs(src.read_text()):
             if not spec.startswith("."):
                 assert spec in {"three"} or spec.startswith("three/addons/"), spec
                 continue

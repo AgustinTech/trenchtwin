@@ -65,7 +65,10 @@
   box-shadow: inset 0 0 0 2px #FFFFFF, var(--shadow-float);
   transition: transform var(--snappy-ms, 350ms) var(--ease-snappy, cubic-bezier(.32, .72, 0, 1));
 }
-.plan-knob:focus-visible .plan-knob-dot { outline: 2px solid var(--focus); outline-offset: 2px; }
+.plan-knob:focus-visible .plan-knob-dot {
+  /* A ring that hugs the knob (an outline on the transformed knob was not painted). */
+  box-shadow: inset 0 0 0 2px #FFFFFF, 0 0 0 2px var(--surface), 0 0 0 4px var(--focus);
+}
 .plan.is-dragging .plan-knob-dot, .plan-knob:active .plan-knob-dot { transform: scale(1.12); }
 
 /* Section drawing at 1:1, redrawn in the frame of the input. */
