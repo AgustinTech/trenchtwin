@@ -260,6 +260,31 @@ def test_reanalyze_success(client: TestClient, done_scan: str) -> None:
     assert meta["metrics"]["depth_mean_m"] == pytest.approx(1.5, abs=0.2)
 
 
+def test_done_summary_has_card_metrics(client: TestClient) -> None:
+    """The scan cards need max depth, top width and QA counts without the full analysis."""
+    r = client.post("/api/scans/demo", json={"scenario": "basic"})
+    assert r.status_code == 202, r.text
+    scan_id = r.json()["id"]
+    for _ in range(300):
+        meta = client.get(f"/api/scans/{scan_id}").json()
+        if meta["status"] in ("done", "failed"):
+            break
+        time.sleep(0.1)
+    assert meta["status"] == "done", meta.get("error")
+    metrics, geometry = meta["metrics"], meta["analysis"]["geometry"]
+    assert metrics["depth_max_m"] == pytest.approx(geometry["depth_max"])
+    assert metrics["width_top_m"] == pytest.approx(geometry["width_top"])
+    assert metrics["depth_max_m"] >= metrics["depth_mean_m"]
+    counts = metrics["qa_counts"]
+    assert set(counts) == {"pass", "warn", "fail"}
+    assert sum(counts.values()) == len(meta["analysis"]["qa"])
+    for status in ("pass", "warn", "fail"):
+        assert counts[status] == sum(c["status"] == status for c in meta["analysis"]["qa"])
+    # The list endpoint carries the same summary.
+    listed = next(s for s in client.get("/api/scans").json() if s["id"] == scan_id)
+    assert listed["metrics"] == metrics
+
+
 def test_reanalyze_empty_body_uses_defaults(client: TestClient, done_scan: str) -> None:
     r = client.post(f"/api/scans/{done_scan}/analyze", json={})
     assert r.status_code == 202

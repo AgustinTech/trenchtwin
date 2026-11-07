@@ -982,3 +982,134 @@ export function prepareCloud(cloud, model) {
     counts: labelCounts,
   };
 }
+
+/** Position and velocity (progress units per second) of a springCurve at `t` ms. */
+export function sampleCurve(points, ms, t) {
+  const n = Array.isArray(points) ? points.length : 0;
+  if (n < 2 || !(ms > 0) || t >= ms) return { x: 1, v: 0 };
+  const rate = (n - 1) / (ms / 1000); // samples per second
+  const f = Math.max(0, t / ms) * (n - 1);
+  const i = Math.min(n - 2, Math.floor(f));
+  const k = f - i;
+  return { x: points[i] + (points[i + 1] - points[i]) * k, v: (points[i + 1] - points[i]) * rate };
+}
+
+// ── shell: routes, sheet detents, card ↔ full-screen geometry, copy ─────────
+
+export const SCAN_ID_RE = /^[0-9a-f]{10}$/;
+
+/** '#<scan>' opens a scan, '#<scan>/pipe/<pipe>' its pipe detail; anything else is the Scans list. */
+export function parseRoute(hash) {
+  const s = String(hash || '').replace(/^#/, '');
+  const m = /^([0-9a-f]{10})(?:\/pipe\/([A-Za-z0-9_.~%-]{1,96}))?$/.exec(s);
+  if (!m) return { scanId: null, pipeId: null };
+  let pipeId = null;
+  if (m[2]) {
+    try { pipeId = decodeURIComponent(m[2]); } catch { pipeId = null; }
+  }
+  return { scanId: m[1], pipeId };
+}
+
+/** Inverse of parseRoute ('' for the Scans list). */
+export function routeHash({ scanId = null, pipeId = null } = {}) {
+  if (!scanId || !SCAN_ID_RE.test(scanId)) return '';
+  return pipeId ? `#${scanId}/pipe/${encodeURIComponent(pipeId)}` : `#${scanId}`;
+}
+
+/**
+ * Visible heights (px) of the bottom sheet's detents, as in Apple Maps:
+ * collapsed shows the page header, medium a little over half the screen,
+ * large leaves the floating top controls visible. Always collapsed ≤ medium ≤ large.
+ */
+export function sheetDetents({ viewportH, safeTop = 0, safeBottom = 0, head = 180 }) {
+  const large = Math.max(120, Math.round(viewportH - safeTop - 60));
+  const collapsed = Math.min(Math.round(head + safeBottom), large);
+  const medium = Math.min(large, Math.max(collapsed, Math.round(0.56 * viewportH)));
+  return { collapsed, medium, large };
+}
+
+/** Scale that makes a w × h box cover a W × H box (object-fit: cover). */
+export function coverScale(w, h, W, H) {
+  return Math.max(W / Math.max(w, 1e-6), H / Math.max(h, 1e-6));
+}
+
+/**
+ * Transform (origin 0 0) for an element laid out at rect R so that its area A
+ * appears scaled by `s` and centred on rect K: translate(x, y) scale(s).
+ * Rects are {x, y, w, h} in viewport px.
+ */
+export function coverTransform(R, A, K, s) {
+  const ax = A.x + A.w / 2 - R.x, ay = A.y + A.h / 2 - R.y;
+  return { x: K.x + K.w / 2 - R.x - s * ax, y: K.y + K.h / 2 - R.y - s * ay, s };
+}
+
+/** clip-path that shows only rect K of a vw × vh layer, with corner radius r. */
+export function insetClip(K, vw, vh, r = 0) {
+  const px = (v) => `${Math.round(v * 100) / 100}px`;
+  return `inset(${px(K.y)} ${px(vw - K.x - K.w)} ${px(vh - K.y - K.h)} ${px(K.x)} round ${px(r)})`;
+}
+
+const FORMAT_ORDER = ['.ply', '.las', '.laz', '.obj', '.e57', '.xyz', '.txt', '.csv', '.pts'];
+
+/** "PLY, LAS, LAZ, OBJ, XYZ, TXT, CSV or PTS, up to 2 GB." from GET /api/limits. */
+export function importSentence(limits = DEFAULT_LIMITS) {
+  const formats = [...new Set((limits?.formats?.length ? limits.formats : DEFAULT_LIMITS.formats).map((f) => String(f).toLowerCase()))];
+  const rank = (f) => { const i = FORMAT_ORDER.indexOf(f); return i < 0 ? FORMAT_ORDER.length : i; };
+  formats.sort((a, b) => rank(a) - rank(b));
+  const names = formats.map((f) => f.replace(/^\./, '').toUpperCase());
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}` : names[0] || '';
+  const mb = isNum(limits?.max_upload_mb) && limits.max_upload_mb > 0 ? limits.max_upload_mb : DEFAULT_LIMITS.max_upload_mb;
+  const size = mb >= 1024 ? `${Number((mb / 1024).toFixed(1))} GB` : `${Math.round(mb)} MB`;
+  return `${list}, up to ${size}.`;
+}
+
+/** IndexedDB key of a scan thumbnail (re-rendered when the scan or the theme changes). */
+export function thumbKey(summary, theme) {
+  return `${summary?.id}|${summary?.created_at || ''}|${theme === 'dark' ? 'dark' : 'light'}|t1`;
+}
+
+/**
+ * The three figures of the collapsed sheet: Length, Max depth and Width (at
+ * the floor), each with its ± from uncertaintyOf. Falls back to the summary's
+ * metrics before the analysis is in. `format(v)` formats an intermediate value
+ * (count-up) with the final decimals.
+ */
+export function headerFigures(analysis, summary = null) {
+  const g = analysis?.geometry || {};
+  const m = summary?.metrics || {};
+  const spec = [
+    ['Length', 'length', g.length, m.length_m],
+    ['Max depth', 'depthMax', g.depth_max, m.depth_max_m],
+    ['Width', 'widthBottom', g.width_bottom, m.width_bottom_m],
+  ];
+  return spec.map(([label, key, a, b]) => {
+    const value = isNum(a) ? a : num(b);
+    const pm = uncertaintyOf(analysis, key)?.m ?? NaN;
+    const f = fmtFigure(value, pm);
+    const d = figureDecimals(pm);
+    return {
+      label, key, value, pmM: pm, text: f.value, pm: f.pm, aria: `${label}: ${f.aria}`,
+      format: (v) => fmtM(v, d, 'm'),
+    };
+  });
+}
+
+const LEGEND_CLASSES = [3, 2, 1]; // Floor, Walls, Ground (quiet classes and pipe points stay out)
+
+/**
+ * The one-line legend under the figures: classes present then pipes by station
+ * ('class'), the height ramp ends ('height'), or a plain note ('rgb').
+ * `heightRange` is LOCAL z; `offsetZ` turns it into the scan's own heights.
+ */
+export function legendItems({ mode = 'class', counts = null, pipes = [], heightRange = null, offsetZ = 0 } = {}) {
+  if (mode === 'height' && Array.isArray(heightRange) && heightRange.every(isNum)) {
+    return { kind: 'ramp', lo: fmtM(heightRange[0] + (isNum(offsetZ) ? offsetZ : 0), 2), hi: fmtM(heightRange[1] + (isNum(offsetZ) ? offsetZ : 0), 2) };
+  }
+  if (mode === 'rgb') return { kind: 'text', text: 'Scan colours' };
+  const items = LEGEND_CLASSES
+    .filter((id) => !counts || (counts[id] || 0) > 0)
+    .map((id) => ({ label: LABELS[id].name, color: LABELS[id].hex }));
+  const sorted = (pipes || []).filter(Boolean).slice().sort((a, b) => (isNum(a.station) ? a.station : 0) - (isNum(b.station) ? b.station : 0));
+  for (const p of sorted) items.push({ label: pipeName(p, pipes), color: p.color });
+  return { kind: 'items', items };
+}

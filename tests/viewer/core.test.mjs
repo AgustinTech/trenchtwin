@@ -9,6 +9,8 @@ import {
   assignPipes, cardFacts, chooseDetent, cssLinear, easeOutCubic, figureDecimals, fmtChip, fmtDate, fmtFigure, fmtPm,
   pipeName, prepareCloud, projectRelease, qaBadge, rubberband, runColor, springCurve, springParams, springStep,
   uncertaintyOf, velocityFromSamples,
+  coverScale, coverTransform, headerFigures, importSentence, insetClip, legendItems, parseRoute, routeHash,
+  sampleCurve, sheetDetents, thumbKey,
   adaptiveHalfThickness, apiErrorMessage, classColors, crosshairVisible, fileSuffix, fmtCm, fmtInt, fmtM, fmtQaValue,
   fromStationOffset, groupByLabel, heightColors, hexToRgb, interpProfile, layoutTags, measureBetween,
   niceStep, parsePointBuffer, pipeSectionEllipse, profileAt, qaSummary, rampColor, robustRange,
@@ -593,4 +595,93 @@ test('assignPipes / prepareCloud: runs contiguous by label then pipe, pipe point
   assert.equal(q.so, null);
   assert.ok(q.pipe.every((x) => x === -1));
   assert.deepEqual(q.runs.map((r) => r.key), ['1', '2', '3', '4']);
+});
+
+test('sampleCurve follows the curve WAAPI plays (same samples) and ends at rest', () => {
+  const c = springCurve({ duration: 0.35, bounce: 0.1 }, 0, { eps: 0.004 });
+  assert.deepEqual(sampleCurve(c.points, c.ms, 0), { x: 0, v: sampleCurve(c.points, c.ms, 0).v });
+  assert.deepEqual(sampleCurve(c.points, c.ms, c.ms), { x: 1, v: 0 });
+  // At sample instants it returns the sample itself.
+  const i = 5;
+  close(sampleCurve(c.points, c.ms, (i / (c.points.length - 1)) * c.ms).x, c.points[i], 1e-9);
+  // Velocity is the slope between samples: positive early on.
+  assert.ok(sampleCurve(c.points, c.ms, 30).v > 0);
+  assert.deepEqual(sampleCurve([], 0, 10), { x: 1, v: 0 });
+});
+
+test('routes: scan and pipe detail round-trip; junk is the Scans list', () => {
+  assert.deepEqual(parseRoute('#abcdef0123'), { scanId: 'abcdef0123', pipeId: null });
+  assert.deepEqual(parseRoute('#abcdef0123/pipe/U1'), { scanId: 'abcdef0123', pipeId: 'U1' });
+  for (const junk of ['', '#', '#xyz', '#ABCDEF0123', '#abcdef0123/pipe/', '#abcdef0123/other/U1', '#abcdef0123/pipe/<b>']) {
+    assert.deepEqual(parseRoute(junk), { scanId: null, pipeId: null }, junk);
+  }
+  assert.equal(routeHash({ scanId: 'abcdef0123' }), '#abcdef0123');
+  assert.equal(routeHash({ scanId: 'abcdef0123', pipeId: 'U 2' }), '#abcdef0123/pipe/U%202');
+  assert.deepEqual(parseRoute(routeHash({ scanId: 'abcdef0123', pipeId: 'U 2' })), { scanId: 'abcdef0123', pipeId: 'U 2' });
+  assert.equal(routeHash({ scanId: 'nope' }), '');
+  assert.equal(routeHash({}), '');
+});
+
+test('sheet detents: header + safe area, 56 %, below the top controls; always ordered', () => {
+  assert.deepEqual(sheetDetents({ viewportH: 844, safeTop: 47, safeBottom: 34, head: 166 }), { collapsed: 200, medium: 473, large: 737 });
+  for (const [h, head] of [[320, 260], [500, 400], [1000, 120]]) {
+    const d = sheetDetents({ viewportH: h, safeTop: 20, safeBottom: 20, head });
+    assert.ok(d.collapsed <= d.medium && d.medium <= d.large, JSON.stringify(d));
+  }
+});
+
+test('card ↔ full screen: cover scale and transform map the area onto the card', () => {
+  assert.equal(coverScale(16, 10, 390, 844), 84.4);
+  assert.equal(coverScale(390, 844, 358, 224), Math.max(358 / 390, 224 / 844));
+  const R = { x: 0, y: 0, w: 390, h: 844 }, K = { x: 16, y: 120, w: 358, h: 224 };
+  const s = coverScale(R.w, R.h, K.w, K.h);
+  const t = coverTransform(R, R, K, s);
+  // The centre of the area lands on the centre of the card.
+  close(t.x + s * (R.w / 2), K.x + K.w / 2, 1e-9);
+  close(t.y + s * (R.h / 2), K.y + K.h / 2, 1e-9);
+  // Identity when the area already is the card.
+  assert.deepEqual(coverTransform(K, K, K, 1), { x: 0, y: 0, s: 1 });
+  assert.equal(insetClip(K, 390, 844, 12), 'inset(120px 16px 500px 16px round 12px)');
+});
+
+test('import sentence lists formats best first and the size in plain units', () => {
+  assert.equal(importSentence({ formats: ['.xyz', '.txt', '.csv', '.pts', '.ply', '.las', '.laz', '.obj'], max_upload_mb: 2048 }),
+    'PLY, LAS, LAZ, OBJ, XYZ, TXT, CSV or PTS, up to 2 GB.');
+  assert.equal(importSentence({ formats: ['.xyz'], max_upload_mb: 500 }), 'XYZ, up to 500 MB.');
+  assert.equal(importSentence({ formats: ['.ply', '.foo'], max_upload_mb: 1536 }), 'PLY or FOO, up to 1.5 GB.');
+  assert.match(importSentence(null), /^PLY, .* or PTS, up to 2 GB\.$/);
+  assert.equal(thumbKey({ id: 'abcdef0123', created_at: 'T' }, 'dark'), 'abcdef0123|T|dark|t1');
+  assert.equal(thumbKey({ id: 'abcdef0123', created_at: 'T' }, 'whatever'), 'abcdef0123|T|light|t1');
+});
+
+test('header figures: Length, Max depth, Width with ± from the analysis, else the summary', () => {
+  const analysis = {
+    cloud: { density_pts_m2: 1130, spacing_m: 0.13 },
+    geometry: { length: 10.0002, depth_max: 1.6433, width_bottom: 1.2, depth_mean: 1.5, floor_roughness: 0.0004 },
+  };
+  const sp = (t) => t.replace(/\s/g, ' ');
+  const f = headerFigures(analysis);
+  assert.deepEqual(f.map((x) => x.label), ['Length', 'Max depth', 'Width']);
+  assert.equal(sp(f[0].text), '10.00 m');
+  assert.equal(sp(f[0].pm), '± 43 mm');
+  assert.equal(sp(f[1].text), '1.64 m');
+  assert.match(sp(f[1].aria), /^Max depth: 1\.64 metres, plus or minus 4\d millimetres$/);
+  assert.equal(sp(f[1].format(0.5)), '0.50 m');
+  const fromSummary = headerFigures(null, { metrics: { length_m: 7.25, depth_max_m: 1.1, width_bottom_m: 0.6 } });
+  assert.equal(sp(fromSummary[0].text), '7.25 m');
+  assert.equal(fromSummary[0].pm, '');
+  assert.equal(headerFigures(null, null)[2].text, '—');
+});
+
+test('legend: classes present, then pipes by station; height ramp ends; scan colours', () => {
+  const pipes = [
+    { id: 'U2', diameterMm: 160, radius: 0.08, station: 7, color: PIPE_COLORS[1] },
+    { id: 'U1', diameterMm: 110, radius: 0.055, station: 3, color: PIPE_COLORS[0] },
+  ];
+  const l = legendItems({ counts: { 1: 10, 2: 5, 3: 7, 4: 2, 5: 1 }, pipes });
+  assert.deepEqual(l.items.map((i) => i.label), ['Floor', 'Walls', 'Ground', 'DN 110', 'DN 160']);
+  assert.equal(l.items[3].color, PIPE_COLORS[0]);
+  assert.deepEqual(legendItems({ counts: { 1: 3 }, pipes: [] }).items.map((i) => i.label), ['Ground']);
+  assert.deepEqual(legendItems({ mode: 'height', heightRange: [-1.5, 0.25], offsetZ: 100 }), { kind: 'ramp', lo: '98.50 m', hi: '100.25 m' });
+  assert.deepEqual(legendItems({ mode: 'rgb' }), { kind: 'text', text: 'Scan colours' });
 });

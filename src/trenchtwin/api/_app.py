@@ -24,6 +24,7 @@ from trenchtwin import __version__
 from trenchtwin.api import _store as store
 from trenchtwin.config import AnalysisConfig
 from trenchtwin.io import READ_SUFFIXES
+from trenchtwin.model import Status
 
 if TYPE_CHECKING:
     from trenchtwin.georef import GeorefFit
@@ -64,6 +65,9 @@ def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
         analysis_dict = analysis_to_dict(result, include_labels=False)
         store.save_analysis_json(scan_id, analysis_dict)
         g = result.geometry
+        qa_counts = {status.value: 0 for status in Status}
+        for check in result.qa:
+            qa_counts[check.status.value] += 1
         meta.update(
             {
                 "status": "done",
@@ -74,9 +78,12 @@ def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
                 "metrics": {
                     "length_m": float(g.length),
                     "depth_mean_m": float(g.depth_mean),
+                    "depth_max_m": float(g.depth_max),
+                    "width_top_m": float(g.width_top),
                     "width_bottom_m": float(g.width_bottom),
                     "volume_m3": float(g.volume),
                     "utilities": len(result.utilities),
+                    "qa_counts": qa_counts,
                 },
             }
         )

@@ -34,7 +34,11 @@ function curveFor(token, v0 = 0) {
   let c = curves.get(key);
   if (!c) {
     const sc = springCurve(token, v, { eps: EPS });
-    c = { easing: supportsLinear ? cssLinear(sc.points) : FALLBACK, ms: supportsLinear ? sc.ms : Math.round(token.duration * 1000) };
+    c = {
+      easing: supportsLinear ? cssLinear(sc.points) : FALLBACK,
+      ms: supportsLinear ? sc.ms : Math.round(token.duration * 1000),
+      points: supportsLinear ? sc.points : null,
+    };
     if (curves.size > 200) curves.clear();
     curves.set(key, c);
   }
@@ -42,6 +46,15 @@ function curveFor(token, v0 = 0) {
 }
 
 const tokenOf = (t) => (typeof t === 'string' ? TOKENS[t] : t) || TOKENS.smooth;
+
+/**
+ * The WAAPI easing of a spring token with an initial velocity (progress units
+ * per second): {easing, ms, points}. `points` (null without CSS linear()) lets
+ * JS follow exactly what the compositor plays (core.sampleCurve).
+ */
+export function springEasing(token, velocity = 0) {
+  return curveFor(tokenOf(token), velocity);
+}
 
 /** Write the spring easings into :root as CSS custom properties (--ease-snappy, --snappy-ms, …). */
 export function installCssEasings() {
@@ -177,6 +190,7 @@ export class Spring {
     if (!this.stopFn) {
       running++;
       this.stopFn = onFrame((now, dt) => {
+        const goal = this.goal;
         let rest = true;
         for (let i = 0; i < this.x.length; i++) {
           const s = springStep({ x: this.x[i], v: this.v[i] }, goal[i], this.params, dt);
