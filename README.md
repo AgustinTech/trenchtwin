@@ -68,13 +68,17 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   reported, and no warning says so.
 - When the scan noise is over a quarter of a pipe's radius (small ducts in a noisy scan), its
   diameter and cover may be a few centimetres off. The analysis warns about it.
+- A duct whose radius is under about 2.5 times the scan noise (DN50 at 10 mm noise, DN80 at
+  16 mm) is often not detected. In 18 scenes of DN40–90 ducts at 9–20 mm noise, every duct
+  above that size was found, but only 2 of the 14 below it, and those about 2 cm off.
 - Small ducts that cover most of a narrow floor at high noise may not be detected. Depth is
   then measured to the floor beside them and can be 1–2 cm short. The analysis warns that
   something lies on the floor. In a sparse scan of a narrow trench (a few hundred points per
   m² on the floor) depth can be up to 4 cm short; the analysis then warns that the floor
   level could not be checked against the foot of the walls.
-- On a floor undulating by ±3–5 cm along the trench, a pipe's diameter may be up to 2 cm
-  off, and up to 4 cm in a trench under 0.5 m wide. No warning says so.
+- On a floor undulating by ±1.5–5 cm along the trench (4–12 mm scan noise, 156 scenes), a
+  pipe's diameter was up to 1 cm off in trenches 0.5 m or wider and up to 2.2 cm in narrower
+  ones. No warning says so.
 - Depth is measured from a plane fitted to the ground around the opening. Where the ground
   rises and falls by decimetres, the depth to the rim at the centre line differs from it by
   up to 3 cm (±10 cm relief).
