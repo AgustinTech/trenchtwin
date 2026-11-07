@@ -144,10 +144,14 @@ def test_viewer_export_sheet_puts_the_report_first() -> None:
     assert rows[0][0] == "report.html"
     assert len(rows) == 8
     for name, title, fmt, description in rows:
-        assert title and fmt and description, name
+        assert title, name
+        assert fmt, name
+        assert description, name
         # Plain copy: sentence case, no trailing full stop, no API wording.
-        assert description[0].isupper() and not description.endswith("."), description
-        assert "/api" not in description and "GET" not in description, description
+        assert description[0].isupper(), description
+        assert not description.endswith("."), description
+        assert "/api" not in description, description
+        assert "GET" not in description, description
         assert fmt.lower() in name.lower() or (fmt, name) == ("GeoJSON", "trench.geojson"), name
 
 
