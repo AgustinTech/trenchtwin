@@ -58,9 +58,16 @@ _UNCHECKED_FLOOR_FRACTION = 0.5
 #: A station level departs from the floor line by relief when it is this many standard errors
 #: off (see :func:`_floor_relief`).
 _RELIEF_SE = 3.0
+#: ... and at least this many scan-noise sigmas off: a smaller departure moves no fit, and
+#: following it only perturbs the pipe search.
+_RELIEF_MIN = 0.5
+#: ... at no fewer than this many stations.
+_RELIEF_STATIONS = 3
+_REDO_DEBUG = False
+_REDO_MARGIN = 1.0
 #: The pipe search runs again when the relief measured beside the pipes departs from the one
 #: it followed by more than this many scan-noise sigmas somewhere.
-_RELIEF_REDO = 0.5
+_RELIEF_REDO = 1.0
 #: The trench is reported as curved when its walls bow more than this (m) off a straight line
 #: over its length (the sagitta): every measurement uses one straight axis.
 _MAX_BOW = 0.1
@@ -345,17 +352,30 @@ def _refine_floor_line(
         det.noise,
         _ground_relief(det),
     )
-    ok = floor.measured | floor.covered
-    if floor.fallback or int(ok.sum()) < 3 or np.ptp(stations_u[ok]) < 0.5 * det.length:
+    line = _profile_line(floor, stations_u, det.length)
+    if line is None:
         return det, flat
-    a, b, _ = robust_line(stations_u[ok], floor.h[ok])
-    if not (math.isfinite(a) and abs(b) < 0.3):
-        return det, flat
-    shape = _FloorShape(stations_u, _floor_relief(floor, stations_u, float(a), float(b), det.noise))
+    a, b = line
+    shape = _FloorShape(stations_u, _floor_relief(floor, stations_u, a, b, det.noise))
     cross = _floor_cross(floor, float(left.a - right.a), det.noise)
     if cross != 0.0 and floor.v_mid is not None:
         shape = replace(shape, cross=cross, v_mid=float(np.median(floor.v_mid)))
     return replace(det, floor_z=float(a) + o_z, floor_slope=float(b)), shape
+
+
+def _profile_line(
+    floor: FloorModel, stations_u: np.ndarray, length: float
+) -> tuple[float, float] | None:
+    """Robust line ``(a, b)`` through the stations of a floor profile that saw the floor or the
+    wall foot, or ``None`` when they span under half the trench or the line is implausible
+    (steeper than 30 %)."""
+    ok = floor.measured | floor.covered
+    if floor.fallback or int(ok.sum()) < 3 or np.ptp(stations_u[ok]) < 0.5 * length:
+        return None
+    a, b, _ = robust_line(stations_u[ok], floor.h[ok])
+    if not (math.isfinite(a) and abs(b) < 0.3):
+        return None
+    return float(a), float(b)
 
 
 def _floor_cross(floor: FloorModel, width: float, noise: float) -> float:
@@ -398,9 +418,9 @@ def _floor_relief(
     A station level is the centre of hundreds of floor points, so a departure is relief when
     it exceeds :data:`_RELIEF_SE` standard errors of that level, not when it exceeds the scan
     noise of one point (a 2 cm wave at 11 mm noise is relief, and a pipe resting on its crests
-    came out 2 cm too large). A departure under a quarter of the scan noise moves no fit and
-    is not followed either: a floor line that jitters by it would only make the pipe search
-    restless.
+    came out 2 cm too large). A departure under :data:`_RELIEF_MIN` scan-noise sigmas is not
+    followed either: it moves no fit, and a floor line that jitters by it only perturbs the
+    pipe search (a 5 mm dip at one station of a 15 mm noise scan turned a DN90 into 67 mm).
     """
     out = np.zeros(len(stations_u)) if prior is None else np.array(prior, dtype=np.float64)
     seen = floor.wall_to_wall
@@ -410,8 +430,10 @@ def _floor_relief(
     dev = floor.h[idx] - (a + b * stations_u[idx])
     # without a standard error the level is only known to the scan noise: two sigmas, as before
     se = floor.level_se[idx] if floor.level_se is not None else np.full(idx.size, np.nan)
-    tell = np.where(np.isfinite(se), np.maximum(_RELIEF_SE * se, 0.25 * noise), 2.0 * noise)
+    tell = np.where(np.isfinite(se), np.maximum(_RELIEF_SE * se, _RELIEF_MIN * noise), 2.0 * noise)
     dev = np.where(np.abs(dev) > tell, dev, 0.0)
+    if int(np.count_nonzero(dev)) < _RELIEF_STATIONS:
+        return out  # a departure at a station or two is a blip (an end of the trench), not relief
     out[idx] = dev
     for k in range(len(idx) - 1):
         i, j = int(idx[k]), int(idx[k + 1])
@@ -536,6 +558,43 @@ def _detect_utilities(
             )
         )
     return utilities
+
+
+def _explained(
+    pipes_a: list[tuple[np.ndarray, np.ndarray, float]],
+    pipes_b: list[tuple[np.ndarray, np.ndarray, float]],
+    suv: np.ndarray,
+    noise: float,
+) -> tuple[float, float]:
+    """How well two sets of pipes (trench-frame axes) explain the points near any of them:
+    the MSAC score of those points about the nearest surface of each set."""
+    tol = max(1.5 * noise, 0.005)
+    axes = pipes_a + pipes_b
+    if not axes:
+        return 0.0, 0.0
+    lo = np.min([p[0] - (p[2] + 4.0 * tol) for p in axes], axis=0)
+    hi = np.max([p[0] + (p[2] + 4.0 * tol) for p in axes], axis=0)
+    box = np.all((suv[:, 1:] >= lo[1:]) & (suv[:, 1:] <= hi[1:]), axis=1)
+    pts = suv[box]
+
+    def dist(pipes: list[tuple[np.ndarray, np.ndarray, float]]) -> np.ndarray:
+        out = np.full(len(pts), np.inf)
+        for a, d, r in pipes:
+            rel = pts - a
+            out = np.minimum(out, np.abs(np.linalg.norm(rel - np.outer(rel @ d, d), axis=1) - r))
+        return out
+
+    da, db = dist(pipes_a), dist(pipes_b)
+    near = np.minimum(da, db) < 4.0 * tol
+    return (
+        _msac_score(da[near], tol),
+        _msac_score(db[near], tol),
+    )
+
+
+def _msac_score(dist: np.ndarray, tol: float) -> float:
+    """MSAC score of distances: points within ``tol`` count, closer ones more."""
+    return float(np.clip(1.0 - (dist / tol) ** 2, 0.0, None).sum())
 
 
 def _pipes_in_frame(
@@ -1075,24 +1134,35 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     # trench it sees no relief from wall to wall. When the floor measured beside the pipes
     # undulates where the pipe search took it flat, the search runs again on that relief (a
     # pipe resting on the crests of a wavy floor was otherwise fitted down to its mean level).
-    relief = _floor_relief(floor, stations_u, floor_h0, det.floor_slope, det.noise, shape.relief)
+    # The relief is taken about the new profile's own line: a profile lower everywhere once the
+    # pipes are left out of it (ducts covering a narrow floor held the first one up) is offset
+    # from the line, not undulating about it, and following that offset at the few stations
+    # seen from wall to wall lost the ducts.
+    line = _profile_line(floor, stations_u, length) or (floor_h0, det.floor_slope)
+    relief = _floor_relief(floor, stations_u, line[0], line[1], det.noise, shape.relief)
     if utilities and np.max(np.abs(relief - shape.relief)) > _RELIEF_REDO * det.noise:
-        shape = replace(shape, relief=relief)
-        utilities = _detect_utilities(xyz, suv, det, left, right, config, shape)
-        pipes_f = _pipes_in_frame(utilities, frame)
-        floor = fit_floor(
-            suv,
-            pipes_f,
-            left,
-            right,
-            floor_h0,
-            det.floor_slope,
-            length,
-            stations_u,
-            half_window,
-            det.noise,
-            _ground_relief(det),
+        utilities2 = _detect_utilities(
+            xyz, suv, det, left, right, config, replace(shape, relief=relief)
         )
+        pipes2 = _pipes_in_frame(utilities2, frame)
+        s1, s2 = _explained(pipes_f, pipes2, suv, det.noise)
+        if _REDO_DEBUG:
+            print("   redo", [round(u.diameter_mm) for u in utilities], round(s1), [round(u.diameter_mm) for u in utilities2], round(s2))
+        if s2 > _REDO_MARGIN * s1:
+            utilities, pipes_f = utilities2, pipes2
+            floor = fit_floor(
+                suv,
+                pipes_f,
+                left,
+                right,
+                floor_h0,
+                det.floor_slope,
+                length,
+                stations_u,
+                half_window,
+                det.noise,
+                _ground_relief(det),
+            )
     for util in utilities:
         if det.noise > _PIPE_NOISE_RATIO * util.radius:
             warnings_list.append(

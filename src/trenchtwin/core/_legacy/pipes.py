@@ -45,7 +45,7 @@ The pipes are returned sorted by lateral offset (``v`` of the axis midpoint); th
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy import ndimage
@@ -862,6 +862,57 @@ def _make_pipe(
     return float((mid - origin) @ lateral), pipe
 
 
+def _search(
+    q: np.ndarray, uu: np.ndarray, lim: _Limits, max_pipes: int, tol_remove: float, seed: int
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Cylinders among the candidates ``(q, uu)``, blob by blob, one pipe at a time:
+    ``(parameters, member indices into q)``."""
+    rng = np.random.default_rng(seed)
+    labels, sizes = _blobs(q)
+    fits: list[tuple[np.ndarray, np.ndarray]] = []
+    for blob in np.argsort(-sizes, kind="stable"):  # biggest blob first
+        remaining = np.flatnonzero(labels == blob + 1)
+        while len(fits) < max_pipes and remaining.size >= lim.min_inliers:
+            best = _best_cylinder(q[remaining], uu[remaining], rng, lim)
+            if best is None:
+                break  # nothing credible is left in this blob
+            x, inl = best
+            fits.append((x, remaining[inl]))
+            gone = np.abs(_residuals(x, q[remaining], uu[remaining])) < tol_remove
+            remaining = remaining[~gone]
+    kept = _drop_interpenetrating(fits, q, uu, lim.tol_score)
+    if len(kept) < len(fits):  # the survivors may have lost points to the dropped fragments
+        kept = [_polish(x, m, q, uu, lim) for x, m in kept]
+        kept = [(x, m) for x, m in kept if _support_ratio(x, uu[m], len(m), lim) >= _MIN_SUPPORT]
+    return kept
+
+
+def _total_score(
+    fits: list[tuple[np.ndarray, np.ndarray]], q: np.ndarray, u: np.ndarray, tol: float
+) -> float:
+    """MSAC score of all the candidates ``(q, u)`` about the nearest of the cylinders ``fits``."""
+    if not fits:
+        return 0.0
+    dist = np.min(np.abs([_residuals(x, q, u) for x, _ in fits]), axis=0)
+    return _msac(dist, tol)
+
+
+def _unfollow(x: np.ndarray, u: np.ndarray, profile: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
+    """Cylinder ``x`` fitted on heights above the floor's relief, back on ``w``: its axis rises
+    and falls with the relief's least-squares line over the pipe's span ``u``."""
+    rel = _profile_at(u, profile)
+    slope, level = np.polyfit(u, rel, 1) if float(np.ptp(u)) > 0.0 else (0.0, float(rel.mean()))
+    out = np.array(x, dtype=np.float64)
+    out[1] += level
+    out[4] += slope
+    return out
+
+
+_FOLLOW_MODE = "both"
+_DEBUG = False
+_FOLLOW_MARGIN = 1.1
+
+
 # --------------------------------------------------------------------------------------
 # Public API
 # --------------------------------------------------------------------------------------
@@ -964,25 +1015,25 @@ def detect_pipes(
         relief=profile,
     )
     tol_remove = max(3.5 * sigma_c, 0.01)
-
-    # ---- circles, blob by blob, one pipe at a time ----------------------------------------------
-    rng = np.random.default_rng(seed)
-    labels, sizes = _blobs(q)
-    fits: list[tuple[np.ndarray, np.ndarray]] = []  # (parameters, member indices into q)
-    for blob in np.argsort(-sizes, kind="stable"):  # biggest blob first
-        remaining = np.flatnonzero(labels == blob + 1)
-        while len(fits) < max_pipes and remaining.size >= min_inliers:
-            best = _best_cylinder(q[remaining], uu[remaining], rng, lim)
-            if best is None:
-                break  # nothing credible is left in this blob
-            x, inl = best
-            fits.append((x, remaining[inl]))
-            gone = np.abs(_residuals(x, q[remaining], uu[remaining])) < tol_remove
-            remaining = remaining[~gone]
-    kept = _drop_interpenetrating(fits, q, uu, lim.tol_score)
-    if len(kept) < len(fits):  # the survivors may have lost points to the dropped fragments
-        kept = [_polish(x, m, q, uu, lim) for x, m in kept]
-        kept = [(x, m) for x, m in kept if _support_ratio(x, uu[m], len(m), lim) >= _MIN_SUPPORT]
+    kept = _search(q, uu, lim, max_pipes, tol_remove, seed)
+    if (
+        profile is not None
+        and float(np.max(np.abs(profile[1]))) > sigma_c
+        and _FOLLOW_MODE != "bridge"
+    ):
+        # A straight pipe bridges a floor that undulates along the trench and rests on its
+        # crests (the search above, circles on ``w``); a flexible one follows it, and is a
+        # straight cylinder only on the heights above the floor's relief. The data decide:
+        # the pipes that explain the candidates better (MSAC over all of them) are kept.
+        rel_h = _profile_at(uu, profile)
+        q_f = np.column_stack([q[:, 0], q[:, 1] - rel_h])
+        lim_f = replace(lim, relief=None)
+        kept_f = _search(q_f, uu, lim_f, max_pipes, tol_remove, seed)
+        s_b, s_f = _total_score(kept, q, uu, lim.tol_score), _total_score(kept_f, q_f, uu, lim.tol_score)
+        if _DEBUG:
+            print("    bridge", [round(2000 * x[2]) for x, _ in kept], round(s_b), "follow", [round(2000 * x[2]) for x, _ in kept_f], round(s_f))
+        if _FOLLOW_MODE == "follow" or s_f > _FOLLOW_MARGIN * s_b:
+            kept = [(_unfollow(x, uu[m], profile), m) for x, m in kept_f]
     found = [_make_pipe(x, q[m], uu[m], (origin, axis, lateral, up), u_range) for x, m in kept]
     found.sort(key=lambda item: item[0])
     return [pipe for _, pipe in found]
