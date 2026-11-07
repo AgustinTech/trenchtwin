@@ -1,0 +1,133 @@
+/* Sheet content (module C): section group, mini plan, check / pipe / export
+   rows and the pipe page. Tokens and the base classes (.group, .row, .figures,
+   .footnote, .btn-text, .capsule, .dot) live in styles.css; this file only adds
+   what these components need. */
+
+/* ── rows built here ─────────────────────────────────────────────────────── */
+.row-text { display: flex; flex-direction: column; justify-content: center; min-width: 0; flex: 1 1 auto; gap: 1px; }
+.row-text .row-label { overflow-wrap: anywhere; }
+.row-text .row-sub { font-size: 13px; line-height: 18px; color: var(--text-2); overflow-wrap: anywhere; }
+.row-value { font-variant-numeric: tabular-nums; text-align: right; flex: none; max-width: 62%; }
+.row-value .pm, .sv-value .pm { margin-left: 6px; font-size: 13px; line-height: 18px; color: var(--text-2); white-space: nowrap; }
+.row-empty { color: var(--text-2); }
+
+.pipe-row, .export-row {
+  appearance: none; -webkit-appearance: none; border: 0; margin: 0; width: 100%;
+  background: transparent; color: var(--text); font: inherit; text-align: left; text-decoration: none;
+  cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+  transition: background-color 150ms cubic-bezier(.2, 0, 0, 1);
+}
+.pipe-row:active, .export-row:active { background: var(--fill-2); }
+@media (hover: hover) and (pointer: fine) {
+  .pipe-row:hover, .export-row:hover { background: var(--fill); }
+  .pipe-row:active, .export-row:active { background: var(--fill-2); }
+}
+.pipe-row { align-items: center; gap: 12px; }
+.pipe-row .dot { flex: none; }
+.pipe-row .icon-chevronRight { flex: none; color: var(--text-2); opacity: .7; }
+.export-row { align-items: center; gap: 12px; }
+.export-format { color: var(--text-2); }
+
+/* QA status: glyph + word, never colour alone. Warning is the yellow family, not the accent. */
+.check-row { align-items: center; gap: 12px; }
+.check-end { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex: none; max-width: 45%; }
+.check-end .row-value { max-width: none; }
+.status { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; line-height: 18px; font-weight: 600; white-space: nowrap; }
+.status .icon { flex: none; }
+.status-pass { color: var(--pass); }
+.status-warn { color: var(--warn); }
+.status-fail { color: var(--fail); }
+.checks-summary { margin-top: -4px; margin-bottom: 8px; }
+.note-row .row-label { white-space: normal; }
+
+/* ── section group ───────────────────────────────────────────────────────── */
+.section-group { padding: 0; overflow: hidden; }
+
+/* Mini plan: canvas drawing, DOM handle moved by transform only. */
+.plan {
+  position: relative; height: 72px; touch-action: pan-y; cursor: pointer;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent;
+}
+.plan-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.plan-line {
+  position: absolute; left: 0; top: 0; width: 2px; border-radius: 1px;
+  background: var(--accent); pointer-events: none;
+}
+.plan-knob {
+  position: absolute; left: 0; top: 0; width: 44px; height: 44px;
+  display: grid; place-items: center; touch-action: none; outline: none; cursor: grab;
+}
+.plan.is-dragging .plan-knob { cursor: grabbing; }
+.plan.is-dragging .plan-line, .plan.is-dragging .plan-knob { will-change: transform; }
+.plan-knob-dot {
+  width: 28px; height: 28px; border-radius: 50%; box-sizing: border-box;
+  background: var(--accent); border: 1.5px solid var(--accent-edge);
+  box-shadow: inset 0 0 0 2px #FFFFFF, var(--shadow-float);
+  transition: transform var(--snappy-ms, 350ms) var(--ease-snappy, cubic-bezier(.32, .72, 0, 1));
+}
+.plan-knob:focus-visible .plan-knob-dot { outline: 2px solid var(--focus); outline-offset: 2px; }
+.plan.is-dragging .plan-knob-dot, .plan-knob:active .plan-knob-dot { transform: scale(1.12); }
+
+/* Section drawing at 1:1, redrawn in the frame of the input. */
+.section-figure { position: relative; height: 176px; box-shadow: inset 0 .5px 0 var(--separator); }
+.section-canvas { display: block; width: 100%; height: 100%; touch-action: pan-y; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.section-probe {
+  position: absolute; left: 0; top: 0; pointer-events: none; white-space: nowrap;
+  font-variant-numeric: tabular-nums; background: var(--surface); color: var(--text);
+}
+
+/* Values: Station (with the stepper), Depth, Top width, Bottom width. */
+.section-values { display: grid; grid-template-columns: 1fr 1fr; box-shadow: inset 0 .5px 0 var(--separator); }
+.sv { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 60px; padding: 8px 16px; min-width: 0; }
+.sv:nth-child(n + 3) { box-shadow: inset 0 .5px 0 var(--separator); }
+.sv:nth-child(odd) { padding-right: 8px; }
+.sv:nth-child(even) { padding-left: 8px; }
+.sv-text { min-width: 0; }
+.sv-label { font-size: 13px; line-height: 18px; color: var(--text-2); }
+.sv-value { font-size: 17px; line-height: 22px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sv-value .pm { margin-left: 4px; }
+.sv-num { font-variant-numeric: tabular-nums; }
+
+/* Stepper like UIStepper: a 32 pt capsule with 44 pt hit areas. */
+.stepper { display: flex; flex: none; height: 32px; border-radius: 9px; background: var(--fill); }
+.stepper-btn {
+  position: relative; width: 44px; height: 44px; margin: -6px 0; padding: 0; border: 0; border-radius: 9px;
+  display: grid; place-items: center; background: transparent; color: var(--text);
+  cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+  transition: transform 200ms var(--ease-press, cubic-bezier(.2, 0, 0, 1));
+}
+.stepper-btn + .stepper-btn::before {
+  content: ""; position: absolute; left: 0; top: 14px; bottom: 14px; width: .5px; background: var(--separator);
+}
+.stepper-btn:active { transform: scale(.97); }
+.stepper-btn:active .icon { opacity: .55; }
+.stepper-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.section-foot { font-variant-numeric: tabular-nums; }
+
+/* ── pipe page ───────────────────────────────────────────────────────────── */
+.page-back {
+  display: inline-flex; align-items: center; gap: 2px; max-width: 100%; margin-left: -8px;
+  min-height: 44px; padding: 0 8px 0 2px; border: 0; background: transparent;
+  color: var(--accent-text); font: inherit; font-size: 17px; cursor: pointer; touch-action: manipulation;
+}
+.page-back .icon { flex: none; }
+.page-back-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page-back:active { opacity: .6; }
+.page-title {
+  display: flex; align-items: center; gap: 10px; margin: 0;
+  font-size: 22px; line-height: 28px; font-weight: 600; outline: none;
+}
+.page-title .dot { width: 10px; height: 10px; flex: none; }
+.page-title:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+.pipe-head .figures { margin-top: 12px; }
+.page-line { margin: 8px 0 0; font-size: 13px; line-height: 18px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.page-pipe .page-body > .group:first-child { margin-top: 16px; }
+
+@media (min-width: 900px) {
+  .plan { height: 80px; }
+  .section-figure { height: 220px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .plan-knob-dot, .stepper-btn, .pipe-row, .export-row { transition: none; }
+}

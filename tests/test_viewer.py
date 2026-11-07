@@ -92,11 +92,20 @@ def test_upload_obj_phone_scan_is_analysed_z_up(client: TestClient) -> None:
 _EXPORTS_NOT_OFFERED = {"classified.las", "classified.laz"}
 
 
+def _viewer_export_rows() -> list[tuple[str, str, str, str]]:
+    """(file name, title, format, description) per row of EXPORTS in viewer/js/panels.js."""
+    panels_js = (VIEWER / "js" / "panels.js").read_text()
+    block = re.search(r"export const EXPORTS = \[(.*?)\n\];", panels_js, re.S)
+    assert block, "EXPORTS list not found in viewer/js/panels.js"
+    row = re.compile(r"\['([\w.]+)', '([^']+)', '([^']+)', '([^']+)'\]")
+    lines = [ln.strip() for ln in block.group(1).splitlines() if ln.strip()]
+    rows = [m.groups() for m in map(row.fullmatch, (ln.rstrip(",") for ln in lines)) if m]
+    assert len(rows) == len(lines), f"unparsed EXPORTS rows: {lines}"
+    return rows
+
+
 def _viewer_export_names() -> list[str]:
-    app_js = (VIEWER / "js" / "app.js").read_text()
-    block = re.search(r"const EXPORTS = \[(.*?)\n\];", app_js, re.S)
-    assert block, "EXPORTS list not found in viewer/js/app.js"
-    return re.findall(r"\['([\w.]+)',", block.group(1))
+    return [name for name, *_ in _viewer_export_rows()]
 
 
 def _documented_export_names() -> set[str]:
@@ -126,7 +135,20 @@ def test_viewer_offers_every_documented_export() -> None:
     documented = _documented_export_names()
     assert {"report.html", "drawing.dxf", "classified.ply"} <= documented
     missing = documented - set(_viewer_export_names()) - _EXPORTS_NOT_OFFERED
-    assert not missing, f"add these to EXPORTS in viewer/js/app.js: {sorted(missing)}"
+    assert not missing, f"add these to EXPORTS in viewer/js/panels.js: {sorted(missing)}"
+
+
+def test_viewer_export_sheet_puts_the_report_first() -> None:
+    """The Export sheet: report first, then plain rows that each say what the file is for."""
+    rows = _viewer_export_rows()
+    assert rows[0][0] == "report.html"
+    assert len(rows) == 8
+    for name, title, fmt, description in rows:
+        assert title and fmt and description, name
+        # Plain copy: sentence case, no trailing full stop, no API wording.
+        assert description[0].isupper() and not description.endswith("."), description
+        assert "/api" not in description and "GET" not in description, description
+        assert fmt.lower() in name.lower() or (fmt, name) == ("GeoJSON", "trench.geojson"), name
 
 
 # ---------------------------------------------------------------------------
