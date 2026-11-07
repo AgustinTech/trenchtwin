@@ -376,6 +376,25 @@ def _profile_line(
     return float(a), float(b)
 
 
+def _relief_beside_pipes(
+    floor: FloorModel,
+    stations_u: np.ndarray,
+    length: float,
+    line: tuple[float, float],
+    noise: float,
+    prior: np.ndarray,
+) -> np.ndarray:
+    """Relief (see :func:`_floor_relief`) of a floor profile measured with the pipes left out,
+    about that profile's own line (``line`` when it has none; ``prior`` where it tells none).
+
+    A profile lower everywhere once the pipes are left out of it (ducts covering a narrow
+    floor held the first one up) is offset from the first line, not undulating about it, and
+    following that offset at the few stations seen from wall to wall lost the ducts.
+    """
+    a, b = _profile_line(floor, stations_u, length) or line
+    return _floor_relief(floor, stations_u, a, b, noise, prior)
+
+
 def _floor_cross(floor: FloorModel, width: float, noise: float) -> float:
     """The floor's fall across the trench (``dh/dv``) for the pipe search: the median over
     the stations whose level was measured about it, when they are at least a third of the
@@ -556,22 +575,6 @@ def _detect_utilities(
             )
         )
     return utilities
-
-
-def _explained(
-    pipes: list[tuple[np.ndarray, np.ndarray, float]], pts: np.ndarray, noise: float
-) -> float:
-    """How well pipes (trench-frame axes, see :func:`_pipes_in_frame`) explain the points
-    ``pts``: the MSAC score of their distances to the nearest pipe surface (points within
-    1.5 noise sigmas count, closer ones more)."""
-    if not pipes:
-        return 0.0
-    tol = max(1.5 * noise, 0.005)
-    dist = np.full(len(pts), np.inf)
-    for a, d, r in pipes:
-        rel = pts - a
-        dist = np.minimum(dist, np.abs(np.linalg.norm(rel - np.outer(rel @ d, d), axis=1) - r))
-    return float(np.clip(1.0 - (dist / tol) ** 2, 0.0, None).sum())
 
 
 def _pipes_in_frame(
@@ -1111,35 +1114,25 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     # trench it sees no relief from wall to wall. When the floor measured beside the pipes
     # undulates where the pipe search took it flat, the search runs again on that relief (a
     # pipe resting on the crests of a wavy floor was otherwise fitted down to its mean level).
-    # Its pipes are kept when they explain the points clear of the floor at least as well (a
-    # pipe sunk into the floor would explain floor points): a search on relief can also lose
-    # a small duct, or size a pipe that bends with the floor worse. The relief is taken about
-    # the new profile's own line: a profile lower everywhere once the pipes are left out of it
-    # (ducts covering a narrow floor held the first one up) is offset, not undulating.
-    line = _profile_line(floor, stations_u, length) or (floor_h0, det.floor_slope)
-    relief = _floor_relief(floor, stations_u, line[0], line[1], det.noise, shape.relief)
+    line0 = (floor_h0, det.floor_slope)
+    relief = _relief_beside_pipes(floor, stations_u, length, line0, det.noise, shape.relief)
     if utilities and np.max(np.abs(relief - shape.relief)) > _RELIEF_REDO * det.noise:
-        utilities2 = _detect_utilities(
-            xyz, suv, det, left, right, config, replace(shape, relief=relief)
+        shape = replace(shape, relief=relief)
+        utilities = _detect_utilities(xyz, suv, det, left, right, config, shape)
+        pipes_f = _pipes_in_frame(utilities, frame)
+        floor = fit_floor(
+            suv,
+            pipes_f,
+            left,
+            right,
+            floor_h0,
+            det.floor_slope,
+            length,
+            stations_u,
+            half_window,
+            det.noise,
+            _ground_relief(det),
         )
-        pipes2 = _pipes_in_frame(utilities2, frame)
-        lift = floor.at(suv[:, 0]) + shape.cross * (suv[:, 1] - shape.v_mid)
-        clear = suv[suv[:, 2] > lift + max(3.0 * det.noise, 0.012)]
-        if _explained(pipes2, clear, det.noise) >= _explained(pipes_f, clear, det.noise):
-            utilities, pipes_f = utilities2, pipes2
-            floor = fit_floor(
-                suv,
-                pipes_f,
-                left,
-                right,
-                floor_h0,
-                det.floor_slope,
-                length,
-                stations_u,
-                half_window,
-                det.noise,
-                _ground_relief(det),
-            )
     for util in utilities:
         if det.noise > _PIPE_NOISE_RATIO * util.radius:
             warnings_list.append(

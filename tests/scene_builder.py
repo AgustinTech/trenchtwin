@@ -43,6 +43,7 @@ def shaped_trench(
     density: float = 1500.0,
     visibility: float = 1.0,
     pipe_arc_below_deg: float = 0.0,
+    pipes_bend: bool = False,
     noise: float = 0.005,
     noise_vertical: bool = False,
     warp: float = 0.0,
@@ -75,7 +76,8 @@ def shaped_trench(
     ``floor_slope_pct`` and the wall angles from horizontal.
 
     ``floor_wave`` undulates the floor along the axis (amplitude in m, ``floor_wavelength``;
-    the walls reach down to it and the pipes rest on its crests), ``floor_noise`` adds
+    the walls reach down to it and the pipes rest straight on its crests, or bend with it when
+    ``pipes_bend``, as a flexible duct does), ``floor_noise`` adds
     vertical noise to the floor points only (a floor rougher than the rest of the scan), and
     ``ground_relief`` lets the ground around the opening rise and fall (amplitude in m over
     wavelengths of 7 m along and 5 m across the axis) while the trench stays as built.
@@ -175,8 +177,13 @@ def shaped_trench(
         u = t * math.cos(a) - r * np.cos(phi) * math.sin(a)
         v = off + t * math.sin(a) + r * np.cos(phi) * math.cos(a)
         # an oblique pipe on a sloping floor runs level with the floor along its own axis
-        # a straight pipe on an undulating floor rests on its crests
-        flat = -depth + floor_slope * t * math.cos(a) + floor_wave + floor_cross_slope * off
+        # a straight pipe on an undulating floor rests on its crests, a bending one follows it
+        wave = (
+            floor_z(t * math.cos(a)) + depth - floor_slope * t * math.cos(a)
+            if pipes_bend
+            else floor_wave
+        )
+        flat = -depth + floor_slope * t * math.cos(a) + wave + floor_cross_slope * off
         base = flat if pipe_gradient is None else -depth + pipe_gradient * t
         z = base + r - bed + r * np.sin(phi)
         seen = (

@@ -49,6 +49,99 @@ def test_a_pipe_on_an_undulating_floor_is_found_once() -> None:
     assert an.geometry.depth_mean == pytest.approx(truth["depth"], abs=0.006)
 
 
+@pytest.mark.parametrize(("width", "wavelength", "seed"), [(0.4, 6.0, 2), (1.0, 3.0, 1)])
+def test_a_floor_undulating_over_metres_is_no_pipe(
+    width: float, wavelength: float, seed: int
+) -> None:
+    # Regression: seen along the axis, a floor rising and falling by 5 cm over metres fills a
+    # band of heights through which circles gather inliers all along the trench; within each
+    # slice across the axis those inliers lie flat where a pipe's arc would curve. Without
+    # that test (_follows_arc) two to six false pipes were reported in these trenches.
+    cloud, truth = shaped_trench(
+        width=width, floor_wave=0.05, floor_wavelength=wavelength, noise=0.004, seed=seed
+    )
+    an = analyze(cloud, AnalysisConfig())
+    assert an.utilities == []
+    assert an.geometry.depth_mean == pytest.approx(truth["depth"], abs=0.005)
+
+
+@pytest.mark.parametrize(
+    ("width", "radius", "offset", "wave", "wavelength", "noise", "seed"),
+    [
+        (0.6, 0.045, -0.1, 0.035, 2.5, 0.010, 202),
+        (0.6, 0.055, -0.1, 0.02, 1.0, 0.012, 202),
+        (1.3, 0.055, -0.1, 0.02, 2.5, 0.010, 202),
+        (1.3, 0.045, 0.12, 0.02, 1.0, 0.012, 201),
+    ],
+)
+def test_a_pipe_on_the_crests_of_a_wavy_floor_keeps_its_size_at_high_noise(
+    width: float,
+    radius: float,
+    offset: float,
+    wave: float,
+    wavelength: float,
+    noise: float,
+    seed: int,
+) -> None:
+    # Regression: a straight pipe rests on the crests of a floor undulating along the trench.
+    # At 10-12 mm noise the floor's departures from its line (2-3.5 cm) were under two noise
+    # sigmas, so the pipe search took the floor flat and fitted the pipe down to its mean
+    # level: DN90 141 mm, DN110 129-130 mm. A station level is the centre of hundreds of
+    # points; its departure is tested against its standard error instead, and the search
+    # runs again on the relief measured beside the pipes.
+    cloud, _ = shaped_trench(
+        width=width,
+        floor_wave=wave,
+        floor_wavelength=wavelength,
+        pipes=((radius, offset),),
+        noise=noise,
+        density=3000.0,
+        seed=seed,
+    )
+    an = analyze(cloud, AnalysisConfig())
+    assert [u.diameter_mm for u in an.utilities] == pytest.approx([2000.0 * radius], abs=8.0)
+
+
+@pytest.mark.parametrize("noise", [0.005, 0.01])
+def test_a_pipe_bending_with_a_long_floor_wave_keeps_its_size(noise: float) -> None:
+    # A flexible duct bends with a floor undulating over metres instead of resting on its
+    # crests: a straight cylinder only on the heights above the floor's relief. Fitted as if
+    # it bridged the floor, a DN110 on a 3.5 cm wave came out 94-95 mm (79-83 mm before the
+    # search followed relief at all); the search also fits the pipes above the relief and
+    # keeps them when they explain the points clearly better.
+    cloud, _ = shaped_trench(
+        width=0.6,
+        floor_wave=0.035,
+        floor_wavelength=3.0,
+        pipes=((0.055, 0.1),),
+        pipes_bend=True,
+        noise=noise,
+        seed=301,
+    )
+    an = analyze(cloud, AnalysisConfig())
+    assert [u.diameter_mm for u in an.utilities] == pytest.approx([110.0], abs=8.0)
+
+
+def test_the_second_pipe_search_does_not_lose_ducts_the_first_one_found() -> None:
+    # Regression: two DN64 ducts covering a 0.5 m floor at 14 mm noise were found by the
+    # first pipe search; the floor measured beside them then departed from the line by a few
+    # millimetres here and there, that was taken for relief, and the second search on it lost
+    # both. Four rules each keep that from happening (see the tests of _floor_relief and
+    # _relief_beside_pipes): relief is measured about the new profile's own line, exceeds half
+    # a noise sigma, shows at three stations or more, and moves by a noise sigma to search again.
+    cloud, _ = shaped_trench(
+        length=4.5,
+        width=0.5,
+        pipes=((0.032, -0.07), (0.032, 0.07)),
+        noise=0.014,
+        density=1600.0,
+        seed=2,
+    )
+    an = analyze(cloud, AnalysisConfig())
+    # noise over 0.4 radii: the diameters are reported as uncertain, the ducts must be there
+    assert [u.diameter_mm for u in an.utilities] == pytest.approx([64.0, 64.0], abs=10.0)
+
+
 @pytest.mark.parametrize("floor_noise", [0.01, 0.015])
 def test_a_floor_rougher_than_the_ground_is_measured_at_its_centre(floor_noise: float) -> None:
     # the floor seen at grazing angles is noisier than the ground: its lowest layer lies a
@@ -215,8 +308,13 @@ def test_the_pipe_search_follows_only_floor_relief_seen_from_wall_to_wall() -> N
     big = np.abs(wave) > 0.015
     np.testing.assert_allclose(out[big], wave[big])
     assert np.all(out[~big] == 0.0)
-    # a departure under a quarter of the scan noise moves no fit and is not followed
-    assert np.all(relief(0.001 * np.sign(wave), ones, se=1e-5) == 0.0)
+    # a departure under half the scan noise moves no fit and is not followed, however well
+    # the level is known
+    assert np.all(relief(0.002 * np.sign(wave), ones, se=1e-5) == 0.0)
+    # a departure at one or two stations is a blip (often at an end of the trench), not relief
+    blip = np.zeros(9)
+    blip[[0, 5]] = 0.03
+    assert np.all(relief(blip, ones) == 0.0)
     # levels that may sit on a pipe (not seen from wall to wall) are never followed
     assert np.all(relief(wave, None) == 0.0)
     assert np.all(relief(wave, np.arange(9) < 2) == 0.0)
@@ -233,3 +331,26 @@ def test_the_pipe_search_follows_only_floor_relief_seen_from_wall_to_wall() -> N
     out = _floor_relief(floor, st, 0.0, 0.0, 0.005, prior)
     assert np.all(out[3:6] == -0.02)
     np.testing.assert_allclose(out[gap3], 0.03)
+
+
+def test_the_relief_beside_the_pipes_is_measured_about_its_own_line() -> None:
+    from trenchtwin.core._geometry import FloorModel
+    from trenchtwin.core._pipeline import _relief_beside_pipes
+
+    st = np.linspace(-2.0, 2.0, 17)
+    ones = np.ones(17, dtype=bool)
+    se = np.full(17, 0.001)
+    flat = np.zeros(17)
+
+    def floor(h: np.ndarray) -> FloorModel:
+        return FloorModel(st, h, ones, 0.005, False, ~ones, wall_to_wall=ones, level_se=se)
+
+    # with the pipes left out the profile sits 12 mm under the first line everywhere: an
+    # offset of the line, not relief to follow
+    out = _relief_beside_pipes(floor(np.full(17, -0.012)), st, 4.0, (0.0, 0.0), 0.005, flat)
+    assert np.all(out == 0.0)
+    # a wave about the lower line is relief, measured about that line
+    wave = 0.03 * np.sin(2.0 * math.pi * st / 2.0 + 0.4)
+    out = _relief_beside_pipes(floor(wave - 0.012), st, 4.0, (0.0, 0.0), 0.005, flat)
+    big = np.abs(wave) > 0.005
+    np.testing.assert_allclose(out[big], wave[big], atol=0.002)
