@@ -79,6 +79,9 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
 - On a floor undulating by ±1.5–5 cm along the trench (4–12 mm scan noise, 156 scenes), a
   pipe's diameter was up to 1 cm off in trenches 0.5 m or wider and up to 2.2 cm in narrower
   ones. No warning says so.
+- The floor is sampled every 0.25 m along the axis, and a station whose window straddles a
+  step in the floor takes the lower level. A floor stepping down by about 20 cm read up to
+  9 mm too deep on average (24 scenes with 6–22 cm steps).
 - Depth is measured from a plane fitted to the ground around the opening. Where the ground
   rises and falls by decimetres, the depth to the rim at the centre line differs from it by
   up to 3 cm (±10 cm relief).

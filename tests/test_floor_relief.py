@@ -163,6 +163,28 @@ def test_a_steep_floor_is_measured_at_its_centre() -> None:
 _ON_FLOOR = "Something not identified as a pipe lies on the floor"
 
 
+@pytest.mark.parametrize(("length", "width", "seed"), [(4.6, 1.0, 1), (4.6, 1.4, 6), (6.0, 1.4, 6)])
+def test_a_floor_stepping_down_is_not_read_as_covered_above_the_step(
+    length: float, width: float, seed: int
+) -> None:
+    # Regression: the wall foot is located over a metre along the axis; at the station above
+    # a 22 cm step that window reached the lower foot beyond it, so the station read its own
+    # floor as covered ("an undetected pipe may lie on it") and took the lower level: the
+    # mean depth came out 9-16 mm too deep. The station that straddles the step still takes
+    # the lower level (the stations are 0.25 m apart), a few millimetres.
+    cloud, truth = shaped_trench(
+        length=length,
+        width=width,
+        floor_step=0.22,
+        noise=0.008,
+        density=3000.0,
+        seed=seed,
+    )
+    an = analyze(cloud, AnalysisConfig())
+    assert not _warned(an, "hidden")
+    assert an.geometry.depth_mean == pytest.approx(truth["depth"], abs=0.008)
+
+
 @pytest.mark.parametrize(
     ("width", "fall", "pipes"),
     [

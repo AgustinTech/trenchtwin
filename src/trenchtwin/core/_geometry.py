@@ -814,6 +814,9 @@ def fit_floor(
             u[foot_pts], rel[foot_pts], stations_u, half_window, noise, _MIN_FOOT_POINTS, raised
         )
         raised &= ~(lowest - foot_here <= gap) & ~(wall_to_wall & np.isfinite(foot_here))
+        raised &= ~_foot_on_one_side(
+            u[foot_pts], rel[foot_pts], stations_u, lowest, noise, gap, raised
+        )
     h_st = np.where(np.isfinite(centre), centre, lowest)
     seen = np.isfinite(centre)
     unseen = ~seen & np.isfinite(lowest)
@@ -866,6 +869,35 @@ def fit_floor(
         v_mid=v_mid if has_cross else None,
         level_se=np.where(wall_to_wall & measured, level_se, np.nan),
     )
+
+
+def _foot_on_one_side(
+    u: np.ndarray,
+    h: np.ndarray,
+    stations_u: np.ndarray,
+    lowest: np.ndarray,
+    noise: float,
+    gap: float,
+    only: np.ndarray,
+) -> np.ndarray:
+    """(n_st,) bool: stations (among ``only``) whose floor level ``lowest`` is the wall foot
+    (points ``u, h`` near the walls) on one side of them along the axis, where the foot on
+    the other side lies lower: a floor stepping down along the axis.
+
+    The foot is sparse and located over :data:`_FOOT_HALF_WINDOW` each way, which reaches
+    past such a step: the station above it found the lower foot beyond it, read its own
+    floor as covered and took the lower level (a 22 cm step made the mean depth 9-16 mm too
+    deep, with a false "floor hidden" warning). Whatever covers a floor runs along the trench
+    and leaves the foot below it on both sides of the station at one level. A step needs both
+    signs: the station's level within ``gap`` of the higher side's foot and the two sides'
+    feet more than ``gap`` apart; each side needs :data:`_MIN_FOOT_POINTS` (a pipe covering a
+    station 40 mm above a noisy foot came within the gap of one side's foot by chance).
+    """
+    w = _FOOT_HALF_WINDOW / 2
+    before = _station_layers(u, h, stations_u - w, w, noise, _MIN_FOOT_POINTS, only)
+    after = _station_layers(u, h, stations_u + w, w, noise, _MIN_FOOT_POINTS, only)
+    upper, lower = np.fmax(before, after), np.fmin(before, after)
+    return np.asarray((np.abs(lowest - upper) <= gap) & (upper - lower > gap))
 
 
 def _sorted_by_u(u: np.ndarray, h: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
