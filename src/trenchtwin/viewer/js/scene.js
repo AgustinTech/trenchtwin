@@ -22,6 +22,7 @@ THREE.ColorManagement.enabled = false;
 
 const FOV = 45; // vertical, over the canvas height (the occluded frame widens it, scale stays)
 const PIPE_HIT_PX = 22;
+const MIN_POINT_PX = 2; // CSS px: below this a surface of points reads as noise
 const FIT_GROUND_STRIP = 0.6; // m of ground beside the trench that the home view keeps in frame
 const DIM_SPRING_S = 0.5; // motion token `smooth`
 
@@ -66,7 +67,9 @@ vec3 viridis(float t) {
 void main() {
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * mv;
-  float px = clamp(uSize * uScale / max(-mv.z, 1e-4), uMinPx, uMaxPx);
+  // Quiet classes (unclassified, noise) are drawn smaller: a soft haze, not a carpet.
+  float q = uQuiet > 0.0 ? 0.7 : 1.0;
+  float px = clamp(q * uSize * uScale / max(-mv.z, 1e-4), q * uMinPx, uMaxPx);
 
   vec3 c = uColor;
   if (uMode == 1) c = viridis(clamp((position.z - uZRange.x) / max(uZRange.y - uZRange.x, 1e-6), 0.0, 1.0));
@@ -117,8 +120,9 @@ void main() {
   if (r2 > 1.0) discard;
   float r = sqrt(r2);
   float aa = max(fwidth(r), 1e-3);
-  // Round disc with an antialiased rim (alpha to coverage) and a hint of curvature.
-  gl_FragColor = vec4(vColor * (1.0 - 0.1 * r2), 1.0 - smoothstep(1.0 - 1.5 * aa, 1.0, r));
+  // Flat round disc with an antialiased rim (alpha to coverage): small points stay
+  // clean instead of turning into grain.
+  gl_FragColor = vec4(vColor, 1.0 - smoothstep(1.0 - 1.5 * aa, 1.0, r));
 }`;
 
 const GRID_VS = /* glsl */ `
@@ -441,6 +445,7 @@ export class TrenchScene {
     this.inTick = false;
     this.lastT = 0;
     this.pickCache = null;
+    this.hoverRaf = 0;
     this.viewListeners = new Set();
     this.tick = this.tick.bind(this);
 
@@ -458,6 +463,7 @@ export class TrenchScene {
     });
     this.controls = this.rig.controls;
     canvas.addEventListener('wheel', () => this.finishReveal(), { passive: true });
+    canvas.addEventListener('pointermove', (e) => this.onHover(e));
     canvas.addEventListener('keydown', () => this.finishReveal());
 
     new ResizeObserver(() => this.resize()).observe(canvas);
@@ -527,7 +533,8 @@ export class TrenchScene {
 
   resize() {
     const r = this.canvas.getBoundingClientRect();
-    const w = Math.max(1, Math.round(r.width)), h = Math.max(1, Math.round(r.height));
+    if (r.width < 2 || r.height < 2) return; // hidden (scan view closed): keep the last size and view
+    const w = Math.round(r.width), h = Math.round(r.height);
     if (w === this.size.w && h === this.size.h) return;
     this.size = { w, h };
     this.renderer.setSize(w, h, false);
@@ -598,7 +605,7 @@ export class TrenchScene {
     this.model = model;
     const content = new ScanContent(prepared, model, this.palette, { lineRes: this.lineRes, pointScale: this.pointScale() });
     content.shared.uSize.value = this.pointSize;
-    content.shared.uMinPx.value = 1.5 * this.pixelRatio;
+    content.shared.uMinPx.value = MIN_POINT_PX * this.pixelRatio;
     content.shared.uMaxPx.value = 12 * this.pixelRatio;
     this.content = content;
     this.scene.add(content.group);
@@ -741,7 +748,7 @@ export class TrenchScene {
     const r = p.radius;
     const pts = [...p.start, ...p.end, p.start[0], p.start[1], p.start[2] + 2 * r, p.end[0], p.end[1], p.end[2] - 2 * r];
     const view = this.fitView(pts, dir, 1.3, Math.max(1.2, cur.dist * 0.15));
-    this.setMoved(true);
+    this.setMoved(false); // a framed view: no Reset view button until the user moves it
     return this.rig.animateTo(view);
   }
 
@@ -983,6 +990,18 @@ export class TrenchScene {
     else this.emit('tt:empty-tap', {});
   }
 
+  /** Mouse over a fitted pipe: pointer cursor (one ray test per frame at most). */
+  onHover(e) {
+    if (e.pointerType !== 'mouse' || e.buttons) return;
+    this.hoverAt = [e.clientX, e.clientY];
+    if (this.hoverRaf) return;
+    this.hoverRaf = requestAnimationFrame(() => {
+      this.hoverRaf = 0;
+      const over = !!this.content && !!this.pickPipe(this.hoverAt[0], this.hoverAt[1]);
+      this.canvas.classList.toggle('over-pipe', over);
+    });
+  }
+
   clientToNdc(clientX, clientY) {
     const r = this.canvas.getBoundingClientRect();
     return new THREE.Vector2(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
@@ -1213,7 +1232,7 @@ export class TrenchScene {
     const scale = height / (2 * Math.tan((FOV * Math.PI) / 360));
     const content = new ScanContent(prepared, model, palette, { lineRes: res, pointScale: scale });
     content.shared.uSize.value = this.pointSize;
-    content.shared.uMinPx.value = 1.5;
+    content.shared.uMinPx.value = MIN_POINT_PX;
     content.shared.uMaxPx.value = 10;
     content.overlays.grid.visible = false;
     const scene = new THREE.Scene();

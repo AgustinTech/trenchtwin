@@ -112,6 +112,7 @@
   background: var(--accent-edge, #C2410C);
 }
 
-/* The canvas announces the measuring mode with a precise cursor (mouse). */
+/* Mouse cursors: a pipe can be clicked; measuring is precise; aiming hides it. */
+#gl.over-pipe { cursor: pointer; }
 #gl.measuring { cursor: crosshair; }
 #gl.aiming { cursor: none; }
