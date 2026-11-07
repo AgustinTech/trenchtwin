@@ -107,6 +107,15 @@ export function easeInOutCubic(t) {
   return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
 }
 
+/**
+ * Position of the reveal sweep front over time: close to constant speed (a
+ * scanner), with soft ends so it neither jumps in nor stops dead.
+ */
+export function sweepEase(t) {
+  const x = clamp(t, 0, 1);
+  return 0.6 * x + 0.4 * easeInOutCubic(x);
+}
+
 // ── projection ───────────────────────────────────────────────────────────────
 
 /**
@@ -275,4 +284,71 @@ export function criticalStep(x, v, target, omega, dt) {
   const decay = Math.exp(-w * dt);
   const c = v + w * e;
   return [target + (e + c * dt) * decay, (v - w * c * dt) * decay];
+}
+
+// ── screen-space point index (picking and hover snapping) ───────────────────
+
+/**
+ * Project the points of the visible runs once and bucket them on a grid of
+ * `cell` CSS px, so every pick or hover afterwards is a small lookup.
+ * `m` = projection × view matrix (16 numbers, column-major as three.js keeps
+ * them); `w` × `h` the canvas in CSS px; `keep(x, y)` optionally drops points
+ * (e.g. faded out at the scan border). Points behind the camera are skipped.
+ */
+export function buildScreenIndex(positions, ranges, m, w, h, { cell = 24, keep = null } = {}) {
+  const n = positions.length / 3;
+  const cols = Math.ceil(w / cell) + 1, rows = Math.ceil(h / cell) + 1;
+  const sx = new Float32Array(n), sy = new Float32Array(n), dep = new Float32Array(n);
+  const bucket = new Int32Array(n).fill(-1);
+  const starts = new Int32Array(cols * rows + 1);
+  for (const [start, count] of ranges) {
+    for (let i = start; i < start + count; i++) {
+      const x = positions[i * 3], y = positions[i * 3 + 1], z = positions[i * 3 + 2];
+      const cw = m[3] * x + m[7] * y + m[11] * z + m[15];
+      if (cw <= 1e-6) continue;
+      const px = ((m[0] * x + m[4] * y + m[8] * z + m[12]) / cw * 0.5 + 0.5) * w;
+      const py = (-(m[1] * x + m[5] * y + m[9] * z + m[13]) / cw * 0.5 + 0.5) * h;
+      if (px < -cell || py < -cell || px > w + cell || py > h + cell) continue;
+      if (keep && !keep(x, y)) continue;
+      const b = clamp(Math.floor(px / cell), 0, cols - 1) + cols * clamp(Math.floor(py / cell), 0, rows - 1);
+      sx[i] = px; sy[i] = py; dep[i] = cw; bucket[i] = b;
+      starts[b + 1]++;
+    }
+  }
+  for (let b = 0; b < cols * rows; b++) starts[b + 1] += starts[b];
+  const fill = starts.slice(0, cols * rows);
+  const items = new Int32Array(starts[cols * rows]);
+  for (let i = 0; i < n; i++) if (bucket[i] >= 0) items[fill[bucket[i]]++] = i;
+  return { cell, cols, rows, sx, sy, dep, starts, items };
+}
+
+/**
+ * Index of the point to snap to within `rad` px of (x, y), or −1: among the
+ * candidates, only those within `slab(frontDepth)` (world units) behind the
+ * front-most one count (the surface you are pointing at, not one behind
+ * it), and of those the nearest on screen wins.
+ */
+export function nearestInIndex(idx, x, y, rad, slab = () => Infinity) {
+  const found = [];
+  const c0 = Math.max(0, Math.floor((x - rad) / idx.cell)), c1 = Math.min(idx.cols - 1, Math.floor((x + rad) / idx.cell));
+  const r0 = Math.max(0, Math.floor((y - rad) / idx.cell)), r1 = Math.min(idx.rows - 1, Math.floor((y + rad) / idx.cell));
+  for (let row = r0; row <= r1; row++) {
+    for (let col = c0; col <= c1; col++) {
+      const b = col + row * idx.cols;
+      for (let k = idx.starts[b]; k < idx.starts[b + 1]; k++) {
+        const i = idx.items[k];
+        const d = Math.hypot(idx.sx[i] - x, idx.sy[i] - y);
+        if (d <= rad) found.push(i, d);
+      }
+    }
+  }
+  if (!found.length) return -1;
+  let front = Infinity;
+  for (let k = 0; k < found.length; k += 2) front = Math.min(front, idx.dep[found[k]]);
+  const limit = front + slab(front);
+  let best = -1, bestD = Infinity;
+  for (let k = 0; k < found.length; k += 2) {
+    if (idx.dep[found[k]] <= limit && found[k + 1] < bestD) { best = found[k]; bestD = found[k + 1]; }
+  }
+  return best;
 }

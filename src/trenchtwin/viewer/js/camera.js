@@ -9,7 +9,11 @@ import { criticalStep, fromOrbit, shortestAngle, springOmega, toOrbit } from './
 
 const KEYS = ['tx', 'ty', 'tz', 'logD', 'az', 'pol'];
 const CAMERA_SPRING_S = 0.6; // motion token `camera`
-const INERTIA_TAU = 0.33; // s; velocity e-folding time after release (UIScrollView-like deceleration)
+// Velocity e-folding time after release, per orbit coordinate (s): panning and
+// zooming coast like a scroll view; rotation settles sooner and its speed is
+// capped, so a quick flick turns the trench, it does not spin it.
+const INERTIA_TAU = { tx: 0.3, ty: 0.3, tz: 0.3, logD: 0.25, az: 0.18, pol: 0.18 };
+const MAX_SPIN = 4; // rad/s at release
 const SAMPLE_WINDOW_MS = 100;
 const TAP_MS = 600;
 
@@ -183,6 +187,8 @@ export class CameraRig {
     if (now - b.t > 60 || span < 0.008) return; // the finger had stopped
     const vel = {};
     for (const k of KEYS) vel[k] = (b[k] - a[k]) / span;
+    vel.az = Math.max(-MAX_SPIN, Math.min(MAX_SPIN, vel.az));
+    vel.pol = Math.max(-MAX_SPIN, Math.min(MAX_SPIN, vel.pol));
     this.inertia = { state: this.vector(this.current()), vel };
     if (!this.inertiaAlive()) { this.inertia = null; return; }
     this.hooks.onChange?.();
@@ -204,10 +210,10 @@ export class CameraRig {
 
   stepInertia(dt) {
     const { state, vel } = this.inertia;
-    const decay = Math.exp(-dt / INERTIA_TAU);
-    const travel = INERTIA_TAU * (1 - decay); // exact integral of v·e^(−t/τ) over dt
     for (const k of KEYS) {
-      state[k] += vel[k] * travel;
+      const tau = INERTIA_TAU[k];
+      const decay = Math.exp(-dt / tau);
+      state[k] += vel[k] * tau * (1 - decay); // exact integral of v·e^(−t/τ) over dt
       vel[k] *= decay;
     }
     this.apply(state);

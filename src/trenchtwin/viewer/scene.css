@@ -19,8 +19,7 @@
   font-variant-numeric: tabular-nums;
   -webkit-user-select: none;
   user-select: none;
-  will-change: transform;
-  transition: opacity 150ms cubic-bezier(.2, 0, 0, 1);
+  transition: opacity var(--fade-ms, 150ms) var(--ease-fade, cubic-bezier(.2, 0, 0, 1));
 }
 #labels .tag[data-faded] { opacity: 0; }
 #labels .tag-pipe {
@@ -29,27 +28,27 @@
   gap: 6px;
 }
 #labels .tag-pipe .dot { flex: none; }
-#labels .tag-measure {
-  border: 1.5px solid var(--accent-edge, #C2410C);
-}
+#labels .tag-measure .pm { margin-left: 4px; font-weight: 400; }
 /* The live distance while aiming follows the pointer: no fade lag. */
 #labels .tag-live { transition: none; }
 
-/* ── measuring hint (top centre of the visible 3D area) ─────────────────── */
+/* ── measuring hint (top centre of the visible 3D area, below the top controls) ── */
 #measure-hint {
   position: fixed;
   z-index: 10;
   top: calc(var(--safe-t, 0px) + 8px + 44px + 12px);
-  left: 50%;
-  transform: translateX(-50%);
-  display: inline-flex;
+  left: 0;
+  right: var(--area-right, 0px);
+  width: max-content;
+  max-width: calc(100vw - var(--area-right, 0px) - 32px);
+  margin-inline: auto;
+  display: flex;
   align-items: center;
   gap: 4px;
-  max-width: calc(100vw - 32px);
+  min-height: 44px;
   padding-top: 0;
   padding-bottom: 0;
   padding-right: 4px;
-  min-height: 44px;
   white-space: nowrap;
   -webkit-user-select: none;
   user-select: none;
@@ -62,11 +61,19 @@
 }
 #measure-hint .btn-text { flex: none; }
 @media (min-width: 900px) {
-  #measure-hint {
-    top: 20px;
-    left: calc((100% - var(--inspector-w, 380px)) / 2);
-    max-width: calc(100% - var(--inspector-w, 380px) - 220px);
-  }
+  /* Same row as the floating buttons, centred over the 3D area. */
+  #measure-hint { top: 20px; max-width: calc(100vw - var(--area-right, 0px) - 300px); }
+}
+
+/* ── Distances group rows (sheet) ──────────────────────────────────────── */
+.measure-row { padding-right: 4px; }
+.measure-row .row-text { flex: 1; min-width: 0; }
+.measure-n {
+  flex: none;
+  min-width: 14px;
+  font: 400 17px/22px var(--font);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
 }
 
 /* ── keyboard crosshair (canvas focused, measuring, last input a key) ───── */

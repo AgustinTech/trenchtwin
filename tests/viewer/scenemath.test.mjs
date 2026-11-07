@@ -4,9 +4,9 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  criticalStep, dampingForDt, easeInOutCubic, fitDistance, fitTarget, fromOrbit, homeDirection, occlusionFov,
-  pickPipeAlongRay, pipeViewDirection, pointSizePx, raySegmentDistance, revealTimeline, shortestAngle,
-  spanProgress, springOmega, toOrbit, topDirection, viewBasis, worldPerPixel,
+  buildScreenIndex, criticalStep, dampingForDt, easeInOutCubic, fitDistance, fitTarget, fromOrbit, homeDirection, occlusionFov,
+  pickPipeAlongRay, pipeViewDirection, pointSizePx, raySegmentDistance, revealTimeline, shortestAngle, nearestInIndex,
+  spanProgress, springOmega, sweepEase, toOrbit, topDirection, viewBasis, worldPerPixel,
 } from '../../src/trenchtwin/viewer/js/scenemath.js';
 
 const close = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg ?? ''} ${a} vs ${b} (±${tol})`);
@@ -250,4 +250,58 @@ test('criticalStep: settles from rest without overshoot, frame-rate independent,
   assert.ok(xb > xa);
   // At the target with no velocity it stays put.
   assert.deepEqual(criticalStep(1, 0, 1, omega, 1 / 60), [1, 0]);
+});
+
+// ── screen-space point index ─────────────────────────────────────────────────
+
+// A matrix that maps x, y in [-1, 1] straight to NDC with clip w = z (depth), so
+// screen x = (x / z · 0.5 + 0.5) · w. Column-major like three.js.
+const persp = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+
+test('buildScreenIndex projects visible runs only and skips points behind the camera', () => {
+  const pos = new Float32Array([
+    0, 0, 1, //  0 → centre (100, 100), depth 1
+    0.5, 0, 1, // 1 → (150, 100)
+    0, 0, -1, // 2 behind the camera
+    0.2, 0, 1, // 3 hidden run
+  ]);
+  const idx = buildScreenIndex(pos, [[0, 3]], persp, 200, 200, { cell: 24 });
+  assert.equal(idx.items.length, 2);
+  close(idx.sx[0], 100, 1e-4);
+  close(idx.sy[0], 100, 1e-4);
+  close(idx.sx[1], 150, 1e-4);
+  close(idx.dep[1], 1, 1e-6);
+  const kept = buildScreenIndex(pos, [[0, 4]], persp, 200, 200, { keep: (x) => x < 0.4 });
+  assert.equal(kept.items.length, 2, 'keep() drops the point at x = 0.5');
+});
+
+test('nearestInIndex: nearest on screen within the radius, front surface first, misses', () => {
+  const pos = new Float32Array([
+    0, 0, 1, //     0 at (100, 100), depth 1
+    0.06, 0, 1, //  1 at (106, 100), depth 1
+    0.01, 0, 0.5, // 2 at (102, 100), depth 0.5: in front
+    0.004, 0, 3, //  3 at (≈100.13, 100), depth 3: far behind
+  ]);
+  const idx = buildScreenIndex(pos, [[0, 4]], persp, 200, 200);
+  // Without a slab limit the screen-nearest wins: the far point under the cursor.
+  assert.equal(nearestInIndex(idx, 100.13, 100, 10), 3);
+  // A slab of 0.1 behind the front-most candidate (depth 0.5) keeps only point 2.
+  assert.equal(nearestInIndex(idx, 100.13, 100, 10, () => 0.1), 2);
+  // A slab that reaches depth 1 but not 3: point 0 is nearest among 0, 1, 2.
+  assert.equal(nearestInIndex(idx, 100.13, 100, 10, () => 0.6), 0);
+  assert.equal(nearestInIndex(idx, 160, 160, 10), -1, 'nothing within 10 px');
+  assert.equal(nearestInIndex(idx, 112, 100, 10), 1, 'across a bucket edge');
+});
+
+test('sweepEase: 0 → 1, monotonic, never stops dead in the middle', () => {
+  assert.equal(sweepEase(0), 0);
+  assert.equal(sweepEase(1), 1);
+  let prev = 0;
+  for (let i = 1; i <= 100; i++) {
+    const v = sweepEase(i / 100);
+    assert.ok(v >= prev, 'monotonic');
+    prev = v;
+  }
+  assert.ok(sweepEase(0.1) > 0.06, 'the front is moving early on');
+  assert.ok(sweepEase(0.5) > 0.49 && sweepEase(0.5) < 0.51, 'symmetric');
 });

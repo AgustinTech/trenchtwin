@@ -13,8 +13,8 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import * as core from './core.js';
 import { CameraRig } from './camera.js';
 import {
-  criticalStep, easeInOutCubic, fitDistance, fitTarget, homeDirection, occlusionFov, pickPipeAlongRay,
-  pipeViewDirection, revealTimeline, spanProgress, springOmega, toOrbit, topDirection, worldPerPixel,
+  buildScreenIndex, criticalStep, easeInOutCubic, fitDistance, fitTarget, homeDirection, nearestInIndex, occlusionFov,
+  pickPipeAlongRay, pipeViewDirection, revealTimeline, spanProgress, springOmega, sweepEase, toOrbit, topDirection, worldPerPixel,
 } from './scenemath.js';
 
 // Colours are sRGB hex values shown exactly as given (same as the CSS).
@@ -22,6 +22,7 @@ THREE.ColorManagement.enabled = false;
 
 const FOV = 45; // vertical, over the canvas height (the occluded frame widens it, scale stays)
 const PIPE_HIT_PX = 22;
+const FIT_GROUND_STRIP = 0.6; // m of ground beside the trench that the home view keeps in frame
 const DIM_SPRING_S = 0.5; // motion token `smooth`
 
 /** Scene palettes; bg matches the --scene-bg token. Class colours come from core.LABELS. */
@@ -65,7 +66,7 @@ vec3 viridis(float t) {
 void main() {
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * mv;
-  gl_PointSize = clamp(uSize * uScale / max(-mv.z, 1e-4), uMinPx, uMaxPx);
+  float px = clamp(uSize * uScale / max(-mv.z, 1e-4), uMinPx, uMaxPx);
 
   vec3 c = uColor;
   if (uMode == 1) c = viridis(clamp((position.z - uZRange.x) / max(uZRange.y - uZRange.x, 1e-6), 0.0, 1.0));
@@ -84,13 +85,14 @@ void main() {
   float band = 0.0;
   if (uSweep.z > 0.5) {
     float ahead = s - uSweep.x;
-    float half = 0.5 * uSweep.y;
-    vis *= 1.0 - smoothstep(half * 0.6, half, ahead);
-    band = 1.0 - smoothstep(0.0, half, abs(ahead));
-    lit = max(lit, uLitBehind * smoothstep(half, half + uSweep.y, -ahead));
+    float hw = 0.5 * uSweep.y;
+    vis *= 1.0 - smoothstep(hw * 0.6, hw, ahead);
+    band = 1.0 - smoothstep(0.0, hw, abs(ahead));
+    lit = max(lit, uLitBehind * smoothstep(hw, hw + uSweep.y, -ahead));
   }
   c = mix(uUnlit, c, lit);
   c = mix(c, vec3(1.0), 0.35 * band);
+  gl_PointSize = px * (1.0 + 0.6 * band); // points swell as the scanning band passes
 
   c = mix(c, uBg, uQuiet);
   c = mix(c, uBg, 0.7 * uDim);
@@ -211,6 +213,12 @@ class ScanContent {
       const mat = new THREE.ShaderMaterial({
         uniforms: { ...this.shared, ...own }, vertexShader: POINT_VS, fragmentShader: POINT_FS,
         alphaToCoverage: true,
+        // Opaque samples: alpha only decides coverage (the MSAA resolve antialiases the disc).
+        // The framebuffer keeps alpha 1, otherwise the premultiplied canvas composites the
+        // points brighter than they are.
+        blending: THREE.CustomBlending,
+        blendSrc: THREE.OneFactor, blendDst: THREE.ZeroFactor,
+        blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
       });
       const pts = new THREE.Points(g, mat);
       pts.userData = { run, own };
@@ -330,8 +338,33 @@ class ScanContent {
     }
   }
 
-  /** Fit sample (flat xyz, scene coords): the robust cloud sample plus the overlays. */
+  /**
+   * What the camera frames (flat xyz, scene coords): the trench itself (top
+   * edges with a strip of ground on both sides, floor edges, fitted pipes)
+   * when there is a trench model, else the robust cloud sample.
+   */
   fitPoints() {
+    const m = this.model;
+    if (m) {
+      const out = [];
+      const [sLo, sHi] = core.stationRange(m);
+      for (let k = 0; k <= 16; k++) {
+        const s = sLo + ((sHi - sLo) * k) / 16;
+        const p = core.profileAt(m, s);
+        if (![p.groundZ, p.floorZ, p.widthTop, p.widthBottom].every(isNum)) continue;
+        for (const side of [-1, 1]) {
+          out.push(...this.local(core.fromStationOffset(m, s, side * (p.widthTop / 2 + FIT_GROUND_STRIP), p.groundZ)));
+          out.push(...this.local(core.fromStationOffset(m, s, (side * p.widthBottom) / 2, p.floorZ)));
+        }
+      }
+      for (const p of this.pipes) out.push(...p.start, ...p.end);
+      if (out.length >= 12) return out;
+    }
+    return this.cloudFitPoints();
+  }
+
+  /** The robust cloud sample plus the overlays. */
+  cloudFitPoints() {
     const out = [];
     const fit = this.prepared.fit;
     if (fit?.points?.length) out.push(...fit.points);
@@ -408,6 +441,7 @@ export class TrenchScene {
     this.inTick = false;
     this.lastT = 0;
     this.pickCache = null;
+    this.viewListeners = new Set();
     this.tick = this.tick.bind(this);
 
     canvas.setAttribute('role', canvas.getAttribute('role') || 'application');
@@ -465,6 +499,13 @@ export class TrenchScene {
     this.updateScreenSized();
     this.renderer.render(this.scene, this.camera);
     this.frames++;
+    for (const fn of this.viewListeners) fn();
+  }
+
+  /** Call `fn` after every rendered frame (view or projection changed); returns an unsubscribe function. */
+  onView(fn) {
+    this.viewListeners.add(fn);
+    return () => this.viewListeners.delete(fn);
   }
 
   setReducedMotion(reduced) {
@@ -863,7 +904,7 @@ export class TrenchScene {
     const f = c.frame;
     const band = Math.max(0.6, 0.06 * (f.sHi - f.sLo));
     return new Promise((resolve) => {
-      this.revealAnim = { sweep, tl, t0: performance.now(), band, from: f.sLo - f.fadeLen - band, to: f.sHi + f.fadeLen + band, resolve };
+      this.revealAnim = { sweep, tl, t0: performance.now(), band, from: f.sLo - band, to: f.sHi + f.fadeLen + band, resolve };
       this.revealState = 'running';
       this.applyReveal(0);
       this.emit('tt:reveal', { state: 'running' });
@@ -888,7 +929,7 @@ export class TrenchScene {
     const u = c.shared;
     const ease = (span) => easeInOutCubic(spanProgress(span, t));
     if (r.sweep) {
-      const p = easeInOutCubic(spanProgress(r.tl.sweep, t));
+      const p = sweepEase(spanProgress(r.tl.sweep, t));
       u.uSweep.value.set(r.from + (r.to - r.from) * p, r.band, 1);
       u.uAlpha.value = 1;
     } else {
@@ -987,35 +1028,10 @@ export class TrenchScene {
     this.camera.updateMatrixWorld();
     const key = [...this.camera.matrixWorldInverse.elements, ...this.camera.projectionMatrix.elements, this.size.w, this.size.h].join(',');
     if (this.pickCache?.key === key) return this.pickCache;
-    const { w, h } = this.size;
     const m = new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse).elements;
-    const pos = c.prepared.positions;
-    const cell = 24, cols = Math.ceil(w / cell) + 1, rows = Math.ceil(h / cell) + 1;
-    const n = pos.length / 3;
-    const sx = new Float32Array(n), sy = new Float32Array(n), dep = new Float32Array(n);
-    const bucket = new Int32Array(n).fill(-1);
-    const counts = new Int32Array(cols * rows + 1);
-    for (const pts of c.runs) {
-      if (!pts.visible) continue;
-      const { start, count } = pts.userData.run;
-      for (let i = start; i < start + count; i++) {
-        const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
-        const cw = m[3] * x + m[7] * y + m[11] * z + m[15];
-        if (cw <= 1e-6) continue;
-        const px = ((m[0] * x + m[4] * y + m[8] * z + m[12]) / cw * 0.5 + 0.5) * w;
-        const py = (-(m[1] * x + m[5] * y + m[9] * z + m[13]) / cw * 0.5 + 0.5) * h;
-        if (px < -cell || py < -cell || px > w + cell || py > h + cell) continue;
-        if (this.fadeAt(x, y) < 0.3) continue;
-        const b = Math.max(0, Math.min(cols - 1, Math.floor(px / cell))) + cols * Math.max(0, Math.min(rows - 1, Math.floor(py / cell)));
-        sx[i] = px; sy[i] = py; dep[i] = cw; bucket[i] = b;
-        counts[b + 1]++;
-      }
-    }
-    for (let b = 0; b < cols * rows; b++) counts[b + 1] += counts[b];
-    const fill = counts.slice(0, cols * rows);
-    const items = new Int32Array(counts[cols * rows]);
-    for (let i = 0; i < n; i++) if (bucket[i] >= 0) items[fill[bucket[i]]++] = i;
-    this.pickCache = { key, cell, cols, rows, sx, sy, dep, starts: counts, items };
+    const ranges = c.runs.filter((pts) => pts.visible).map((pts) => [pts.userData.run.start, pts.userData.run.count]);
+    const idx = buildScreenIndex(c.prepared.positions, ranges, m, this.size.w, this.size.h, { keep: (x, y) => this.fadeAt(x, y) >= 0.3 });
+    this.pickCache = { key, ...idx };
     return this.pickCache;
   }
 
@@ -1029,31 +1045,12 @@ export class TrenchScene {
     if (!idx) return null;
     const r = this.canvas.getBoundingClientRect();
     const x = clientX - r.left, y = clientY - r.top;
-    const pos = this.content.prepared.positions, labels = this.content.prepared.labels;
     for (const mult of [1, 2.5]) {
       const rad = px * mult;
-      const found = [];
-      const c0 = Math.max(0, Math.floor((x - rad) / idx.cell)), c1 = Math.min(idx.cols - 1, Math.floor((x + rad) / idx.cell));
-      const r0 = Math.max(0, Math.floor((y - rad) / idx.cell)), r1 = Math.min(idx.rows - 1, Math.floor((y + rad) / idx.cell));
-      for (let row = r0; row <= r1; row++) {
-        for (let col = c0; col <= c1; col++) {
-          const b = col + row * idx.cols;
-          for (let k = idx.starts[b]; k < idx.starts[b + 1]; k++) {
-            const i = idx.items[k];
-            const d = Math.hypot(idx.sx[i] - x, idx.sy[i] - y);
-            if (d <= rad) found.push([i, d]);
-          }
-        }
-      }
-      if (!found.length) continue;
-      // Front-most surface: within a few snap radii (in world units) of the nearest point, the closest on screen.
-      let front = Infinity;
-      for (const [i] of found) front = Math.min(front, idx.dep[i]);
-      const slab = rad * 4 * this.wpp(front);
-      let best = null;
-      for (const [i, d] of found) if (idx.dep[i] - front <= slab && (!best || d < best[1])) best = [i, d];
-      const i = best[0];
-      return { position: new THREE.Vector3(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]), label: labels[i] };
+      const i = nearestInIndex(idx, x, y, rad, (front) => rad * 4 * this.wpp(front));
+      if (i < 0) continue;
+      const pos = this.content.prepared.positions;
+      return { position: new THREE.Vector3(pos[i * 3], pos[i * 3 + 1], pos[i * 3 + 2]), label: this.content.prepared.labels[i] };
     }
     return null;
   }
