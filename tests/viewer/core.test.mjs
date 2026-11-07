@@ -5,7 +5,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 import {
-  LABELS, MEASURE_HEX, PIPE_COLORS,
+  ACCENT, LABELS, MEASURE_HEX, PIPE_COLORS,
+  assignPipes, cardFacts, chooseDetent, cssLinear, easeOutCubic, figureDecimals, fmtChip, fmtDate, fmtFigure, fmtPm,
+  pipeName, prepareCloud, projectRelease, qaBadge, rubberband, runColor, springCurve, springParams, springStep,
+  uncertaintyOf, velocityFromSamples,
   adaptiveHalfThickness, apiErrorMessage, classColors, crosshairVisible, fileSuffix, fmtCm, fmtInt, fmtM, fmtQaValue,
   fromStationOffset, groupByLabel, heightColors, hexToRgb, interpProfile, layoutTags, measureBetween,
   niceStep, parsePointBuffer, pipeSectionEllipse, profileAt, qaSummary, rampColor, robustRange,
@@ -221,7 +224,7 @@ test('colour helpers: viridis ends, class LUT, height ramp clamps', () => {
   assert.deepEqual(rampColor(0), [68, 1, 84]);
   assert.deepEqual(rampColor(1), [253, 231, 37]);
   assert.deepEqual(rampColor(7), [253, 231, 37]);
-  assert.deepEqual(Array.from(classColors(new Uint8Array([4, 99]))), [255, 159, 10, 142, 142, 147]);
+  assert.deepEqual(Array.from(classColors(new Uint8Array([4, 99]))), [142, 142, 147, 196, 189, 180]);
   const h = heightColors(new Float32Array([0, 0, -10, 0, 0, 10]), 0, 1);
   assert.deepEqual(Array.from(h), [68, 1, 84, 253, 231, 37]);
   const [lo, hi] = robustRange(new Float32Array([0, 0, 1, 0, 0, 2, 0, 0, 3]), 2, 0, 1);
@@ -242,14 +245,24 @@ function deltaE(a, b) {
   return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
 }
 
-test('pipe overlay colours stay distinct from point classes, the measure colour and each other', () => {
-  // A pipe drawn in (almost) the colour of Noise or Utility points, or of the
-  // measuring tool, would be misread; ΔE76 ≥ 35 is a clearly visible difference.
-  const reserved = [...LABELS.map((l) => l.hex), MEASURE_HEX];
+test('scene palette: pipes distinct from each other, every class colour and the accent', () => {
+  // A pipe drawn in (almost) the colour of a point class or of the measuring/selection
+  // accent would be misread; ΔE76 ≥ 35 is a clearly visible difference.
+  const reserved = [...LABELS.map((l) => l.hex), ACCENT.light, ACCENT.dark, MEASURE_HEX];
   for (const c of PIPE_COLORS) {
     for (const r of reserved) assert.ok(deltaE(c, r) >= 35, `${c} vs reserved ${r}: ΔE ${deltaE(c, r).toFixed(0)}`);
   }
   PIPE_COLORS.forEach((a, i) => PIPE_COLORS.slice(i + 1).forEach((b) => assert.ok(deltaE(a, b) >= 30, `${a} vs ${b}`)));
+  // Ground, walls and floor stay apart (≥ 15) while all reading as earth tones.
+  const [ground, walls, floor] = [1, 2, 3].map((k) => LABELS[k].hex);
+  for (const [a, b] of [[ground, walls], [ground, floor], [walls, floor]]) assert.ok(deltaE(a, b) >= 15, `${a} vs ${b}`);
+  assert.deepEqual(LABELS.map((l) => l.name), ['Unclassified', 'Ground', 'Walls', 'Floor', 'Pipes', 'Noise']);
+  assert.deepEqual(LABELS.filter((l) => l.quiet).map((l) => l.id), [0, 5]);
+  assert.equal(MEASURE_HEX, '#FF9500');
+  assert.equal(runColor({ label: 4, pipe: 1 }), PIPE_COLORS[1]);
+  assert.equal(runColor({ label: 4, pipe: -1 }), '#8E8E93');
+  assert.equal(runColor({ label: 3, pipe: -1 }), '#D8B47A');
+  assert.equal(runColor({ label: 99, pipe: -1 }), LABELS[0].hex);
 });
 
 test('centimetre formatting keeps the half millimetre a slice thickness needs', () => {
@@ -319,4 +332,265 @@ test('keyboard crosshair: only for the measure tool on a focused canvas after a 
   assert.equal(crosshairVisible({ ...on, focused: false }), false);
   assert.equal(crosshairVisible({ ...on, tool: null }), false);
   assert.equal(crosshairVisible({ ...on, ready: false }), false);
+});
+
+// ── springs and gestures ─────────────────────────────────────────────────────
+
+const settle = (token, eps = 0.001) => {
+  const p = springParams(token);
+  let s = { x: 0, v: 0 }, t = 0, peak = 0, settled = null;
+  while (t < 3) {
+    s = springStep(s, 1, p, 1 / 240);
+    t += 1 / 240;
+    peak = Math.max(peak, s.x);
+    if (settled === null && Math.abs(1 - s.x) < eps) settled = t;
+    if (settled !== null && Math.abs(1 - s.x) >= eps) settled = null;
+  }
+  return { settled, overshoot: peak - 1 };
+};
+
+test('springParams: SwiftUI parameterisation, damping ratio = 1 − bounce', () => {
+  const zeta = ({ k, c }) => c / (2 * Math.sqrt(k));
+  close(zeta(springParams({ duration: 0.5, bounce: 0 })), 1, 1e-12, 'smooth critically damped');
+  close(zeta(springParams({ duration: 0.35, bounce: 0.1 })), 0.9, 1e-12, 'snappy');
+  close(springParams({ duration: 0.5 }).k, (2 * Math.PI / 0.5) ** 2, 1e-9);
+});
+
+test('springStep settles within 1.5 × duration; no overshoot at bounce 0, ≤ 3 % at 0.1', () => {
+  for (const token of [{ duration: 0.5, bounce: 0 }, { duration: 0.6, bounce: 0 }, { duration: 0.35, bounce: 0.1 }]) {
+    const r = settle(token);
+    assert.ok(r.settled !== null && r.settled <= 1.5 * token.duration, `${JSON.stringify(token)} settled at ${r.settled}`);
+    if (token.bounce === 0) assert.ok(r.overshoot <= 1e-9, `overshoot ${r.overshoot}`);
+    else assert.ok(r.overshoot <= 0.03, `overshoot ${r.overshoot}`);
+  }
+  // Closed form: one long step equals many short ones (a dropped frame changes nothing).
+  const p = springParams({ duration: 0.35, bounce: 0.1 });
+  let a = { x: 0, v: 3 };
+  for (let i = 0; i < 30; i++) a = springStep(a, 1, p, 0.01);
+  const b = springStep({ x: 0, v: 3 }, 1, p, 0.3);
+  close(a.x, b.x, 1e-9); close(a.v, b.v, 1e-9);
+  const over = springStep({ x: 0, v: 0 }, 1, springParams({ duration: 0.5, bounce: -0.5 }), 0.2); // overdamped branch
+  assert.ok(over.x > 0 && over.x < 1 && over.v > 0);
+});
+
+test('springCurve: 0 → 1, monotonic without bounce, initial slope follows v0', () => {
+  const c = springCurve({ duration: 0.5, bounce: 0 });
+  assert.equal(c.points[0], 0);
+  assert.equal(c.points.at(-1), 1);
+  for (let i = 1; i < c.points.length; i++) assert.ok(c.points[i] >= c.points[i - 1] - 1e-12, `step ${i}`);
+  assert.ok(c.ms > 400 && c.ms <= 1000, `ms ${c.ms}`);
+  close(c.ms, (c.points.length - 1) * 1000 / 60, 1.5);
+  const fling = springCurve({ duration: 0.35, bounce: 0.1 }, 6);
+  close(fling.points[1] * 60, 6, 1.2, 'slope ≈ v0 over the first sample');
+  const loose = springCurve({ duration: 0.5, bounce: 0 }, 0, { eps: 0.005 });
+  assert.ok(loose.ms < c.ms && loose.ms <= 620, `eps 0.005 ends sooner: ${loose.ms}`);
+  assert.equal(cssLinear([0, 0.123456, 1]), 'linear(0, 0.1235, 1)');
+});
+
+test('release projection, detent choice and rubber band', () => {
+  close(projectRelease(100, 1000), 100 + 499, 1e-9);
+  close(projectRelease(0, -2000), -998, 1e-9);
+  const d = { collapsed: 200, medium: 473, large: 760 };
+  assert.equal(chooseDetent(250, 0, d), 'collapsed'); // slow drag: nearest
+  assert.equal(chooseDetent(400, 0, d), 'medium');
+  assert.equal(chooseDetent(650, 0, d), 'large');
+  assert.equal(chooseDetent(220, 1600, d), 'large'); // fling skips medium
+  assert.equal(chooseDetent(700, -1700, d), 'collapsed');
+  assert.equal(chooseDetent(220, 600, d), 'medium');
+  assert.equal(chooseDetent(-100, -5000, d), 'collapsed'); // clamps
+  assert.equal(chooseDetent(5000, 5000, d), 'large');
+  let prev = 0;
+  for (let x = 1; x < 2000; x += 37) {
+    const r = rubberband(x, 800);
+    assert.ok(r > prev && r < 800, `monotonic and bounded at ${x}`);
+    prev = r;
+  }
+  close(rubberband(2, 800), 0.55 * 2, 0.01);
+  close(rubberband(-2, 800), -0.55 * 2, 0.01);
+  assert.equal(rubberband(10, 0), 0);
+});
+
+test('velocityFromSamples uses the last window only; too few samples give 0', () => {
+  assert.equal(velocityFromSamples([]), 0);
+  assert.equal(velocityFromSamples([{ t: 0, y: 0 }]), 0);
+  const s = [{ t: 0, y: 0 }, { t: 100, y: 0 }, { t: 150, y: 50 }, { t: 200, y: 100 }];
+  close(velocityFromSamples(s, 100), 1000, 1e-9); // the pause before t=100 is outside the window
+  close(velocityFromSamples(s, 60), 1000, 1e-9);
+  assert.equal(velocityFromSamples([{ t: 0, y: 0 }, { t: 500, y: 100 }], 100), 0); // stale
+  assert.equal(easeOutCubic(0), 0);
+  assert.equal(easeOutCubic(1), 1);
+  assert.ok(easeOutCubic(0.5) > 0.5);
+});
+
+// ── figures with ± ───────────────────────────────────────────────────────────
+
+const sp = (s) => s.replace(/[  ]/g, ' ');
+
+test('fmtPm rounds up and switches mm → cm; other units', () => {
+  assert.equal(sp(fmtPm(0.0421)), '± 43 mm');
+  assert.equal(sp(fmtPm(0.042)), '± 42 mm');
+  assert.equal(sp(fmtPm(0.0004)), '± 1 mm');
+  assert.equal(sp(fmtPm(0.0999)), '± 100 mm');
+  assert.equal(sp(fmtPm(0.1)), '± 10 cm');
+  assert.equal(sp(fmtPm(0.111)), '± 12 cm');
+  assert.equal(sp(fmtPm(1.13, 'm3')), '± 1.2 m³');
+  assert.equal(sp(fmtPm(1.2, 'deg')), '± 2°');
+  assert.equal(sp(fmtPm(0.31, '%')), '± 0.4 %');
+  assert.equal(fmtPm(null), '');
+  assert.equal(fmtPm(0), '');
+});
+
+test('figure decimals never finer than the ±; aria spells units out', () => {
+  assert.equal(figureDecimals(0.008), 3);
+  assert.equal(figureDecimals(0.042), 2);
+  assert.equal(figureDecimals(0.12), 1);
+  assert.equal(figureDecimals(null), 2);
+  const f = fmtFigure(1.6433, 0.042);
+  assert.equal(sp(f.text), '1.64 m ± 42 mm');
+  assert.equal(sp(f.value), '1.64 m');
+  assert.equal(f.aria, '1.64 metres, plus or minus 42 millimetres');
+  assert.equal(sp(fmtFigure(1.6433, 0.15).text), '1.6 m ± 15 cm');
+  assert.equal(sp(fmtFigure(1.6433, 0.004).value), '1.643 m');
+  assert.equal(sp(fmtFigure(17.9972, 1.13, 'm3').text), '18 m³ ± 1.2 m³');
+  assert.equal(sp(fmtFigure(17.9972, 0.53, 'm3').text), '18.0 m³ ± 0.6 m³');
+  assert.equal(sp(fmtFigure(89.95, 2.3, 'deg').text), '90° ± 3°');
+  assert.equal(fmtFigure(89.95, 2.3, 'deg').aria, '90 degrees, plus or minus 3 degrees');
+  assert.equal(fmtFigure(NaN, 0.04).value, '—');
+  assert.equal(sp(fmtFigure(2.4, null).text), '2.40 m');
+});
+
+test('chips are one decimal coarser than the figure; dates; pipe names without ids', () => {
+  assert.equal(sp(fmtChip(10.0002, 0.043, 'long')), '10.0 m long');
+  assert.equal(sp(fmtChip(1.6433, 0.043, 'deep')), '1.6 m deep');
+  assert.equal(sp(fmtChip(1.6433, 0.15, 'deep')), '2 m deep');
+  assert.equal(sp(fmtChip(1.2, null, 'wide')), '1.2 m wide');
+  assert.equal(fmtChip(NaN, 0.04, 'wide'), '');
+  assert.equal(fmtDate('2026-11-06T12:00:00'), '6 Nov 2026');
+  assert.equal(fmtDate('2026-09-30T12:00:00'), '30 Sep 2026');
+  assert.equal(fmtDate('nope'), '');
+  const a = { diameterMm: 110.2, station: 3.24 }, b = { diameterMm: 109.8, station: 7.06 }, c = { diameterMm: 159.75, station: 5 };
+  assert.equal(pipeName(c, [a, b, c]), 'DN 160');
+  assert.equal(sp(pipeName(a, [a, b, c])), 'DN 110 at 3.2 m');
+  assert.equal(sp(pipeName(b, [a, b, c])), 'DN 110 at 7.1 m');
+  assert.equal(pipeName(null), '');
+});
+
+test('QA badge and card facts for every status', () => {
+  const done = (qa_counts, extra = {}) => ({ status: 'done', name: 'Demo', created_at: '2026-11-06T12:00:00', qa_status: 'warn',
+    metrics: { length_m: 10.0002, depth_max_m: 1.6433, width_bottom_m: 1.2, utilities: 2, qa_counts, ...extra } });
+  assert.deepEqual(qaBadge(done({ pass: 12, warn: 0, fail: 0 })), { status: 'pass', text: 'Pass' });
+  assert.deepEqual(qaBadge(done({ pass: 11, warn: 1, fail: 0 })), { status: 'warn', text: '1 warning' });
+  assert.deepEqual(qaBadge(done({ pass: 9, warn: 3, fail: 0 })), { status: 'warn', text: '3 warnings' });
+  assert.deepEqual(qaBadge(done({ pass: 9, warn: 3, fail: 1 })), { status: 'fail', text: '1 failed' });
+  assert.deepEqual(qaBadge(done({ pass: 9, warn: 0, fail: 2 })), { status: 'fail', text: '2 failed' });
+  assert.deepEqual(qaBadge({ status: 'processing' }), { status: 'busy', text: 'Analysing' });
+  assert.deepEqual(qaBadge({ status: 'queued' }), { status: 'busy', text: 'Queued' });
+  assert.deepEqual(qaBadge({ status: 'failed' }), { status: 'failed', text: 'Analysis failed' });
+  // Old summaries without counts: from the analysis, else from qa_status.
+  const old = { status: 'done', qa_status: 'warn', metrics: { length_m: 8 } };
+  assert.deepEqual(qaBadge(old, { qa: [{ status: 'warn' }, { status: 'warn' }, { status: 'pass' }] }), { status: 'warn', text: '2 warnings' });
+  assert.deepEqual(qaBadge(old), { status: 'warn', text: 'Warning' });
+  assert.deepEqual(qaBadge({ status: 'done', qa_status: 'pass' }), { status: 'pass', text: 'Pass' });
+
+  const f = cardFacts(done({ pass: 11, warn: 1, fail: 0 }));
+  assert.equal(f.name, 'Demo');
+  assert.equal(f.footnote, '6 Nov 2026 · 2 pipes');
+  assert.deepEqual(f.chips.map(sp), ['10.0 m long', '1.6 m deep', '1.2 m wide']);
+  assert.equal(f.badge.text, '1 warning');
+  assert.equal(cardFacts(done({ pass: 1, warn: 0, fail: 0 }, { utilities: 1 })).footnote, '6 Nov 2026 · 1 pipe');
+  assert.equal(cardFacts(done({ pass: 1, warn: 0, fail: 0 }, { utilities: 0 })).footnote, '6 Nov 2026 · No pipes');
+  const busy = cardFacts({ status: 'processing', name: 'Up', created_at: '2026-11-06T12:00:00', metrics: null });
+  assert.deepEqual(busy.chips, []);
+  assert.equal(busy.footnote, '6 Nov 2026');
+  // A summary without max depth: the chip comes from the analysis when it is known.
+  const noMax = { ...done({ pass: 1, warn: 0, fail: 0 }), metrics: { length_m: 10, width_bottom_m: 1.2, utilities: 0 } };
+  assert.equal(cardFacts(noMax).chips.length, 2);
+  assert.equal(cardFacts(noMax, { geometry: { depth_max: 1.64 }, cloud: { density_pts_m2: 1130 } }).chips.length, 3);
+});
+
+// ── uncertainty ──────────────────────────────────────────────────────────────
+
+const demoAnalysis = () => ({
+  cloud: { density_pts_m2: 1130.0067, spacing_m: 0.1308 },
+  geometry: { length: 10.0002, width_top: 1.2, width_bottom: 1.2, depth_mean: 1.4998, depth_max: 1.6433, volume: 17.9972, floor_roughness: 0.0004 },
+  utilities: [
+    { id: 'U1', diameter_mm: 110.2, rmse: 0.002956, cover: 1.39 },
+    { id: 'U2', diameter_mm: 159.8, rmse: 0.0029, cover: 1.34, uncertainty: { cover_m: 0.02 } },
+  ],
+});
+
+test('uncertaintyOf: provisional placeholder matches the documented basic-demo numbers', () => {
+  const a = demoAnalysis();
+  const mm = (k, id) => uncertaintyOf(a, k, id).m * 1000;
+  close(mm('length'), 42, 1, 'length');
+  close(mm('depthMax'), 42, 1, 'depth');
+  close(mm('widthBottom'), 42, 1, 'width');
+  close(mm('distance'), 42, 1, 'distance');
+  close(mm('pipe.diameter', 'U1'), 12, 1, 'diameter');
+  close(mm('pipe.cover', 'U1'), 31, 1, 'cover');
+  assert.equal(uncertaintyOf(a, 'length').provisional, true);
+  assert.equal(sp(fmtPm(uncertaintyOf(a, 'pipe.cover', 'U1').m)), '± 31 mm');
+  const inv = uncertaintyOf(a, 'pipe.invert', 'U1').m;
+  close(inv, Math.hypot(uncertaintyOf(a, 'pipe.cover', 'U1').m, uncertaintyOf(a, 'pipe.diameter', 'U1').m), 1e-12);
+  assert.ok(uncertaintyOf(a, 'volume').m > 0.5 && uncertaintyOf(a, 'volume').m < 2, 'volume');
+  assert.ok(uncertaintyOf(a, 'slope').m > 0 && uncertaintyOf(a, 'wallAngle').m > 1);
+});
+
+test('uncertaintyOf: explicit values win; placeholder grows with spacing, roughness and rmse; floor 5 mm; null without data', () => {
+  const a = demoAnalysis();
+  assert.deepEqual(uncertaintyOf(a, 'pipe.cover', 'U2'), { m: 0.02, provisional: false });
+  assert.deepEqual(uncertaintyOf({ ...a, uncertainty: { length_m: 0.01 } }, 'length'), { m: 0.01, provisional: false });
+  const sparse = { ...a, cloud: { density_pts_m2: 200 } };
+  assert.ok(uncertaintyOf(sparse, 'depthMax').m > uncertaintyOf(a, 'depthMax').m);
+  const rough = { ...a, geometry: { ...a.geometry, floor_roughness: 0.03 } };
+  assert.ok(uncertaintyOf(rough, 'depthMax').m > uncertaintyOf(a, 'depthMax').m);
+  const noisyPipe = { ...a, utilities: [{ id: 'U1', rmse: 0.01 }] };
+  assert.ok(uncertaintyOf(noisyPipe, 'pipe.diameter', 'U1').m > uncertaintyOf(a, 'pipe.diameter', 'U1').m);
+  const dense = { ...a, cloud: { density_pts_m2: 1e7 }, geometry: { ...a.geometry, floor_roughness: 0 } };
+  close(uncertaintyOf(dense, 'depthMax').m, 2 * Math.SQRT2 * 0.005, 1e-12, 'σ floor 5 mm');
+  assert.equal(uncertaintyOf(null, 'length'), null);
+  assert.equal(uncertaintyOf({ geometry: {} }, 'length'), null);
+  assert.equal(uncertaintyOf(a, 'pipe.cover', 'nope'), null);
+  assert.equal(uncertaintyOf(a, 'unknownKey'), null);
+  // Fallback to spacing when density is missing.
+  assert.ok(uncertaintyOf({ ...a, cloud: { spacing_m: 0.03 } }, 'length').m > 0);
+});
+
+// ── cloud preparation ────────────────────────────────────────────────────────
+
+test('assignPipes / prepareCloud: runs contiguous by label then pipe, pipe points assigned by reach', () => {
+  const an = syntheticAnalysis();
+  an.utilities = an.utilities.slice(0, 2);
+  const m = trenchModel(an);
+  const pts = [], labels = [];
+  const add = (p, l) => { pts.push(...p); labels.push(l); };
+  add(at(-1, 0.25, -3.2 + 0.05), 4); // on U1's surface → pipe 0
+  add(at(2, 0.3, -2.5 + 0.08), 4); // on U2 (crossing at station 7) → pipe 1
+  add(at(-4, -0.5, -2.0), 4); // far from both → -1
+  add(at(0, 0, -3.3), 3);
+  add(at(1, 0.6, -2.5), 2);
+  add(at(3, 0.25, -3.2 + 0.055 + 0.03), 4); // within radius + 5 cm → pipe 0
+  add(at(0, 0, -1.8), 1);
+  const cloud = { n: labels.length, positions: new Float32Array(pts), labels: new Uint8Array(labels), rgb: null };
+  const direct = assignPipes(cloud.positions, cloud.labels, m, [0, 0, 0]);
+  assert.deepEqual(Array.from(direct), [0, 1, -1, -1, -1, 0, -1]);
+  const p = prepareCloud(cloud, m);
+  assert.deepEqual(p.centre, m.origin);
+  assert.deepEqual(p.runs.map((r) => r.key), ['1', '2', '3', '4', '4:0', '4:1']);
+  let next = 0;
+  for (const r of p.runs) { assert.equal(r.start, next); next += r.count; }
+  assert.equal(next, p.n);
+  assert.deepEqual(Array.from(p.labels), [1, 2, 3, 4, 4, 4, 4]);
+  assert.deepEqual(Array.from(p.pipe), [-1, -1, -1, -1, 0, 0, 1]);
+  assert.deepEqual(p.counts, { 1: 1, 2: 1, 3: 1, 4: 4 });
+  // Positions are centred on the frame origin and the station of the floor point survives.
+  close(p.positions[2 * 3 + 2], -3.3 - m.origin[2], 1e-5);
+  close(p.so.station[2], 5, 1e-4);
+  close(p.heightRange[0] - p.zRange[0], m.origin[2], 1e-6);
+  assert.ok(p.fit.points.length % 3 === 0 && p.fit.radius > 0);
+  // Without a trench model there are no pipes, no stations, and the centre is the robust middle.
+  const q = prepareCloud(cloud, null);
+  assert.equal(q.so, null);
+  assert.ok(q.pipe.every((x) => x === -1));
+  assert.deepEqual(q.runs.map((r) => r.key), ['1', '2', '3', '4']);
 });

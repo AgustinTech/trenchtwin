@@ -5,25 +5,38 @@
 // LOCAL metres (world minus cloud offset), z up. The trench frame has u along
 // the axis, v across it (left of u is +v) and w up; see trenchtwin/model.py.
 
-/** Label ids, names and display colours (must match trenchtwin.model). */
-export const LABELS = Object.freeze([
-  { id: 0, name: 'Unclassified', hex: '#8E8E93' },
-  { id: 1, name: 'Ground', hex: '#A2845E' },
-  { id: 2, name: 'Wall', hex: '#C7A27C' },
-  { id: 3, name: 'Floor', hex: '#5E5CE6' },
-  { id: 4, name: 'Utility', hex: '#FF9F0A' },
-  { id: 5, name: 'Noise', hex: '#FF453A' },
-]);
-
-/** Measuring tool colour (dark theme; scene.js and the CSS use the same value). */
-export const MEASURE_HEX = '#FFD60A';
+/** System orange: the one accent (selection, section plane, handles, measuring). `text` passes 4.5:1 on white. */
+export const ACCENT = Object.freeze({ light: '#FF9500', dark: '#FF9F0A', text: '#C2410C' });
 
 /**
- * Pipe overlay colours: each differs from every point class colour and from
- * the measuring colour by ΔE76 ≥ 35 (and from each other by ≥ 30), so a pipe
- * never reads as Noise/Utility points or as a measurement (tests check it).
+ * Label ids (must match trenchtwin.model), UI names and scene colours: ground
+ * muted taupe, walls cool grey, floor warm sand. Pipe points take the colour of
+ * their fitted pipe (runColor); #8E8E93 is for pipe points no pipe claims.
+ * Unclassified and noise are "quiet": drawn faded toward the background.
  */
-export const PIPE_COLORS = Object.freeze(['#40C8E0', '#FF2D92', '#30D158', '#E879F9', '#B4F000', '#7CFFCB']);
+export const LABELS = Object.freeze([
+  { id: 0, name: 'Unclassified', hex: '#C4BDB4', quiet: true },
+  { id: 1, name: 'Ground', hex: '#A0958A', quiet: false },
+  { id: 2, name: 'Walls', hex: '#8797AA', quiet: false },
+  { id: 3, name: 'Floor', hex: '#D8B47A', quiet: false },
+  { id: 4, name: 'Pipes', hex: '#8E8E93', quiet: false },
+  { id: 5, name: 'Noise', hex: '#C4BDB4', quiet: true },
+]);
+
+/** Measuring line colour: the accent (light theme value; scene.js switches per theme). */
+export const MEASURE_HEX = ACCENT.light;
+
+/**
+ * Fitted pipe colours, cycled by pipe index: saturated and distinct from each
+ * other, from every class colour and from the accent (ΔE76 bounds are unit tested).
+ */
+export const PIPE_COLORS = Object.freeze(['#0A84FF', '#30C35A', '#E2369B', '#9B5DF0', '#00C7BE', '#B4F000']);
+
+/** Hex colour of a point run ({label, pipe}): its pipe's colour, else the class colour. */
+export function runColor(run) {
+  if (run && Number.isInteger(run.pipe) && run.pipe >= 0) return PIPE_COLORS[run.pipe % PIPE_COLORS.length];
+  return (LABELS[run?.label] || LABELS[0]).hex;
+}
 
 const MAGIC_TTP1 = 0x54545031;
 
@@ -218,6 +231,9 @@ export function trenchModel(analysis) {
       cover: num(ut.cover),
       crossingDeg: num(ut.crossing_angle_deg),
       confidence: num(ut.confidence),
+      rmse: num(ut.rmse),
+      inliers: num(ut.inliers),
+      visibleLength: num(ut.visible_length),
     };
   }).filter(Boolean);
 
@@ -544,4 +560,425 @@ export function apiErrorMessage(status, body) {
  */
 export function crosshairVisible({ tool, keyboard, focused, ready }) {
   return tool === 'measure' && keyboard && focused && ready;
+}
+
+// ── springs and gestures (pure maths; js/motion.js runs them) ───────────────
+
+/**
+ * SwiftUI-style spring from a perceptual duration and a bounce, mass 1:
+ * k = (2π/d)², c = 4π(1 − bounce)/d, so the damping ratio is 1 − bounce
+ * (bounce 0 is critically damped: no overshoot).
+ */
+export function springParams({ duration, bounce = 0 }) {
+  const d = Math.max(duration, 1e-3);
+  return { k: (2 * Math.PI / d) ** 2, c: (4 * Math.PI * (1 - bounce)) / d };
+}
+
+/**
+ * Advance a spring state {x, v} toward `target` by dt seconds. Uses the
+ * closed-form solution of the damped oscillator, so any frame length (a
+ * dropped frame, a 120 Hz frame) gives the exact state, with no drift.
+ */
+export function springStep(s, target, p, dt) {
+  const y0 = s.x - target, v0 = s.v;
+  const w0 = Math.sqrt(p.k);
+  const zeta = p.c / (2 * w0);
+  let y, v;
+  if (Math.abs(zeta - 1) < 1e-6) {
+    const e = Math.exp(-w0 * dt), B = v0 + w0 * y0;
+    y = e * (y0 + B * dt);
+    v = e * (v0 - w0 * B * dt);
+  } else if (zeta < 1) {
+    const a = zeta * w0, wd = w0 * Math.sqrt(1 - zeta * zeta);
+    const e = Math.exp(-a * dt), cos = Math.cos(wd * dt), sin = Math.sin(wd * dt);
+    const B = (v0 + a * y0) / wd;
+    y = e * (y0 * cos + B * sin);
+    v = e * (v0 * cos - (a * B + y0 * wd) * sin);
+  } else {
+    const r = Math.sqrt(zeta * zeta - 1);
+    const r1 = -w0 * (zeta - r), r2 = -w0 * (zeta + r);
+    const C2 = (v0 - r1 * y0) / (r2 - r1), C1 = y0 - C2;
+    const e1 = Math.exp(r1 * dt), e2 = Math.exp(r2 * dt);
+    y = C1 * e1 + C2 * e2;
+    v = r1 * C1 * e1 + r2 * C2 * e2;
+  }
+  return { x: target + y, v };
+}
+
+/**
+ * Progress 0 → 1 of a spring sampled every 1/60 s until it rests within `eps`
+ * (position and velocity in progress units), for CSS/WAAPI linear() easings.
+ * `v0` is the initial velocity in progress units per second (a fling).
+ * @returns {{points: number[], ms: number}}
+ */
+export function springCurve(token, v0 = 0, { eps = 0.001, maxMs = 1500 } = {}) {
+  const p = springParams(token);
+  const dt = 1 / 60;
+  let s = { x: 0, v: v0 };
+  const points = [0];
+  let t = 0;
+  while (t * 1000 < maxMs) {
+    s = springStep(s, 1, p, dt);
+    t += dt;
+    points.push(s.x);
+    if (Math.abs(1 - s.x) < eps && Math.abs(s.v) < eps * 20) break;
+  }
+  points[points.length - 1] = 1;
+  return { points, ms: Math.round(t * 1000) };
+}
+
+/** CSS `linear()` easing from evenly spaced progress samples. */
+export function cssLinear(points) {
+  return `linear(${points.map((x) => String(Math.round(x * 10000) / 10000)).join(', ')})`;
+}
+
+/** Where a released drag would come to rest (iOS deceleration rate 0.998 per ms ⇒ pos + 0.499 · velocity). */
+export function projectRelease(pos, vel, rate = 0.998) {
+  return pos + ((vel / 1000) * rate) / (1 - rate);
+}
+
+/**
+ * Detent a sheet settles on after a release: the one nearest to the projected
+ * rest position (so a fling can skip a detent), clamped to the existing ones.
+ * `visible` and `velocity` are in visible-height px (upward positive).
+ */
+export function chooseDetent(visible, velocity, detents) {
+  const target = projectRelease(visible, velocity);
+  let best = null;
+  for (const [name, h] of Object.entries(detents)) {
+    if (!isNum(h)) continue;
+    if (best === null || Math.abs(h - target) < Math.abs(detents[best] - target)) best = name;
+  }
+  return best;
+}
+
+/** Rubber-band resistance past an edge (Apple's formula): ≈ c·x for small x, never reaching `dimension`. */
+export function rubberband(overshoot, dimension, c = 0.55) {
+  const x = Math.abs(overshoot);
+  if (!(dimension > 0)) return 0;
+  const r = (1 - 1 / ((x * c) / dimension + 1)) * dimension;
+  return Math.sign(overshoot) * r;
+}
+
+/** Velocity (px/s) over the last `windowMs` of pointer samples [{t ms, y px}]; 0 with fewer than two. */
+export function velocityFromSamples(samples, windowMs = 100) {
+  if (!Array.isArray(samples) || samples.length < 2) return 0;
+  const last = samples[samples.length - 1];
+  let first = null;
+  for (let i = samples.length - 2; i >= 0; i--) {
+    if (last.t - samples[i].t > windowMs) break;
+    first = samples[i];
+  }
+  if (!first || last.t - first.t < 1) return 0;
+  return ((last.y - first.y) / (last.t - first.t)) * 1000;
+}
+
+export const easeOutCubic = (t) => 1 - (1 - Math.min(1, Math.max(0, t))) ** 3;
+
+// ── figures with ± ───────────────────────────────────────────────────────────
+
+const NB = ' ';
+const UNIT_TEXT = { m: 'm', m3: 'm³', deg: '°', '%': '%' };
+const UNIT_WORDS = { m: 'metres', m3: 'cubic metres', deg: 'degrees', '%': 'per cent' };
+const ceilTo = (x, step) => Math.ceil(x / step - 1e-9) * step;
+
+/**
+ * "± 42 mm", "± 12 cm", "± 1.2 m³", "± 2°", "± 0.4 %": an uncertainty
+ * rounded UP (never claims more precision than it has); '' when unknown.
+ */
+export function fmtPm(m, unit = 'm') {
+  if (!isNum(m) || m <= 0) return '';
+  if (unit === 'm') {
+    if (m < 0.1) return `±${NB}${Math.max(1, Math.round(ceilTo(m * 1000, 1)))}${NB}mm`;
+    return `±${NB}${Math.round(ceilTo(m * 100, 1))}${NB}cm`;
+  }
+  if (unit === 'deg') return `±${NB}${Math.max(1, Math.round(ceilTo(m, 1)))}°`;
+  const v = ceilTo(m, 0.1);
+  return `±${NB}${v.toFixed(1)}${NB}${UNIT_TEXT[unit] || unit}`;
+}
+
+/** Decimals of a figure so its last digit is not finer than its ± (metres; 2 when unknown). */
+export function figureDecimals(pm) {
+  if (!isNum(pm) || pm <= 0) return 2;
+  if (pm < 0.01) return 3;
+  if (pm < 0.1) return 2;
+  return 1;
+}
+
+function decimalsFor(pm, unit) {
+  if (unit === 'm') return figureDecimals(pm);
+  if (!isNum(pm) || pm <= 0) return 1;
+  if (unit === 'deg') return pm < 1 ? 1 : 0;
+  return pm < 0.1 ? 2 : pm < 1 ? 1 : 0;
+}
+
+/**
+ * A measured figure and its uncertainty: {value: '1.64 m', pm: '± 42 mm',
+ * text: '1.64 m ± 42 mm', aria: '1.64 metres, plus or minus 42 millimetres'}.
+ */
+export function fmtFigure(value, pm, unit = 'm') {
+  if (!isNum(value)) return { value: '—', pm: '', text: '—', aria: 'not available' };
+  const d = decimalsFor(pm, unit);
+  const v = fmtM(value, d, UNIT_TEXT[unit] ?? unit);
+  const p = fmtPm(pm, unit);
+  const num1 = fmtM(value, d, '').trim().replace('−', 'minus ');
+  let aria = `${num1} ${UNIT_WORDS[unit] || unit}`;
+  if (p) {
+    const m = p.replace(/^±\s*/, '').replace(/ /g, ' ');
+    const spoken = m.replace(/ mm$/, ' millimetres').replace(/ cm$/, ' centimetres').replace(/ m³$/, ' cubic metres')
+      .replace(/°$/, ' degrees').replace(/ %$/, ' per cent');
+    aria += `, plus or minus ${spoken}`;
+  }
+  return { value: v, pm: p, text: p ? `${v} ${p}` : v, aria };
+}
+
+/** Card chip: one decimal coarser than the figure would show ("10.0 m long"). */
+export function fmtChip(value, pm, suffix) {
+  if (!isNum(value)) return '';
+  const d = Math.max(0, figureDecimals(isNum(pm) && pm > 0 ? pm : 0.05) - 1);
+  return `${fmtM(value, d, 'm')} ${suffix}`;
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** '6 Nov 2026' in local time; '' for an unreadable date. */
+export function fmtDate(iso) {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
+}
+
+/** 'DN 110'; 'DN 110 at 3.2 m' when another pipe rounds to the same DN. No internal ids. */
+export function pipeName(pipe, pipes = []) {
+  if (!pipe) return '';
+  const dn = Math.round(isNum(pipe.diameterMm) ? pipe.diameterMm : pipe.radius * 2000);
+  const same = pipes.filter((p) => p && p !== pipe && Math.round(isNum(p.diameterMm) ? p.diameterMm : p.radius * 2000) === dn);
+  if (!same.length || !isNum(pipe.station)) return `DN ${dn}`;
+  return `DN ${dn} at ${fmtM(pipe.station, 1)}`;
+}
+
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+/** QA counts {pass, warn, fail} from the summary (new servers) or the analysis; null when neither has them. */
+function qaCounts(summary, analysis) {
+  const c = summary?.metrics?.qa_counts;
+  if (c && typeof c === 'object' && [c.pass, c.warn, c.fail].every((x) => Number.isInteger(x))) return c;
+  if (analysis && Array.isArray(analysis.qa)) return qaSummary(analysis.qa).counts;
+  return null;
+}
+
+/** QA badge for a scan: a status for the colour and always a word. */
+export function qaBadge(summary, analysis = null) {
+  const status = summary?.status;
+  if (status === 'queued') return { status: 'busy', text: 'Queued' };
+  if (status === 'processing') return { status: 'busy', text: 'Analysing' };
+  if (status === 'failed') return { status: 'failed', text: 'Analysis failed' };
+  const c = qaCounts(summary, analysis);
+  if (c) {
+    if (c.fail) return { status: 'fail', text: `${c.fail} failed` };
+    if (c.warn) return { status: 'warn', text: plural(c.warn, 'warning', 'warnings') };
+    return { status: 'pass', text: 'Pass' };
+  }
+  const q = summary?.qa_status;
+  if (q === 'fail') return { status: 'fail', text: 'Failed' };
+  if (q === 'warn') return { status: 'warn', text: 'Warning' };
+  if (q === 'pass') return { status: 'pass', text: 'Pass' };
+  return { status: 'busy', text: 'Queued' };
+}
+
+/** What a scan card shows: name, "6 Nov 2026 · 2 pipes", up to three chips, the QA badge. */
+export function cardFacts(summary, analysis = null) {
+  const m = summary?.metrics || {};
+  const g = analysis?.geometry || {};
+  const done = summary?.status === 'done';
+  const nPipes = Number.isInteger(m.utilities) ? m.utilities : Array.isArray(analysis?.utilities) ? analysis.utilities.length : null;
+  const parts = [fmtDate(summary?.created_at)];
+  if (done && nPipes !== null) parts.push(nPipes === 0 ? 'No pipes' : plural(nPipes, 'pipe', 'pipes'));
+  const pm = (key) => uncertaintyOf(analysis, key)?.m ?? null;
+  const chips = done ? [
+    fmtChip(num(m.length_m ?? g.length), pm('length'), 'long'),
+    fmtChip(num(m.depth_max_m ?? g.depth_max), pm('depthMax'), 'deep'),
+    fmtChip(num(m.width_bottom_m ?? g.width_bottom), pm('widthBottom'), 'wide'),
+  ].filter(Boolean) : [];
+  return {
+    name: String(summary?.name || 'Scan'),
+    footnote: parts.filter(Boolean).join(' · '),
+    chips: chips.slice(0, 3),
+    badge: qaBadge(summary, analysis),
+  };
+}
+
+// ── uncertainty (±) ──────────────────────────────────────────────────────────
+
+const UNC_KEYS = {
+  length: 'length_m', depthMax: 'depth_max_m', depthMean: 'depth_mean_m', depthMin: 'depth_min_m', depth: 'depth_m',
+  widthTop: 'width_top_m', widthBottom: 'width_bottom_m', volume: 'volume_m3', slope: 'slope_pct',
+  wallAngle: 'wall_angle_deg', distance: 'distance_m',
+  'pipe.diameter': 'diameter_m', 'pipe.cover': 'cover_m', 'pipe.invert': 'invert_m', 'pipe.offset': 'offset_m',
+};
+
+/**
+ * Uncertainty (k = 2, ≈ 95 %) of a figure, in its own unit (m, m³, %, °).
+ * 1. An explicit value in the analysis wins: `analysis.uncertainty[key]` or
+ *    `utility.uncertainty[key]` (snake_case keys, see UNC_KEYS) → provisional: false.
+ * 2. Otherwise a conservative placeholder from point spacing, floor roughness
+ *    and pipe fit residuals → provisional: true.
+ *    PROVISIONAL until the precision track lands (docs/viewer.md, "Uncertainty").
+ * @returns {{m: number, provisional: boolean} | null}
+ */
+export function uncertaintyOf(analysis, key, pipeId = null) {
+  if (!analysis || typeof analysis !== 'object' || !(key in UNC_KEYS)) return null;
+  const snake = UNC_KEYS[key];
+  const isPipe = key.startsWith('pipe.');
+  const ut = isPipe ? (analysis.utilities || []).find((u) => u && String(u.id) === String(pipeId)) : null;
+  if (isPipe && !ut) return null;
+  const explicit = (isPipe ? ut : analysis).uncertainty;
+  if (explicit && isNum(explicit[snake]) && explicit[snake] >= 0) return { m: explicit[snake], provisional: false };
+
+  // PROVISIONAL until the precision track lands: placeholder model, docs/viewer.md "Uncertainty".
+  const cl = analysis.cloud || {};
+  const g = analysis.geometry || {};
+  let s = isNum(cl.density_pts_m2) && cl.density_pts_m2 > 0 ? 1 / Math.sqrt(cl.density_pts_m2) : num(cl.spacing_m);
+  if (!isNum(s) || s <= 0) return null;
+  s = Math.min(0.25, Math.max(0.003, s));
+  const rough = isNum(g.floor_roughness) && g.floor_roughness > 0 ? g.floor_roughness : 0;
+  const sigma = Math.max(Math.hypot(s / 2, rough), 0.005);
+  const surf = 2 * Math.SQRT2 * sigma; // two independent surface locations
+  const ends = Math.SQRT2 * s; // two end points located to half a spacing each
+  const out = (m) => (isNum(m) && m >= 0 ? { m, provisional: true } : null);
+  if (isPipe) {
+    const rmse = Math.max(isNum(ut.rmse) ? ut.rmse : 0, 0.002);
+    const dDiam = 4 * rmse;
+    const dCover = Math.hypot(2 * sigma, 2 * rmse);
+    if (key === 'pipe.diameter') return out(dDiam);
+    if (key === 'pipe.cover') return out(dCover);
+    if (key === 'pipe.invert') return out(Math.hypot(dCover, dDiam));
+    return out(2 * Math.max(rmse, s / 2));
+  }
+  switch (key) {
+    case 'length':
+    case 'distance': return out(ends);
+    case 'volume': {
+      const L = num(g.length), V = num(g.volume), D = num(g.depth_mean);
+      const W = (num(g.width_top) + num(g.width_bottom)) / 2;
+      if (![L, V, D, W].every((x) => isNum(x) && x > 0)) return null;
+      return out(V * Math.hypot(ends / L, surf / W, surf / D));
+    }
+    case 'slope': {
+      const L = num(g.length);
+      return isNum(L) && L > 0 ? out((100 * surf) / L) : null;
+    }
+    case 'wallAngle': {
+      const D = num(g.depth_mean);
+      return isNum(D) && D > 0 ? out((Math.atan(surf / D) * 180) / Math.PI) : null;
+    }
+    default: return out(surf);
+  }
+}
+
+// ── cloud preparation (the `Prepared` contract used by scene, section and plan) ─
+
+/** Squared distance from p to segment ab (arrays of 3). */
+function segDist2(px, py, pz, a, b) {
+  const abx = b[0] - a[0], aby = b[1] - a[1], abz = b[2] - a[2];
+  const apx = px - a[0], apy = py - a[1], apz = pz - a[2];
+  const len2 = abx * abx + aby * aby + abz * abz;
+  const t = len2 > 0 ? Math.min(1, Math.max(0, (apx * abx + apy * aby + apz * abz) / len2)) : 0;
+  const dx = apx - abx * t, dy = apy - aby * t, dz = apz - abz * t;
+  return dx * dx + dy * dy + dz * dz;
+}
+
+/**
+ * Pipe index per point: label-4 points within radius + 0.05 m of a fitted
+ * pipe's axis segment get the nearest such pipe (by distance to its surface),
+ * everything else −1. `positions` are centred by `centre`.
+ */
+export function assignPipes(positions, labels, model, centre = [0, 0, 0]) {
+  const n = labels.length;
+  const out = new Int8Array(n).fill(-1);
+  const pipes = (model?.pipes || []).slice(0, 127).map((p) => ({
+    a: sub(p.start, centre), b: sub(p.end, centre), r: p.radius, reach2: (p.radius + 0.05) ** 2,
+  }));
+  if (!pipes.length) return out;
+  for (let i = 0; i < n; i++) {
+    if (labels[i] !== 4) continue;
+    const x = positions[i * 3], y = positions[i * 3 + 1], z = positions[i * 3 + 2];
+    let best = -1, bestGap = Infinity;
+    for (let k = 0; k < pipes.length; k++) {
+      const d2 = segDist2(x, y, z, pipes[k].a, pipes[k].b);
+      if (d2 > pipes[k].reach2) continue;
+      const gap = Math.abs(Math.sqrt(d2) - pipes[k].r);
+      if (gap < bestGap) { bestGap = gap; best = k; }
+    }
+    out[i] = best;
+  }
+  return out;
+}
+
+/**
+ * Turn a parsed point buffer into what every view draws from: positions
+ * centred on the trench frame origin (float32-safe), points reordered into
+ * contiguous runs by label then pipe, colour ranges, per-point station/offset
+ * and a robust sample for camera framing.
+ * @param {{n, positions, labels, rgb}} cloud  parsePointBuffer output (LOCAL metres)
+ * @param {object|null} model  trenchModel(analysis)
+ */
+export function prepareCloud(cloud, model) {
+  const { n, positions, labels, rgb } = cloud;
+  const centre = model
+    ? model.origin.slice()
+    : [0, 1, 2].map((a) => { const [lo, hi] = robustRange(positions, a, 0.01, 0.99); return (lo + hi) / 2; });
+  const centred = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    centred[i * 3] = positions[i * 3] - centre[0];
+    centred[i * 3 + 1] = positions[i * 3 + 1] - centre[1];
+    centred[i * 3 + 2] = positions[i * 3 + 2] - centre[2];
+  }
+  const pipeOf = assignPipes(centred, labels, model, centre);
+  // Counting sort on (label, pipe): pipe −1 first within a label.
+  const P = (model?.pipes?.length || 0) + 1;
+  const keyOf = (i) => labels[i] * P + (pipeOf[i] + 1);
+  const counts = new Uint32Array(256 * P);
+  for (let i = 0; i < n; i++) counts[keyOf(i)]++;
+  const start = new Uint32Array(256 * P + 1);
+  for (let k = 0; k < 256 * P; k++) start[k + 1] = start[k] + counts[k];
+  const cursor = start.slice(0, 256 * P);
+  const pos = new Float32Array(n * 3);
+  const lab = new Uint8Array(n);
+  const pipe = new Int8Array(n);
+  const col = rgb ? new Uint8Array(n * 3) : null;
+  for (let i = 0; i < n; i++) {
+    const j = cursor[keyOf(i)]++;
+    pos[j * 3] = centred[i * 3]; pos[j * 3 + 1] = centred[i * 3 + 1]; pos[j * 3 + 2] = centred[i * 3 + 2];
+    lab[j] = labels[i];
+    pipe[j] = pipeOf[i];
+    if (col) { col[j * 3] = rgb[i * 3]; col[j * 3 + 1] = rgb[i * 3 + 1]; col[j * 3 + 2] = rgb[i * 3 + 2]; }
+  }
+  const runs = [];
+  const labelCounts = {};
+  for (let k = 0; k < 256 * P; k++) {
+    if (!counts[k]) continue;
+    const label = Math.floor(k / P), p = (k % P) - 1;
+    runs.push({ key: p < 0 ? `${label}` : `${label}:${p}`, label, pipe: p, start: start[k], count: counts[k] });
+    labelCounts[label] = (labelCounts[label] || 0) + counts[k];
+  }
+  const zRange = robustRange(pos, 2, 0.01, 0.99);
+  const ranges = [0, 1, 2].map((a) => robustRange(pos, a, 0.005, 0.995));
+  const fitPts = [];
+  const step = Math.max(1, Math.floor(n / 3000));
+  for (let i = 0; i < n && fitPts.length < 9000; i += step) {
+    const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
+    if (x < ranges[0][0] || x > ranges[0][1] || y < ranges[1][0] || y > ranges[1][1] || z < ranges[2][0] || z > ranges[2][1]) continue;
+    fitPts.push(x, y, z);
+  }
+  return {
+    n, positions: pos, labels: lab, rgb: col, pipe, runs, centre,
+    zRange, heightRange: [zRange[0] + centre[2], zRange[1] + centre[2]],
+    so: model ? stationOffsetArrays(model, pos, centre) : null,
+    fit: {
+      points: new Float32Array(fitPts),
+      radius: 0.5 * Math.hypot(ranges[0][1] - ranges[0][0], ranges[1][1] - ranges[1][0], ranges[2][1] - ranges[2][0]),
+    },
+    counts: labelCounts,
+  };
 }
