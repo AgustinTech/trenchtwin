@@ -349,8 +349,15 @@ def test_the_relief_beside_the_pipes_is_measured_about_its_own_line() -> None:
     # offset of the line, not relief to follow
     out = _relief_beside_pipes(floor(np.full(17, -0.012)), st, 4.0, (0.0, 0.0), 0.005, flat)
     assert np.all(out == 0.0)
-    # a wave about the lower line is relief, measured about that line
+    # a wave about the lower line is relief, measured about the profile's own line: that line
+    # also takes in whatever linear trend the sampled wave has (here a 5 mm/m fall), so the
+    # relief is the wave less its own least-squares line, not less the first line
     wave = 0.03 * np.sin(2.0 * math.pi * st / 2.0 + 0.4)
-    out = _relief_beside_pipes(floor(wave - 0.012), st, 4.0, (0.0, 0.0), 0.005, flat)
-    big = np.abs(wave) > 0.005
-    np.testing.assert_allclose(out[big], wave[big], atol=0.002)
+    h = wave - 0.012
+    expected = h - np.polyval(np.polyfit(st, h, 1), st)
+    out = _relief_beside_pipes(floor(h), st, 4.0, (0.0, 0.0), 0.005, flat)
+    big = np.abs(expected) > 0.005
+    assert int(big.sum()) >= 10
+    np.testing.assert_allclose(out[big], expected[big], atol=0.002)
+    # about the first line the same profile would have read 12 mm lower everywhere
+    assert np.max(np.abs(out[big] - h[big])) > 0.008
