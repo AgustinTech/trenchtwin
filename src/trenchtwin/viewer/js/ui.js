@@ -120,3 +120,42 @@ export function createBanner(el, { springIn, springOut } = {}) {
     get text() { return current?.text || ''; },
   };
 }
+
+const BADGE_GLYPH = { pass: 'check', warn: 'warn', fail: 'fail', failed: 'fail' };
+
+/** QA badge: colour for the status, always a word ({status, text} from core.qaBadge). */
+export function badge(b) {
+  const glyph = BADGE_GLYPH[b?.status];
+  return h('span', { class: `badge badge-${b?.status || 'busy'}` }, glyph ? icon(glyph, 12, { stroke: 2.5 }) : null, h('span', { text: b?.text || '' }));
+}
+
+/**
+ * JSON API call with readable errors (the server's own message when it sent
+ * one). AbortError passes through untouched.
+ */
+export async function api(path, { signal, method = 'GET', body, messageFor } = {}) {
+  let resp;
+  try {
+    resp = await fetch(path, {
+      method, signal,
+      headers: body ? { 'Content-Type': 'application/json' } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  } catch (err) {
+    if (err.name === 'AbortError') throw err;
+    throw new Error(messageFor ? messageFor(0, null) : 'The server could not be reached. Check that TrenchTwin is running.');
+  }
+  if (!resp.ok) {
+    const text = await resp.text().catch(() => '');
+    const e = new Error(messageFor ? messageFor(resp.status, text) : `Request failed (HTTP ${resp.status}).`);
+    e.status = resp.status;
+    throw e;
+  }
+  try { return await resp.json(); } catch { throw new Error('The server sent data the viewer could not read.'); }
+}
+
+/** localStorage / sessionStorage access that never throws (private mode, blocked storage). */
+export const store = {
+  get(area, key) { try { return window[area].getItem(key); } catch { return null; } },
+  set(area, key, value) { try { window[area].setItem(key, value); return true; } catch { return false; } },
+};

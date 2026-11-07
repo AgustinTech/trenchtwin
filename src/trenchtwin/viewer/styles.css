@@ -556,6 +556,7 @@ button.row:focus-visible, a.row:focus-visible, .row[role="button"]:focus-visible
   isolation: isolate;
 }
 .card:focus-visible { outline-offset: 3px; }
+.card-item { min-width: 0; }
 .card-thumb {
   position: relative;
   aspect-ratio: 16 / 10;
@@ -635,17 +636,23 @@ button.row:focus-visible, a.row:focus-visible, .row[role="button"]:focus-visible
   text-align: center;
 }
 .home-state .icon { color: var(--text-2); }
+.state-art { display: block; margin-bottom: 4px; }
 .home-state p { max-width: 320px; color: var(--text-2); }
 
 /* ── Scan view ──────────────────────────────────────────────────────────── */
 #scan {
   position: fixed;
+  z-index: 41; /* above the expand layer: the sheet rises over the growing thumbnail */
   inset: 0;
   height: 100dvh;
   overflow: hidden;
+  touch-action: none;
+  overscroll-behavior: none;
   -webkit-user-select: none;
   user-select: none;
+  -webkit-touch-callout: none;
 }
+#scan.closing #gl, #scan.closing #labels, #scan.closing #crosshair { visibility: hidden; }
 #gl {
   position: absolute;
   inset: 0;
@@ -733,16 +740,18 @@ button.row:focus-visible, a.row:focus-visible, .row[role="button"]:focus-visible
 }
 .float-top > *, .float-group > * { pointer-events: auto; }
 .float-group { display: flex; gap: 8px; }
-#btn-reset {
+/* Reset view rides on the sheet's top edge (app.js moves the wrapper with the sheet). */
+#reset-wrap {
   position: absolute;
   z-index: 10;
   right: calc(var(--safe-r) + 16px);
   bottom: 12px;
-  transform: translate3d(0, calc(-1 * var(--area-bottom)), 0);
+  transition: opacity var(--fade-ms) var(--ease-fade);
 }
+#reset-wrap.above-medium { opacity: 0; pointer-events: none; }
 @media (min-width: 900px) {
   .float-top { top: 20px; left: 20px; right: calc(var(--inspector-w) + 20px); }
-  #btn-reset { right: calc(var(--inspector-w) + 20px); bottom: 20px; transform: none; }
+  #reset-wrap { right: calc(var(--inspector-w) + 20px); bottom: 20px; transform: none !important; }
 }
 
 /* First-run tip, centred just above the collapsed sheet (desktop: bottom left of the 3D area). */
@@ -785,10 +794,23 @@ button.row:focus-visible, a.row:focus-visible, .row[role="button"]:focus-visible
   .popover { top: calc(20px + 44px + 8px); right: calc(var(--inspector-w) + 20px); }
 }
 .popover .view-options { padding: 0 12px; }
-.view-options .group-title:first-child { margin-top: 12px; }
-.view-options .seg-row { padding: 6px 12px; }
-.view-options .slider-row { padding: 0 16px; }
+.subhead {
+  margin: 20px 16px 6px;
+  font: 400 13px/18px var(--font);
+  letter-spacing: -0.08px;
+  color: var(--text-2);
+}
+.view-options > .subhead:first-child { margin-top: 12px; }
+.view-group .view-options > .subhead:first-child { margin-top: 0; }
+.seg-group { padding: 6px; }
+.vo-note { margin: 6px 16px 0; }
+.vo-actions { margin-top: 20px; }
+.view-options .slider-row { padding: 0 16px 0; }
 .view-options .slider-row .row-head { display: flex; justify-content: space-between; padding-top: 11px; }
+.view-options .slider-row .row-label { font: 400 17px/22px var(--font); }
+.view-options .row .switch { margin-left: 4px; }
+.view-options label.row-label { cursor: pointer; }
+button.row-button .icon-chevronRight { margin-left: auto; color: var(--text-2); }
 
 /* ── bottom sheet (phone) / inspector (desktop) ─────────────────────────── */
 #sheet {
@@ -853,6 +875,8 @@ button.row:focus-visible, a.row:focus-visible, .row[role="button"]:focus-visible
   font: 600 17px/22px var(--font);
 }
 #sheet-title:focus-visible { outline-offset: 1px; border-radius: 4px; }
+#sheet-badge { flex: none; display: inline-flex; }
+#sheet.dragging, #sheet.dragging * { cursor: grabbing; }
 #figures { margin-top: 12px; }
 .legend {
   display: flex;
@@ -970,14 +994,17 @@ dialog.modal-sheet.closing::backdrop { animation: tt-fade-out 200ms var(--ease-f
   inset: 0;
   overflow: hidden;
   pointer-events: none;
+  contain: strict;
 }
 #expand-layer > * {
   position: absolute;
   display: block;
+  max-width: none;
   object-fit: cover;
-  transform-origin: 50% 50%;
+  transform-origin: 0 0;
   background: var(--scene-bg);
 }
+#expand-layer > .expand-thumb { background: transparent; }
 
 /* ── drop zone, banner, boot failure ────────────────────────────────────── */
 #dropzone {

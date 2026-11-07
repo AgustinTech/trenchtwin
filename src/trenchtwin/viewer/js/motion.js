@@ -70,6 +70,12 @@ let running = 0;
 /** Running WAAPI animations and springs (window.__tt.ready waits for 0). */
 export function active() { return running; }
 
+/** Count a promise as a running animation until it settles (window.__tt.ready waits for it). */
+export function track(promise) {
+  running++;
+  return Promise.resolve(promise).finally(() => { running--; });
+}
+
 const DONE = { finished: Promise.resolve(true), cancel() {}, active: false };
 
 /**
