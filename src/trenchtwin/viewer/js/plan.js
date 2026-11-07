@@ -15,13 +15,15 @@ const KNOB_ROOM = 22; // below the drawing: half the knob plus a little air
 export class MiniPlan {
   /**
    * @param container element to fill (gets the canvas, line and knob)
-   * @param onStation (station, {commit}) => void; commit is true on release and keys
+   * @param onStation (station, {commit, animate}) => void; commit is true on
+   *   release, taps and keys; animate asks for a spring to a tapped station
    */
   constructor(container, { onStation }) {
     this.el = container;
     this.onStation = onStation;
     this.model = null;
     this.station = NaN;
+    this.target = NaN;
     this.t = null;
     this.colors = {};
     this.drag = null;
@@ -69,8 +71,10 @@ export class MiniPlan {
     this.layout();
   }
 
-  setStation(s) {
+  /** Where the handle is now (`s`, mid-spring) and where it is heading (`target`, for keys and aria). */
+  setStation(s, target = s) {
     this.station = s;
+    this.target = target;
     this.place();
   }
 
@@ -85,6 +89,7 @@ export class MiniPlan {
     this.t = { ...t, top: LABEL_H, cyAbs: LABEL_H + t.cy, bottom: LABEL_H + boxH };
     this.knob.setAttribute('aria-valuemin', t.range[0].toFixed(2));
     this.knob.setAttribute('aria-valuemax', t.range[1].toFixed(2));
+    this.knob.removeAttribute('aria-valuenow'); // valuetext carries the range: refresh both
     this.paint();
     this.place();
   }
@@ -127,7 +132,7 @@ export class MiniPlan {
       outline.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
       ctx.closePath();
     } else {
-      const hh = t.half * t.k;
+      const hh = t.half * t.ky;
       ctx.rect(t.x0, t.cyAbs - hh, t.x1 - t.x0, 2 * hh);
     }
     ctx.fillStyle = C.fill;
@@ -161,50 +166,84 @@ export class MiniPlan {
     this.line.style.transform = `translate3d(${(x - 1).toFixed(2)}px, ${t.top}px, 0)`;
     this.line.style.height = `${t.bottom - t.top}px`;
     this.knob.style.transform = `translate3d(${(x - 22).toFixed(2)}px, ${(t.bottom - 22).toFixed(2)}px, 0)`;
-    this.knob.setAttribute('aria-valuenow', this.station.toFixed(2));
-    this.knob.setAttribute('aria-valuetext', stationValueText(this.station, t.range));
+    // Assistive tech hears where the station is going, not every spring frame.
+    const v = isNum(this.target) ? this.target : this.station;
+    const now = v.toFixed(2);
+    if (this.knob.getAttribute('aria-valuenow') !== now) {
+      this.knob.setAttribute('aria-valuenow', now);
+      this.knob.setAttribute('aria-valuetext', stationValueText(v, t.range));
+    }
   }
 
   stationAt(clientX) {
-    const r = this.el.getBoundingClientRect();
-    const s = this.t.toStation(clientX - r.left - (this.drag ? this.drag.grab : 0));
-    return Math.min(this.t.range[1], Math.max(this.t.range[0], Math.round(s * 1000) / 1000));
+    return this.stationAtX(clientX - (this.drag ? this.drag.grab : 0));
   }
 
+  /**
+   * Mouse: press on the track jumps there (springing), then drags. Touch: the
+   * knob drags at once; elsewhere a tap springs to that station and a
+   * sideways swipe scrubs, while a vertical swipe stays the sheet's scroll.
+   */
   down(e) {
     if (!this.t || (e.pointerType === 'mouse' && e.button !== 0)) return;
     const r = this.el.getBoundingClientRect();
-    // Grabbing the knob keeps the finger where it is on it; anywhere else jumps there.
     const onKnob = e.target === this.knob || this.knob.contains(e.target);
+    // Grabbing the knob keeps the finger where it is on it.
     const grab = onKnob ? (e.clientX - r.left) - this.t.toX(this.station) : 0;
-    this.drag = { id: e.pointerId, grab };
+    this.drag = { id: e.pointerId, grab, x: e.clientX, y: e.clientY, live: onKnob || e.pointerType === 'mouse' };
     this.el.setPointerCapture(e.pointerId);
-    this.el.classList.add('is-dragging');
     this.knob.focus({ preventScroll: true });
-    if (!onKnob) this.onStation(this.stationAt(e.clientX), { commit: false });
-    e.preventDefault();
+    if (this.drag.live) this.el.classList.add('is-dragging');
+    if (!onKnob && e.pointerType === 'mouse') {
+      this.drag.target = this.stationAt(e.clientX);
+      this.onStation(this.drag.target, { commit: false, animate: true });
+    }
+    if (onKnob || e.pointerType === 'mouse') e.preventDefault();
   }
 
   move(e) {
-    if (!this.drag || e.pointerId !== this.drag.id) return;
+    const d = this.drag;
+    if (!d || e.pointerId !== d.id) return;
+    if (!d.live) {
+      const dx = Math.abs(e.clientX - d.x), dy = Math.abs(e.clientY - d.y);
+      if (dx < 6 || dx < dy) return;
+      d.live = true;
+      this.el.classList.add('is-dragging');
+    }
+    if (!d.moved && Math.abs(e.clientX - d.x) < 1) return;
+    d.moved = true;
     this.onStation(this.stationAt(e.clientX), { commit: false });
   }
 
-  /** Release, cancel (the browser took the touch to scroll) or lost capture: settle where it is. */
+  /** Release, cancel (the browser took the touch to scroll) or lost capture. */
   up(e) {
-    if (!this.drag || e.pointerId !== this.drag.id) return;
+    const d = this.drag;
+    if (!d || e.pointerId !== d.id) return;
     this.drag = null;
     this.el.classList.remove('is-dragging');
     if (this.el.hasPointerCapture?.(e.pointerId)) this.el.releasePointerCapture(e.pointerId);
-    this.onStation(this.station, { commit: true });
+    if (!d.live && e.type === 'pointerup') {
+      // A tap: spring to where the finger was.
+      this.onStation(this.stationAtX(d.x), { commit: true, animate: true });
+      return;
+    }
+    if (d.moved) this.onStation(this.station, { commit: true });
+    else if (d.target !== undefined) this.onStation(d.target, { commit: true, animate: true });
+  }
+
+  stationAtX(clientX) {
+    const r = this.el.getBoundingClientRect();
+    const s = this.t.toStation(clientX - r.left);
+    return Math.min(this.t.range[1], Math.max(this.t.range[0], Math.round(s * 1000) / 1000));
   }
 
   key(e) {
     if (!this.t || e.altKey || e.metaKey || e.ctrlKey) return;
-    const s = keyStep(e.key, e.shiftKey, this.station, this.t.range);
+    // Repeated keys add up from where the handle is heading.
+    const s = keyStep(e.key, e.shiftKey, isNum(this.target) ? this.target : this.station, this.t.range);
     if (s === null) return;
     e.preventDefault();
     e.stopPropagation();
-    this.onStation(s, { commit: true, key: true });
+    this.onStation(s, { commit: true, animate: true });
   }
 }

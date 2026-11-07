@@ -5,7 +5,7 @@
 // the sheet and tells the panels whether the Section group is on screen.
 import { fmtM, isNum, profileAt, stationRange } from './core.js';
 import {
-  TRENCH_FOOTNOTE, checkRows, defaultStation, pipeAnnouncement, pipeFacts, pipeRow, sectionSummary,
+  TRENCH_FOOTNOTE, checkRows, defaultStation, offsetWords, pipeAnnouncement, pipeFacts, pipeRow, sectionSummary,
   sectionValues, sliceFootnote, stepStation, trenchRows,
 } from './facts.js';
 import { Spring, reducedMotion } from './motion.js';
@@ -33,6 +33,13 @@ const STATUS_ICON = { pass: 'check', warn: 'warn', fail: 'fail' };
 const remembered = new Map();
 
 const title = (text, id) => h('h2', { class: 'group-title', id, text });
+
+/** A colour dot (custom properties need setProperty; h()'s style object cannot set them). */
+function dot(color) {
+  const el = h('span', { class: 'dot', 'aria-hidden': 'true' });
+  if (color) el.style.setProperty('--c', color);
+  return el;
+}
 const pm = (text) => (text ? h('span', { class: 'pm', text }) : null);
 
 /** A label/value row; `pmText` in the quieter weight next to the value. */
@@ -97,7 +104,8 @@ export function createPanels(ctx, slots) {
     sec.root.replaceChildren(title('Section', 'h-section'), sec.group, sec.foot);
     sec.root.setAttribute('aria-labelledby', 'h-section');
     sec.plan = new MiniPlan(sec.planEl, {
-      onStation: (s, { commit }) => {
+      onStation: (s, { commit, animate }) => {
+        if (animate) { setStation(s, { animate: true }); return; }
         S.target = s;
         spring.set(s);
         if (commit) remember();
@@ -114,7 +122,7 @@ export function createPanels(ctx, slots) {
       const p = sec.view.probe(e.clientX, e.clientY);
       sec.probe.hidden = !p;
       if (!p) return;
-      sec.probe.textContent = `Offset ${fmtM(p.offset, 2)} · Height ${fmtM(p.height, 2)}`;
+      sec.probe.textContent = `${offsetWords(p.offset)} · Height ${fmtM(p.height, 2)}`;
       const w = sec.probe.offsetWidth, W = sec.figure.clientWidth;
       const x = Math.min(W - w - 8, Math.max(8, p.x - w / 2));
       const y = Math.max(4, p.y - 44);
@@ -146,10 +154,12 @@ export function createPanels(ctx, slots) {
   }
 
   /** One station change: plan, values and plane now; the canvas on the next frame. */
-  function apply(s) {
-    if (!S.model || !isNum(s)) return;
+  function apply(raw) {
+    if (!S.model || !isNum(raw)) return;
+    // The snappy spring may overshoot by millimetres: never past the trench ends.
+    const s = Math.min(S.range[1], Math.max(S.range[0], raw));
     S.station = s;
-    sec.plan?.setStation(s);
+    sec.plan?.setStation(s, isNum(S.target) ? S.target : s);
     if (sec.values) {
       const vals = sectionValues(profileAt(S.model, s), S.analysis);
       vals.forEach((v, i) => {
@@ -215,7 +225,7 @@ export function createPanels(ctx, slots) {
       ? pipes.map((p) => {
         const r = pipeRow(p, S.model, S.analysis);
         return h('button', { type: 'button', class: 'row row-button pipe-row', 'aria-label': r.aria, 'data-pipe': p.id, onclick: () => ctx.selectPipe?.(p.id) },
-          h('span', { class: 'dot', style: { '--c': r.color }, 'aria-hidden': 'true' }),
+          dot(r.color),
           h('span', { class: 'row-text' }, h('span', { class: 'row-label', text: r.name }), h('span', { class: 'row-sub', text: r.sub })),
           icon('chevronRight', 13, { stroke: 2.5 }));
       })
@@ -272,7 +282,7 @@ export function createPanels(ctx, slots) {
       icon('chevronLeft', 20, { stroke: 2.5 }), h('span', { class: 'page-back-text', text: scanName }));
     const head = h('div', { class: 'page-head pipe-head' },
       back,
-      h('h2', { class: 'page-title', tabindex: '-1' }, h('span', { class: 'dot', style: { '--c': f.color }, 'aria-hidden': 'true' }), h('span', { text: f.title })),
+      h('h2', { class: 'page-title', tabindex: '-1' }, dot(f.color), h('span', { text: f.title })),
       figures(f.figures),
       f.line ? h('p', { class: 'page-line', text: f.line }) : null);
     const body = h('div', { class: 'page-body' },

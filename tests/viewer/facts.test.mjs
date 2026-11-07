@@ -224,10 +224,13 @@ test('plan transform: round trip and axis orientation for any heading', () => {
     const left = t.toXY(a.utilities[0].axis_point_local);
     const right = t.toXY(a.utilities[1].axis_point_local);
     assert.ok(left[1] < ay && right[1] > ay, `yaw ${yaw}: left of the axis is up`);
-    // True scale and inside the box.
-    close(t.x1 - t.x0, t.k * 10, 1e-9);
-    assert.ok(t.x0 >= 20 - 1e-9 && t.x1 <= 338 + 1e-9);
-    assert.ok(t.cy - t.half * t.k >= 4 - 1e-9 && t.cy + t.half * t.k <= 36 + 1e-9);
+    // Along the axis the plan fills the width (it is a scrubber); across it fits the height.
+    close(t.x0, 20, 1e-9);
+    close(t.x1, 338, 1e-9);
+    close(t.x1 - t.x0, t.kx * 10, 1e-9);
+    assert.ok(t.ky <= 4 * t.kx + 1e-9, 'never widened more than 4×');
+    assert.ok(t.cy - t.half * t.ky >= 4 - 1e-9 && t.cy + t.half * t.ky <= 36 + 1e-9, 'inside the box');
+    close(t.half * t.ky * 2, 32, 1e-6, 'fills the height');
   }
 });
 

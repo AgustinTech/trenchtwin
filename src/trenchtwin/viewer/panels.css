@@ -37,7 +37,7 @@
 .status-pass { color: var(--pass); }
 .status-warn { color: var(--warn); }
 .status-fail { color: var(--fail); }
-.checks-summary { margin-top: -4px; margin-bottom: 8px; }
+.checks-summary { margin: -4px 16px 8px; }
 .note-row .row-label { white-space: normal; }
 
 /* ── section group ───────────────────────────────────────────────────────── */
@@ -118,7 +118,8 @@
   font-size: 22px; line-height: 28px; font-weight: 600; outline: none;
 }
 .page-title .dot { width: 10px; height: 10px; flex: none; }
-.page-title:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 4px; }
+/* Focus lands here when the page opens (for screen readers); it is not a control, so no ring. */
+.page-title:focus, .page-title:focus-visible { outline: none; }
 .pipe-head .figures { margin-top: 12px; }
 .page-line { margin: 8px 0 0; font-size: 13px; line-height: 18px; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .page-pipe .page-body > .group:first-child { margin-top: 16px; }

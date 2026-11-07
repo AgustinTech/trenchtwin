@@ -3,6 +3,9 @@
 // relative to the ground at that station, with the fitted trench profile,
 // dimension lines and the pipes cut by the plane.
 //
+// It is seen looking along the trench (station increasing into the screen),
+// so the left of the axis (+v, "0.25 m left" on the pipe page) is on the left.
+//
 // The plot window is fixed per scan (deepest and widest station), so the
 // drawing keeps its scale while the station is scrubbed and the profile morphs
 // in place instead of jumping between zoom levels.
@@ -61,14 +64,14 @@ export class SectionView {
     return this.draw();
   }
 
-  /** Map a client position to (offset, height) in metres, or null outside the plot. */
+  /** Map a client position to (offset, +left, and height) in metres, or null outside the plot. */
   probe(clientX, clientY) {
     const t = this.transform;
     if (!t) return null;
     const r = this.canvas.getBoundingClientRect();
     const x = clientX - r.left, y = clientY - r.top;
     if (x < t.x0 || x > t.x1 || y < t.y0 || y > t.y1) return null;
-    return { offset: (x - t.ox) / t.k, height: (t.oy - y) / t.k, x, y };
+    return { offset: (t.ox - x) / t.k, height: (t.oy - y) / t.k, x, y };
   }
 
   draw() {
@@ -99,7 +102,8 @@ export class SectionView {
     const k = Math.min(pw / (2 * xHalf), ph / (hTop - hBottom));
     const ox = x0 + pw / 2;
     const oy = y0 + (ph - k * (hTop - hBottom)) / 2 + k * hTop;
-    const X = (o) => ox + o * k, Y = (z) => oy - z * k;
+    // Mirrored: +v (left of the axis) draws to the left.
+    const X = (o) => ox - o * k, Y = (z) => oy - z * k;
     this.transform = { k, ox, oy, x0, x1, y0, y1 };
 
     // Grid and tick labels (same step on both axes: the plot is true scale).
@@ -111,10 +115,8 @@ export class SectionView {
     ctx.fillStyle = C.text2;
     ctx.globalAlpha = 0.55;
     ctx.beginPath();
-    const xTitle = 'Offset (m)';
-    const titleLeft = x1 - ctx.measureText(xTitle).width - 4;
     const xTicks = [];
-    for (let o = Math.ceil(((x0 - ox) / k) / step) * step; X(o) <= x1 + 0.5; o += step) {
+    for (let o = Math.ceil(((ox - x1) / k) / step) * step; X(o) >= x0 - 0.5; o += step) {
       const px = Math.round(X(o)) + 0.5;
       ctx.moveTo(px, y0); ctx.lineTo(px, y1);
       xTicks.push([o, px]);
@@ -127,15 +129,22 @@ export class SectionView {
     }
     ctx.stroke();
     ctx.globalAlpha = 1;
-    ctx.textAlign = 'center';
+    // Across: distances from the axis, unsigned, with the side named at each end.
     ctx.textBaseline = 'top';
+    ctx.textAlign = 'left';
+    ctx.fillText('Left', x0, y1 + 5);
+    const leftEnd = x0 + ctx.measureText('Left').width + 6;
+    ctx.textAlign = 'right';
+    ctx.fillText('Right', x1, y1 + 5);
+    const rightStart = x1 - ctx.measureText('Right').width - 6;
+    ctx.textAlign = 'center';
     for (const [o, px] of xTicks) {
-      const label = fmtM(o, dec, '');
-      if (px + ctx.measureText(label).width / 2 + 6 > titleLeft) continue;
+      const label = fmtM(Math.abs(o) < step / 1e3 ? 0 : Math.abs(o), dec, '').trim();
+      const half = ctx.measureText(label).width / 2;
+      if (px - half < leftEnd || px + half > rightStart) continue;
       ctx.fillText(label, px, y1 + 5);
     }
     ctx.textAlign = 'right';
-    ctx.fillText(xTitle, x1, y1 + 5);
     ctx.textBaseline = 'middle';
     for (const [z, py] of yTicks) ctx.fillText(fmtM(z, dec, ''), x0 - 6, py);
     ctx.textAlign = 'left';
@@ -171,7 +180,7 @@ export class SectionView {
       half = adaptiveHalfThickness(d.station, this.station);
       const idx = sliceIndices(d.station, this.station, half, d.labels, d.visible);
       count = idx.length;
-      const r = Math.max(0.9, Math.min(1.6, k * 0.008));
+      const r = Math.max(1.1, Math.min(1.8, k * 0.012));
       let key = '';
       const flush = () => { if (key) ctx.fill(); };
       for (let j = 0; j < idx.length; j++) {
@@ -202,7 +211,8 @@ export class SectionView {
       if (!e) continue;
       cuts.push({ pipe, e });
       ctx.beginPath();
-      ctx.ellipse(X(e.offset), Y(e.z - ground), e.ra * k, e.rb * k, -e.rotation, 0, Math.PI * 2);
+      // Both axes are mirrored against the frame (x by the view, y by the canvas), so the tilt keeps its sign.
+      ctx.ellipse(X(e.offset), Y(e.z - ground), e.ra * k, e.rb * k, e.rotation, 0, Math.PI * 2);
       ctx.fillStyle = pipe.color;
       ctx.globalAlpha = 0.2;
       ctx.fill();

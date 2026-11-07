@@ -195,7 +195,7 @@ export function pipeFacts(model, analysis, id) {
   const len = num(ut.visible_length ?? pipe.visibleLength ?? pipe.length);
   if (isNum(len) && len > 0) rows.push(plain('Visible length', fmtM(len, len >= 10 ? 1 : 2)));
   const rmse = num(ut.rmse ?? pipe.rmse);
-  if (isNum(rmse)) rows.push(plain('Fit error', rmse < 0.0005 ? `< 1${NBSP}mm` : `${Math.round(rmse * 1000)}${NBSP}mm`, 'RMS distance of the points from the fitted pipe'));
+  if (isNum(rmse)) rows.push(plain('Fit error', rmse < 0.0005 ? `< 1${NBSP}mm` : `${Math.round(rmse * 1000)}${NBSP}mm`, 'RMS distance from the fitted pipe'));
   const inl = num(ut.inliers ?? pipe.inliers);
   if (isNum(inl)) rows.push(plain('Points', fmtInt(inl)));
   const conf = num(ut.confidence ?? pipe.confidence);
@@ -257,6 +257,11 @@ function checkMessage(c, names) {
   return renamePipes(c.message, names);
 }
 
+/** "≥ 90%" → "≥ 90 %": one spacing for percentages across the sheet. */
+function spacePercent(text) {
+  return text ? text.replace(/(\d)%/g, `$1${NBSP}%`) : text;
+}
+
 /** True when a QA check concerns pipe `id` (its own checks and pairs that include it). */
 export function checkConcernsPipe(checkId, id, model) {
   if (checkId.startsWith(`utility.${id}.`)) return true;
@@ -276,8 +281,8 @@ export function checkRows(analysis, model = null, { pipeId = null } = {}) {
   const qa = qaSummary(analysis && analysis.qa);
   const list = pipeId ? qa.list.filter((c) => checkConcernsPipe(c.id, pipeId, m)) : qa.list;
   const rows = list.map((c) => {
-    const limit = c.limit && c.limit !== 'informational' ? `Limit ${c.limit}` : '';
-    const sub = [limit, checkMessage(c, names)].filter(Boolean).join(' · ');
+    const limit = c.limit && c.limit !== 'informational' ? `Limit ${spacePercent(c.limit)}` : '';
+    const sub = [limit, spacePercent(checkMessage(c, names))].filter(Boolean).join(' · ');
     const value = c.unit === 'count' && isNum(c.value) ? String(Math.round(c.value)) : fmtQaValue(c.value, c.unit);
     return { id: c.id, title: checkTitle(c, names), sub, value: value === '—' ? '' : value, status: c.status, word: STATUS_WORD[c.status] };
   });
@@ -363,7 +368,10 @@ export function sectionSummary(info, pipes = []) {
 
 /**
  * Top view with the trench axis horizontal (station grows left to right, the
- * left side of the axis up), true to scale and centred in the box.
+ * left side of the axis up), centred in the box. Along the axis the plan
+ * fills the width (it is a scrubber: every pixel is station resolution);
+ * across it fills the height, so long trenches are widened and short wide
+ * ones narrowed (`ky` differs from `kx`; widened at most 4×).
  * `pad` is a number or {x, y} in pixels.
  */
 export function planTransform(model, width, height, pad = 0) {
@@ -372,20 +380,27 @@ export function planTransform(model, width, height, pad = 0) {
   const [lo, hi] = stationRange(model);
   let half = 0;
   for (const q of model.outline) half = Math.max(half, Math.abs(toStationOffset(model, q).offset));
+  for (const p of model.pipes) {
+    for (const end of [p.start, p.end]) {
+      const so = toStationOffset(model, end);
+      if (so.station >= lo && so.station <= hi) half = Math.max(half, Math.abs(so.offset));
+    }
+  }
   if (!(half > 0)) half = isNum(model.widthTopMean) ? model.widthTopMean / 2 : 0.5;
   const w = Math.max(1, width - 2 * px), hgt = Math.max(1, height - 2 * py);
   const span = Math.max(hi - lo, 1e-6);
-  const k = Math.min(w / span, hgt / (2 * half));
-  const x0 = px + (w - k * span) / 2;
+  const kx = w / span;
+  const ky = Math.min(4 * kx, hgt / (2 * half));
+  const x0 = px;
   const cy = py + hgt / 2;
   return {
-    k, range: [lo, hi], half,
-    x0, x1: x0 + k * span, cy,
-    toX: (s) => x0 + (s - lo) * k,
-    toStation: (x) => lo + (x - x0) / k,
+    k: kx, kx, ky, range: [lo, hi], half,
+    x0, x1: x0 + kx * span, cy,
+    toX: (s) => x0 + (s - lo) * kx,
+    toStation: (x) => lo + (x - x0) / kx,
     toXY: (p) => {
       const so = toStationOffset(model, [p[0], p[1], p[2] ?? 0]);
-      return [x0 + (so.station - lo) * k, cy - so.offset * k];
+      return [x0 + (so.station - lo) * kx, cy - so.offset * ky];
     },
   };
 }
