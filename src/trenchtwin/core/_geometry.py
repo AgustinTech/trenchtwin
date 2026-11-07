@@ -276,6 +276,9 @@ class FloorModel:
     cross: np.ndarray | None = None
     #: Middle of the floor between the walls (``v``) per station; set with ``cross``.
     v_mid: np.ndarray | None = None
+    #: Standard error (m) of the level at the stations seen from wall to wall (NaN
+    #: elsewhere); ``None``: not measured.
+    level_se: np.ndarray | None = None
 
     def at(self, u: np.ndarray | float) -> np.ndarray:
         """Floor height at arbitrary ``u`` (linear between stations, constant beyond), in the
@@ -787,7 +790,7 @@ def fit_floor(
     # the floor level is measured in the middle between the walls: a floor falling across the
     # trench is as deep there as on average across its width
     v_mid = 0.5 * (left.at(ref_st) + right.at(ref_st))
-    centre, extent, cross, spread = _station_centres(
+    centre, extent, cross, spread, level_se = _station_centres(
         u[cand], v[cand], rel[cand], stations_u, half_window, noise, lowest, v_mid, relief
     )
     # A floor layer seen consistently from wall to wall is the floor even where the wall
@@ -861,6 +864,7 @@ def fit_floor(
         wall_to_wall=wall_to_wall & measured,
         cross=cross if has_cross else None,
         v_mid=v_mid if has_cross else None,
+        level_se=np.where(wall_to_wall & measured, level_se, np.nan),
     )
 
 
@@ -910,11 +914,12 @@ def _station_centres(
     lowest: np.ndarray,
     v_mid: np.ndarray,
     relief: float = 0.0,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Centre of the floor layer at each station from lateral strips (NaN: no clear floor),
     measured at ``v_mid`` (the middle of the floor between the walls), the lateral extent (m)
-    of the strips it was measured on, the floor's fall across the trench (``dh/dv``) and the
-    spread of the floor layer below its centre (a sigma; NaN with the centre).
+    of the strips it was measured on, the floor's fall across the trench (``dh/dv``), the
+    spread of the floor layer below its centre (a sigma) and the standard error of the centre
+    (both NaN with the centre).
 
     Points far below the station's lowest layer (stray returns) are left out first; see
     :func:`_strip_centre` for the rest. A floor that falls across the trench falls so along
@@ -927,8 +932,9 @@ def _station_centres(
     extent = np.zeros(len(stations_u))
     cross = np.zeros(len(stations_u))
     spread = np.full(len(stations_u), np.nan)
+    se = np.full(len(stations_u), np.nan)
     if u.size < _MIN_STRIPS * _MIN_STATION_POINTS:
-        return out, extent, cross, spread
+        return out, extent, cross, spread, se
     order = np.argsort(u, kind="stable")
     us, vs, rs = u[order], v[order], r[order]
     lo = np.searchsorted(us, stations_u - half_window, side="left")
@@ -942,7 +948,7 @@ def _station_centres(
         if math.isfinite(lowest[i]):
             keep = rr > lowest[i] - below
             du, vv, rr = du[keep], vv[keep], rr[keep]
-        out[i], extent[i], cross[i], spread[i] = _strip_centre(
+        out[i], extent[i], cross[i], spread[i], se[i] = _strip_centre(
             du, vv, rr, noise, half_window, float(v_mid[i]), relief, line
         )
 
@@ -958,7 +964,7 @@ def _station_centres(
             agree[:] = False
         for i in fell[~agree]:
             measure(int(i), False)
-    return out, extent, cross, spread
+    return out, extent, cross, spread, se
 
 
 def _along_shape(du: np.ndarray, r: np.ndarray, half_window: float) -> np.ndarray:
@@ -999,11 +1005,12 @@ def _strip_centre(
     v_mid: float = 0.0,
     relief: float = 0.0,
     line: bool = True,
-) -> tuple[float, float, float, float]:
+) -> tuple[float, float, float, float, float]:
     """Floor level of one station window from strips along the axis (NaN: no clear floor),
     the lateral extent (m) of the floor strips, the floor's fall across the trench
-    (``dh/dv``; 0 unless the strips needed it to agree) and the spread of the floor layer
-    below its level (a sigma, from the strips' points; NaN with the level).
+    (``dh/dv``; 0 unless the strips needed it to agree), the spread of the floor layer
+    below its level (a sigma, from the strips' points) and the standard error of the level
+    (both NaN with the level).
 
     Whatever lies on the floor without being identified as a pipe (a duct, a cable, spoil)
     runs along the trench or is local, so it raises the median of the strips it covers and
@@ -1031,7 +1038,7 @@ def _strip_centre(
     under it is the floor seen in the gaps of whatever covers every strip (ducts side by
     side across a narrow trench), and the lowest layer of the window is the floor there.
     """
-    nan = (float("nan"), 0.0, 0.0, float("nan"))
+    nan = (float("nan"), 0.0, 0.0, float("nan"), float("nan"))
     n = v.size
     if n < _MIN_STRIPS * _MIN_STATION_POINTS:
         return nan
@@ -1085,7 +1092,8 @@ def _strip_centre(
     strips = np.flatnonzero(floor)
     below = mid - pts[: np.searchsorted(pts, mid)]
     sigma = 1.4826 * float(np.median(below)) if below.size else noise
-    return float(mid), float(strips[-1] - strips[0] + 1) * span / n_s, float(cross), sigma
+    extent = float(strips[-1] - strips[0] + 1) * span / n_s
+    return float(mid), extent, float(cross), sigma, 1.2533 * sigma / math.sqrt(pts.size)
 
 
 def _smooth_relief(med: np.ndarray) -> float:

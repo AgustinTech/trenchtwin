@@ -198,8 +198,9 @@ def test_the_pipe_search_follows_only_floor_relief_seen_from_wall_to_wall() -> N
     wave = 0.04 * np.sin(2.0 * math.pi * st / 1.0 + 0.3)
     ones = np.ones(9, dtype=bool)
 
-    def relief(h: np.ndarray, seen: np.ndarray | None) -> np.ndarray:
-        floor = FloorModel(st, h, ones, 0.005, False, ~ones, wall_to_wall=seen)
+    def relief(h: np.ndarray, seen: np.ndarray | None, se: float | None = None) -> np.ndarray:
+        level_se = None if se is None else np.full(9, se)
+        floor = FloorModel(st, h, ones, 0.005, False, ~ones, wall_to_wall=seen, level_se=level_se)
         return _floor_relief(floor, st, 0.0, 0.0, 0.005)
 
     # a wave seen from wall to wall is followed where it departs from the line beyond noise
@@ -207,6 +208,15 @@ def test_the_pipe_search_follows_only_floor_relief_seen_from_wall_to_wall() -> N
     big = np.abs(wave) > 0.01
     np.testing.assert_allclose(out[big], wave[big])
     assert np.all(out[~big] == 0.0)
+    # a level known to a fraction of the scan noise shows relief well under two noise sigmas
+    # (a 2 cm wave under 11 mm noise): it is tested against its standard error instead
+    np.testing.assert_allclose(relief(wave, ones, se=0.002), wave)
+    out = relief(wave, ones, se=0.005)
+    big = np.abs(wave) > 0.015
+    np.testing.assert_allclose(out[big], wave[big])
+    assert np.all(out[~big] == 0.0)
+    # a departure under a quarter of the scan noise moves no fit and is not followed
+    assert np.all(relief(0.001 * np.sign(wave), ones, se=1e-5) == 0.0)
     # levels that may sit on a pipe (not seen from wall to wall) are never followed
     assert np.all(relief(wave, None) == 0.0)
     assert np.all(relief(wave, np.arange(9) < 2) == 0.0)
@@ -217,3 +227,9 @@ def test_the_pipe_search_follows_only_floor_relief_seen_from_wall_to_wall() -> N
     gap3 = ones.copy()
     gap3[3:6] = False
     assert np.all(relief(np.full(9, 0.03), gap3)[3:6] == 0.0)
+    # where the floor is not told, the relief an earlier profile told stays
+    floor = FloorModel(st, np.full(9, 0.03), ones, 0.005, False, ~ones, wall_to_wall=gap3)
+    prior = np.full(9, -0.02)
+    out = _floor_relief(floor, st, 0.0, 0.0, 0.005, prior)
+    assert np.all(out[3:6] == -0.02)
+    np.testing.assert_allclose(out[gap3], 0.03)

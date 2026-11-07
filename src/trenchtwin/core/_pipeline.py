@@ -55,6 +55,12 @@ _FLOOR_SKEW_MIN = 0.004
 #: The floor profile is reported as unverified when more than this fraction of its measured
 #: stations could not be checked against the wall foot (see ``FloorModel.unchecked``).
 _UNCHECKED_FLOOR_FRACTION = 0.5
+#: A station level departs from the floor line by relief when it is this many standard errors
+#: off (see :func:`_floor_relief`).
+_RELIEF_SE = 3.0
+#: The pipe search runs again when the relief measured beside the pipes departs from the one
+#: it followed by more than this many scan-noise sigmas somewhere.
+_RELIEF_REDO = 0.5
 #: The trench is reported as curved when its walls bow more than this (m) off a straight line
 #: over its length (the sagitta): every measurement uses one straight axis.
 _MAX_BOW = 0.1
@@ -372,26 +378,40 @@ def _ground_relief(det: _Detection) -> float:
 
 
 def _floor_relief(
-    floor: FloorModel, stations_u: np.ndarray, a: float, b: float, noise: float
+    floor: FloorModel,
+    stations_u: np.ndarray,
+    a: float,
+    b: float,
+    noise: float,
+    prior: np.ndarray | None = None,
 ) -> np.ndarray:
     """Departure (m) of the floor from the line ``a + b u`` at each station where it is told
-    (zeros elsewhere).
+    (``prior`` elsewhere, zeros without one).
 
     Only the stations where the floor was seen from wall to wall follow the floor's own
     relief: elsewhere a station's level may sit on whatever covers the floor (a pipe the
     profile does not know yet) or come from the wall foot, and a pipe search that followed it
     would lose the pipe holding it up. Between two such stations at most two steps apart the
-    departure is interpolated; across a longer gap or beyond them it is unknown and zero. A
-    departure within two noise sigmas of the line is scan noise, not relief: the pipe search
-    keeps the plain floor line there.
+    departure is interpolated; across a longer gap or beyond them it is unknown and keeps the
+    ``prior`` (the relief an earlier profile told there).
+
+    A station level is the centre of hundreds of floor points, so a departure is relief when
+    it exceeds :data:`_RELIEF_SE` standard errors of that level, not when it exceeds the scan
+    noise of one point (a 2 cm wave at 11 mm noise is relief, and a pipe resting on its crests
+    came out 2 cm too large). A departure under a quarter of the scan noise moves no fit and
+    is not followed either: a floor line that jitters by it would only make the pipe search
+    restless.
     """
-    out = np.zeros(len(stations_u))
+    out = np.zeros(len(stations_u)) if prior is None else np.array(prior, dtype=np.float64)
     seen = floor.wall_to_wall
     if seen is None or int(seen.sum()) < 3 or len(stations_u) < 2:
         return out
     idx = np.flatnonzero(seen)
     dev = floor.h[idx] - (a + b * stations_u[idx])
-    dev = np.where(np.abs(dev) > 2.0 * noise, dev, 0.0)
+    # without a standard error the level is only known to the scan noise: two sigmas, as before
+    se = floor.level_se[idx] if floor.level_se is not None else np.full(idx.size, np.nan)
+    tell = np.where(np.isfinite(se), np.maximum(_RELIEF_SE * se, 0.25 * noise), 2.0 * noise)
+    dev = np.where(np.abs(dev) > tell, dev, 0.0)
     out[idx] = dev
     for k in range(len(idx) - 1):
         i, j = int(idx[k]), int(idx[k + 1])
@@ -1038,15 +1058,6 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     # points, so a pipe lying on the floor cannot lift the floor level (and depth/volume).
     utilities = _detect_utilities(xyz, suv, det, left, right, config, shape)
     pipes_f = _pipes_in_frame(utilities, frame)
-    for util in utilities:
-        if det.noise > _PIPE_NOISE_RATIO * util.radius:
-            warnings_list.append(
-                f"{util.id}: the scan noise ({1000 * det.noise:.0f} mm) is over a quarter "
-                f"of the pipe radius, so its {util.diameter_mm:.0f} mm diameter and its cover "
-                "may be off by up to a few centimetres."
-            )
-    t1 = _tick("utilities", t1)
-
     floor = fit_floor(
         suv,
         pipes_f,
@@ -1060,6 +1071,37 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
         det.noise,
         _ground_relief(det),
     )
+    # The first profile does not know the pipes, and where they cover the floor of a narrow
+    # trench it sees no relief from wall to wall. When the floor measured beside the pipes
+    # undulates where the pipe search took it flat, the search runs again on that relief (a
+    # pipe resting on the crests of a wavy floor was otherwise fitted down to its mean level).
+    relief = _floor_relief(floor, stations_u, floor_h0, det.floor_slope, det.noise, shape.relief)
+    if utilities and np.max(np.abs(relief - shape.relief)) > _RELIEF_REDO * det.noise:
+        shape = replace(shape, relief=relief)
+        utilities = _detect_utilities(xyz, suv, det, left, right, config, shape)
+        pipes_f = _pipes_in_frame(utilities, frame)
+        floor = fit_floor(
+            suv,
+            pipes_f,
+            left,
+            right,
+            floor_h0,
+            det.floor_slope,
+            length,
+            stations_u,
+            half_window,
+            det.noise,
+            _ground_relief(det),
+        )
+    for util in utilities:
+        if det.noise > _PIPE_NOISE_RATIO * util.radius:
+            warnings_list.append(
+                f"{util.id}: the scan noise ({1000 * det.noise:.0f} mm) is over a quarter "
+                f"of the pipe radius, so its {util.diameter_mm:.0f} mm diameter and its cover "
+                "may be off by up to a few centimetres."
+            )
+    t1 = _tick("utilities", t1)
+
     if floor.fallback:
         warnings_list.append(
             "No floor points visible between the walls; depth and volume use the trench "

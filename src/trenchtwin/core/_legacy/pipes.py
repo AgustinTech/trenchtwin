@@ -108,6 +108,8 @@ class _Limits:
     floor_pts: np.ndarray | None = None  # (M, 3) ``(v, w, u)`` of floor-layer points (subsample)
     cut: float = -math.inf  # level ``w`` above which points are candidates
     density: float = 0.0  # points per m^2 of the visible floor (0: unknown)
+    # (u, height) of the floor's relief along the trench, about its line (None: straight)
+    relief: tuple[np.ndarray, np.ndarray] | None = None
 
 
 # --------------------------------------------------------------------------------------
@@ -666,12 +668,12 @@ def _prefer_resting(
     """
     if lim.cut - lim.floor < 0.5 * x[2]:
         return x  # the candidates reach well below the crown: the free fit is well posed
-    floor = _local_floor(x, lim)
-    bedded = abs(float(x[1] - x[2]) - floor) <= max(lim.sigma, _BEDDING_TOL)
-    drift = bool(x[3] != 0.0 or x[4] != 0.0)
     inl = np.abs(_residuals(x, q, u)) < lim.tol
     if int(inl.sum()) < 8:
         return x
+    floor = _local_floor(x, lim) + _crest(u[inl], lim)
+    bedded = abs(float(x[1] - x[2]) - floor) <= max(lim.sigma, _BEDDING_TOL)
+    drift = bool(x[3] != 0.0 or x[4] != 0.0)
     xr = _lm_resting(q[inl], u[inl], x, floor)
     if not drift:
         xr[3] = 0.0
@@ -683,21 +685,46 @@ def _prefer_resting(
     return xr if score_rest >= (1.0 - slack) * score_free else x
 
 
-def _centre_line_relief(u: np.ndarray, cl_u: np.ndarray, cl_w: np.ndarray) -> np.ndarray:
-    """Height of the centre line above its own least-squares line, at each ``u`` (0 if straight).
+def _centre_line_profile(
+    cl_u: np.ndarray, cl_w: np.ndarray
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """``(u, height)`` of the centre line about its own least-squares line (None if straight).
 
     A caller that has measured the floor along the trench passes it as the centre line; a
-    straight centre line gives zeros, and the search is the plain one above a plane.
+    straight centre line gives ``None``, and the search is the plain one above a plane.
     """
     if cl_u.size < 3 or float(np.ptp(cl_u)) <= 0.0:
-        return np.zeros(len(u))
+        return None
     order = np.argsort(cl_u, kind="stable")
     cu, cw = cl_u[order], cl_w[order]
     b, a = np.polyfit(cu, cw, 1)
     dev = cw - (a + b * cu)
     if float(np.max(np.abs(dev))) < 1e-6:
+        return None
+    return cu, dev
+
+
+def _profile_at(u: np.ndarray, profile: tuple[np.ndarray, np.ndarray] | None) -> np.ndarray:
+    """Height of the centre-line ``profile`` at each ``u`` (zeros without one)."""
+    if profile is None:
         return np.zeros(len(u))
-    return np.asarray(np.interp(u, cu, dev))
+    return np.asarray(np.interp(u, profile[0], profile[1]))
+
+
+def _crest(u: np.ndarray, lim: _Limits) -> float:
+    """Highest relief of the floor along the span ``u`` of a pipe (0 on a straight floor).
+
+    A straight pipe lying on a floor that undulates along the trench rests on its crests, not on
+    its mean level: resting it on the mean made a DN90 on a 2 cm wave 2 cm too large. The span
+    is that of the bulk of the pipe's points (1st to 99th percentile).
+    """
+    if lim.relief is None or u.size < 2:
+        return 0.0
+    cu, dev = lim.relief
+    lo, hi = np.percentile(u, [1.0, 99.0])
+    inside = (cu > lo) & (cu < hi)
+    at = np.concatenate([[lo, hi], cu[inside]])
+    return float(np.max(np.interp(at, cu, dev)))
 
 
 def _floor_layer_vu(
@@ -904,7 +931,8 @@ def detect_pipes(
     u_range = (float(cl_u.min()), float(cl_u.max()))
     # heights above the floor where the centre line follows it along the trench (a floor that
     # undulates): the floor layer and the candidates are taken on them, the circles on ``w``
-    w_floor = w - _centre_line_relief(u, cl_u, cl_rel @ up)
+    profile = _centre_line_profile(cl_u, cl_rel @ up)
+    w_floor = w - _profile_at(u, profile)
     # and above a floor that falls across the trench
     fall = np.asarray(trench.floor_cross, dtype=np.float64)
     if fall.any():
@@ -929,9 +957,11 @@ def detect_pipes(
         half_width=0.5 * float(trench.width),
         length=u_range[1] - u_range[0],
         floor=floor_off,
-        floor_pts=_floor_points(v, w, u, floor_off, sigma, w_floor),
+        # the floor about its relief, so the level beside a pipe is that of the floor line there
+        floor_pts=_floor_points(v, w - _profile_at(u, profile), u, floor_off, sigma, w_floor),
         cut=cut,
         density=_surface_density(*_floor_layer_vu(v, w_floor, u, floor_off, sigma)),
+        relief=profile,
     )
     tol_remove = max(3.5 * sigma_c, 0.01)
 
