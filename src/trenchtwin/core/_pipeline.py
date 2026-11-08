@@ -60,20 +60,16 @@ def _voxel_downsample(xyz: np.ndarray, voxel: float, rng: np.random.Generator) -
     unbiased draw, so surface levels stay consistent; isolated stray points that
     could be picked this way are removed by the subsequent outlier filter.
     """
-    lo = xyz.min(axis=0)
-    ijk = np.floor((xyz - lo) / voxel).astype(np.int64)
-    ijk -= ijk.min(axis=0)
-    ny = int(ijk[:, 1].max()) + 1
-    nz = int(ijk[:, 2].max()) + 1
-    nxyz = int(ijk[:, 0].max()) + 1
-    if nxyz * ny * nz > 2**62:  # linear key would overflow int64: fall back to lexsort
-        ijk = np.floor((xyz - lo) / voxel).astype(np.int64)
-        order = np.lexsort((xyz[:, 2], ijk[:, 2], ijk[:, 1], ijk[:, 0]))
-        ijk_s = ijk[order]
+    # Build each integer axis separately to avoid full XYZ-sized float temporaries.
+    ix, iy, iz = (np.floor((axis - axis.min()) / voxel).astype(np.int64) for axis in xyz.T)
+    nx, ny, nz = (int(axis.max()) + 1 for axis in (ix, iy, iz))
+    if nx * ny * nz > 2**62:  # linear key would overflow int64: fall back to lexsort
+        order = np.lexsort((xyz[:, 2], iz, iy, ix))
+        ijk_s = np.column_stack((ix[order], iy[order], iz[order]))
         diff = np.any(ijk_s[1:] != ijk_s[:-1], axis=1)
         ends = np.concatenate([np.flatnonzero(diff) + 1, [len(order)]])
         return order[ends - 1].astype(np.intp)
-    key = (ijk[:, 0] * ny + ijk[:, 1]) * nz + ijk[:, 2]
+    key = (ix * ny + iy) * nz + iz
     order = np.argsort(key, kind="stable")
     key_s = key[order]
     newseg = np.empty(len(order), dtype=bool)
@@ -811,9 +807,9 @@ def _run_qa(
 
 
 def _cloud_summary(cloud: PointCloud, n_used: int) -> CloudSummary:
-    world = cloud.world
-    bounds_min = world.min(axis=0)
-    bounds_max = world.max(axis=0)
+    # Translation preserves the extrema. Translate only the six bounds.
+    bounds_min = np.array([axis.min() for axis in cloud.xyz.T]) + cloud.offset
+    bounds_max = np.array([axis.max() for axis in cloud.xyz.T]) + cloud.offset
     plan_area = max(float((bounds_max[0] - bounds_min[0]) * (bounds_max[1] - bounds_min[1])), 1e-6)
     density = float(len(cloud)) / plan_area
     rng2 = np.random.default_rng(0)
