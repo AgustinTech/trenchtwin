@@ -37,11 +37,28 @@ viewer polls every 500 ms) until `done` or `failed` (`error` holds the message).
   "n_points": 1843201,
   "crs": "EPSG:25830",
   "qa_status": "warn",
-  "metrics": { "length_m": 20.0, "depth_mean_m": 1.5, "width_bottom_m": 1.2, "volume_m3": 36.0, "utilities": 2 }
+  "metrics": {
+    "length_m": 20.0, "depth_mean_m": 1.5, "depth_max_m": 1.64, "width_top_m": 1.2,
+    "width_bottom_m": 1.2, "volume_m3": 36.0, "utilities": 2,
+    "qa_counts": { "pass": 11, "warn": 1, "fail": 0 }
+  }
 }
 ```
 
-`qa_status` and `metrics` are `null` until `status == "done"`.
+`qa_status` and `metrics` are `null` until `status == "done"`. `metrics` repeats the headline
+figures of the analysis so a scan list can show them without loading every analysis:
+
+| Field | Meaning |
+| ----- | ------- |
+| `length_m` | Trench length along its axis (`geometry.length`) |
+| `depth_mean_m`, `depth_max_m` | Mean and maximum depth, ground to floor (`geometry.depth_mean`, `geometry.depth_max`) |
+| `width_top_m`, `width_bottom_m` | Mean width at the top and at the floor (`geometry.width_top`, `geometry.width_bottom`) |
+| `volume_m3` | Excavated volume (`geometry.volume`) |
+| `utilities` | Number of detected pipes |
+| `qa_counts` | Number of QA checks per status (`pass`, `warn`, `fail`); they add up to `len(analysis.qa)` |
+
+Scans analysed by an older version lack `depth_max_m`, `width_top_m` and `qa_counts` until they
+are analysed again; clients should treat them as optional.
 A scan uploaded with control points also has a `georef` member: the control-point fit, the
 same object as `analysis.georef` (see [GEOREFERENCING.md](GEOREFERENCING.md)). Scans without
 control points have no `georef` member in the summary and `"georef": null` in the analysis.
@@ -51,9 +68,10 @@ control points have no `georef` member in the summary and `"georef": null` in th
 | Method | Path | Description |
 | ------ | ---- | ----------- |
 | GET | `/api/health` | `{"status": "ok", "version": "0.2.0"}` |
+| GET | `/api/limits` | Upload constraints for client-side validation: `{"formats": [".xyz", …, ".obj"], "max_upload_mb": 2048}` (`formats` is `trenchtwin.io.READ_SUFFIXES`). |
 | GET | `/api/config/defaults` | Default `AnalysisConfig` as JSON (nested `qa`). |
 | GET | `/api/scenarios` | Synthetic demo scenarios: `[{"id": "basic", "title": "...", "description": "..."}]` |
-| POST | `/api/scans` | Multipart upload. Fields: `file` (required; `.xyz .txt .csv .pts .ply .las .laz`), `name` (optional), `crs` (optional, e.g. `EPSG:25830`), `config` (optional JSON string, partial `AnalysisConfig`), `control_points` (optional CSV file or text, UTF-8, at most 64 KB: georeferences the cloud on upload, `crs` then labels the map coordinates; format in [GEOREFERENCING.md](GEOREFERENCING.md)), `georef_tolerance` and `georef_vertical_tolerance` (optional, with `control_points` only: residual tolerances in metres, defaults 0.05 and 0.10). → `202` scan summary. |
+| POST | `/api/scans` | Multipart upload. Fields: `file` (required; `.xyz .txt .csv .pts .ply .las .laz .obj`, OBJ read as y-up), `name` (optional), `crs` (optional, e.g. `EPSG:25830`), `config` (optional JSON string, partial `AnalysisConfig`), `control_points` (optional CSV file or text, UTF-8, at most 64 KB: georeferences the cloud on upload, `crs` then labels the map coordinates; format in [GEOREFERENCING.md](GEOREFERENCING.md)), `georef_tolerance` and `georef_vertical_tolerance` (optional, with `control_points` only: residual tolerances in metres, defaults 0.05 and 0.10). → `202` scan summary. |
 | POST | `/api/scans/demo` | JSON body `{"scenario": "basic", "name": null}` → `202` scan summary. |
 | GET | `/api/scans` | Scan summaries, newest first. |
 | GET | `/api/scans/{id}` | Scan summary plus `"analysis"` (output of `analysis_to_dict`, without labels) when done. World coordinates in it are map coordinates when the scan was georeferenced. |

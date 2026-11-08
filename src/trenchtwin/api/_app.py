@@ -23,6 +23,8 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from trenchtwin import __version__
 from trenchtwin.api import _store as store
 from trenchtwin.config import AnalysisConfig
+from trenchtwin.io import READ_SUFFIXES
+from trenchtwin.model import Status
 
 if TYPE_CHECKING:
     from trenchtwin.georef import GeorefFit
@@ -63,6 +65,9 @@ def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
         analysis_dict = analysis_to_dict(result, include_labels=False)
         store.save_analysis_json(scan_id, analysis_dict)
         g = result.geometry
+        qa_counts = {status.value: 0 for status in Status}
+        for check in result.qa:
+            qa_counts[check.status.value] += 1
         meta.update(
             {
                 "status": "done",
@@ -73,9 +78,12 @@ def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
                 "metrics": {
                     "length_m": float(g.length),
                     "depth_mean_m": float(g.depth_mean),
+                    "depth_max_m": float(g.depth_max),
+                    "width_top_m": float(g.width_top),
                     "width_bottom_m": float(g.width_bottom),
                     "volume_m3": float(g.volume),
                     "utilities": len(result.utilities),
+                    "qa_counts": qa_counts,
                 },
             }
         )
@@ -230,6 +238,11 @@ def create_app() -> FastAPI:
     async def health() -> dict:
         return {"status": "ok", "version": __version__}
 
+    @app.get("/api/limits")
+    async def limits() -> dict:
+        """Upload constraints, so clients can validate a file before sending it."""
+        return {"formats": list(READ_SUFFIXES), "max_upload_mb": store.max_upload_bytes() >> 20}
+
     @app.get("/api/config/defaults")
     async def config_defaults() -> dict:
         return AnalysisConfig().to_dict()
@@ -259,8 +272,12 @@ def create_app() -> FastAPI:
         if not isinstance(file, StarletteUploadFile):
             raise _err("bad_request", "Field 'file' is required.", 400)
         suffix = Path(file.filename or "").suffix.lower()
-        if suffix not in {".xyz", ".txt", ".csv", ".pts", ".ply", ".las", ".laz"}:
-            raise _err("unsupported_format", f"Format '{suffix}' is not supported.", 415)
+        if suffix not in READ_SUFFIXES:
+            raise _err(
+                "unsupported_format",
+                f"Format '{suffix}' is not supported. Use one of: {', '.join(READ_SUFFIXES)}.",
+                415,
+            )
 
         max_bytes = store.max_upload_bytes()
         chunks: list[bytes] = []

@@ -208,10 +208,11 @@ def _cmd_serve(args: argparse.Namespace) -> None:
 
     import uvicorn
 
-    from trenchtwin.api import create_app
+    from trenchtwin.api import _store, create_app
 
     if args.data_dir:
         os.environ["TRENCHTWIN_DATA_DIR"] = args.data_dir
+        _store.set_data_dir(args.data_dir)  # the store read the variable at import
     app = create_app()
     uvicorn.run(app, host=args.host, port=args.port)
 
