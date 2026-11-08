@@ -6,7 +6,14 @@ import pytest
 from trenchtwin.config import AnalysisConfig, QAConfig
 from trenchtwin.core import analyze
 from trenchtwin.model import Label, PointCloud, Status
-from trenchtwin.synthetic import TILT_AZIMUTH_DEG, generate_trench, to_trench_frame
+from trenchtwin.synthetic import (
+    LABEL_FLOOR,
+    LABEL_WALL,
+    TILT_AZIMUTH_DEG,
+    generate_trench,
+    generate_trench_labeled,
+    to_trench_frame,
+)
 
 
 @pytest.mark.parametrize("yaw", [0.0, 91.0, 163.0])
@@ -89,6 +96,59 @@ def test_curved_trench_warns_when_a_straight_axis_cannot_follow_both_walls(
 
     checks = {check.id: check.status for check in analyze(cloud).qa}
     assert checks.get("geometry.straight_axis") == (Status.WARN if warned else None)
+
+
+@pytest.mark.parametrize(
+    ("drop", "at", "has_pipe", "seed", "yaw", "density"),
+    [
+        (0.25, 0.6, True, 1, 0, 3000),
+        (0.25, 0.6, False, 4, 37, 1200),
+        (0.45, -0.6, True, 2, 37, 1500),
+        (0.45, 0.6, False, 0, 0, 1200),
+    ],
+)
+def test_stepped_floor_recovers_both_levels(drop, at, has_pipe, seed, yaw, density):
+    cloud, labels, truth = generate_trench_labeled(
+        length=6,
+        width=1,
+        depth=1.2,
+        pipes=None if has_pipe else [],
+        seed=seed,
+        yaw_deg=yaw,
+        density=density,
+        noise_std=0.006,
+    )
+    u, v, z = to_trench_frame(cloud.xyz, truth).T
+    points = cloud.xyz.copy()
+    lower = (u > at) & ((labels == LABEL_FLOOR) | (labels == LABEL_WALL))
+    points[lower, 2] += drop * z[lower] / 1.2  # Stretch the walls down to the lower floor.
+    rng = np.random.default_rng(seed + 100)
+    n = int(drop * density)
+    face = truth["centre"] + (
+        rng.normal(at, 0.006, (n, 1)) * truth["axis"]
+        + rng.uniform(-0.5, 0.5, (n, 1)) * truth["lateral"]
+    )
+    face[:, 2] += rng.uniform(-1.2 - drop, -1.2, n)
+
+    result = analyze(PointCloud(np.vstack((points, face))))
+    geom = result.geometry
+    assert geom.floor_coverage >= 0.84
+    assert geom.depth_mean == pytest.approx(1.2 + drop * (3 - at) / 6, abs=0.02)
+    for section in geom.sections:
+        xy = result.frame.origin + (section.station - geom.length / 2) * result.frame.u
+        station_u = (xy - truth["centre"]) @ truth["axis"]
+        if abs(station_u - at) > 0.3:
+            assert section.depth == pytest.approx(1.2 + (drop if station_u > at else 0), abs=0.02)
+
+    measured = result.labels[: len(u)]
+    interior = (
+        (labels == LABEL_FLOOR) & (measured != Label.NOISE) & (np.abs(v) < 0.4) & (np.abs(u) < 2.75)
+    )
+    for side in (u < at - 0.32, u > at + 0.32):
+        assert np.mean(measured[interior & side] == Label.FLOOR) >= 0.85
+    assert [pipe.diameter_mm for pipe in result.utilities] == (
+        [pytest.approx(110, abs=6)] if has_pipe else []
+    )
 
 
 @pytest.mark.parametrize("yaw", [0.0, 37.0])

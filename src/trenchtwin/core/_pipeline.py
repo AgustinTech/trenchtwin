@@ -328,6 +328,76 @@ def _segment(
 # ---------------------------------------------------------------------------
 
 
+def _recover_stepped_floor(
+    z: np.ndarray,
+    suv: np.ndarray,
+    labels: np.ndarray,
+    width: float,
+    floor_z: float,
+    stations: np.ndarray,
+    half_window: float,
+) -> np.ndarray | None:
+    """Recover two observed floor levels and update their point labels in place."""
+    length = stations[-1]
+    s = suv[:, 0] + length / 2
+    v = suv[:, 1]
+    end_inset = min(0.05, length / 20)
+    candidates = (
+        (s > end_inset)
+        & (s < length - end_inset)
+        & (np.abs(v) < width / 2 - min(0.05, width / 10))
+        & (np.abs(z - floor_z) < 0.65)
+        & (labels != Label.UTILITY)
+    )
+    if np.count_nonzero(candidates & (z < floor_z - 0.08)) < 24:
+        return None
+
+    s, v, z = s[candidates], v[candidates], z[candidates]
+    levels = np.full(len(stations), np.nan)
+    for i, station in enumerate(stations):
+        slab = np.abs(s - station) < half_window
+        if np.count_nonzero(slab) < 24:
+            continue
+        height = _find_floor(z[slab], 0.004)
+        near = slab & (np.abs(z - height) < 0.02)
+        # A pipe or wall fragment does not span both sides of a floor slab.
+        if (
+            np.count_nonzero(near & (v < -width / 5)) >= 5
+            and np.count_nonzero(near & (v > width / 5)) >= 5
+            and np.ptp(s[near]) >= 0.65 * half_window
+        ):
+            levels[i] = np.median(z[near])
+
+    connected = np.abs(np.diff(levels)) < 0.04
+    supported = np.r_[connected, False] | np.r_[False, connected]
+    indices = np.flatnonzero(supported)
+    if len(indices) < 4:
+        return None
+    observed = levels[indices]
+    jumps = np.abs(np.diff(observed))
+    split = int(np.argmax(jumps)) + 1
+    # Require two stable plateaus separated by a local jump, not a ramp or an occlusion.
+    if (
+        jumps[split - 1] < 0.08
+        or indices[split] - indices[split - 1] > 2
+        or min(split, len(observed) - split) < 2
+        or max(np.ptp(observed[:split]), np.ptp(observed[split:])) > 0.04
+    ):
+        return None
+
+    levels[~supported] = np.nan
+    station_index = np.searchsorted((stations[:-1] + stations[1:]) / 2, s)
+    point_floor = levels[station_index]
+    recovered = np.abs(z - point_floor) < 0.02
+    selected_labels = labels[candidates]
+    selected_labels[np.isfinite(point_floor) & (selected_labels == Label.FLOOR)] = (
+        Label.UNCLASSIFIED
+    )
+    selected_labels[recovered] = Label.FLOOR
+    labels[candidates] = selected_labels
+    return levels
+
+
 def _measure_geometry(
     xyz: np.ndarray,
     suv: np.ndarray,
@@ -368,6 +438,14 @@ def _measure_geometry(
             floor_z_arr[i] = float(np.median(floor_xyz[m, 2]))
         axis_pt = frame.from_frame(np.array([[s - length / 2, 0.0, 0.0]]))[0]
         ground_z_arr[i] = _ground_z_at(ground, axis_pt[:2])
+
+    stepped_floor = None
+    if np.count_nonzero(np.isfinite(floor_z_arr)) < 0.8 * n_st:
+        stepped_floor = _recover_stepped_floor(
+            xyz[:, 2], suv, labels, width, floor_z, stations, step / 2 + hw_sec
+        )
+        if stepped_floor is not None:
+            floor_z_arr = stepped_floor
 
     valid = np.isfinite(floor_z_arr)
     floor_coverage = float(valid.mean()) if valid.any() else 0.0
@@ -410,7 +488,12 @@ def _measure_geometry(
         axis_pt = frame.from_frame(np.array([[s_raw, 0.0, 0.0]]))[0]
         gz = _ground_z_at(ground, axis_pt[:2])
         fl_m = labels[m] == Label.FLOOR
-        fz = float(np.median(z_pts[fl_m])) if fl_m.sum() >= 2 else floor_z
+        if fl_m.sum() >= 2:
+            fz = float(np.median(z_pts[fl_m]))
+        elif stepped_floor is not None:
+            fz = float(np.interp(s, stations, floor_z_arr))
+        else:
+            fz = floor_z
         depth_s = max(gz - fz, 0.01)
         near_top = z_pts >= gz - 0.3 * depth_s
         tw = float(np.ptp(across[near_top])) if near_top.sum() >= 2 else width

@@ -92,6 +92,11 @@ emitted when the deviation exceeds 0.10 m at two or more sampled interior statio
 wall evidence. Its absence does not certify straightness, especially if either wall is occluded.
 When present, treat the dimensions and fitted utilities as approximate.
 
+For sparsely labelled floors, analysis can recover a single step between two stable levels when
+both sides of the trench support the observed heights. The recovered points are labelled as floor
+and inform the profile and sections. `geometry.floor_coverage` counts observed stations only.
+Depth near the transition is approximate at the profile's sampling resolution.
+
 ### Export names
 
 | `name` | Content-Type | Content |
