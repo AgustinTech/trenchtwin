@@ -82,6 +82,10 @@ control points have no `georef` member in the summary and `"georef": null` in th
 | GET | `/api/scans/{id}/section` | Cross-section at an arbitrary station. Query: `station` (m), `half_width` (m, default 0.05; currently accepted but not used by the handler). Returns the stored cross-section closest to `station` → `{"station", "points": [[offset, z], …], "ground_z", "floor_z", "top_width", "bottom_width", "depth", "utilities": [{"id", "offset", "z", "radius"}]}` in LOCAL coordinates (same as `CrossSection`), utilities with a station within 2 m of the requested one, with their circle centre in section coordinates. |
 | GET | `/api/scans/{id}/exports/{name}` | Downloads, `Content-Disposition: attachment` with a filename derived from the scan name. |
 
+In a completed analysis, `utilities[].cover` is the vertical distance in metres between the pipe
+crown and the fitted ground plane at the reported pipe axis point. The cover QA check uses that
+same point measurement. Re-run analysis to apply this calculation to an existing scan.
+
 ### Export names
 
 | `name` | Content-Type | Content |

@@ -531,6 +531,7 @@ def _detect_utilities(
     width: float,
     floor_z: float,
     ground_z_centre: float,
+    ground: Plane,
     config: AnalysisConfig,
     rng: np.random.Generator,
 ) -> tuple[list[Utility], np.ndarray]:
@@ -577,7 +578,7 @@ def _detect_utilities(
         mid = np.asarray(pipe.axis_point, dtype=np.float64)
         d = np.asarray(pipe.direction, dtype=np.float64)
         r = float(pipe.radius)
-        cover = float(ground_z_centre - (float(mid[2]) + r))
+        cover = _ground_z_at(ground, mid[:2]) - (float(mid[2]) + r)
         suv_mid = frame.to_frame(mid.reshape(1, 3))[0]
         station = float(suv_mid[0] + length / 2)
         u_dot = abs(float(d @ frame.u))
@@ -906,7 +907,7 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     # (and hence depth and volume) upward by the lower pipe arc inside the floor
     # window.
     utilities, labels_sub = _detect_utilities(
-        xyz, labels_sub, frame, length, width, floor_z, ground_z_centre, config, rng
+        xyz, labels_sub, frame, length, width, floor_z, ground_z_centre, ground, config, rng
     )
     t1 = _tick("utilities", t1)
 

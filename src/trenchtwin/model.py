@@ -286,7 +286,7 @@ class Utility:
     #: (3,) unit direction of the cylinder axis.
     direction: FloatArray
     radius: float
-    #: Ground surface to crown (top of pipe), m.
+    #: Vertical distance from the crown to the fitted ground at the reported axis point, m.
     cover: float
     station: float
     #: Plan angle between utility and trench axis, 0..90 degrees (90 = perpendicular).

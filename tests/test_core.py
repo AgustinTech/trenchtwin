@@ -3,10 +3,10 @@
 import numpy as np
 import pytest
 
-from trenchtwin.config import AnalysisConfig
+from trenchtwin.config import AnalysisConfig, QAConfig
 from trenchtwin.core import analyze
 from trenchtwin.model import Label, PointCloud, Status
-from trenchtwin.synthetic import generate_trench
+from trenchtwin.synthetic import TILT_AZIMUTH_DEG, generate_trench
 
 
 @pytest.mark.parametrize("yaw", [0.0, 91.0, 163.0])
@@ -67,6 +67,34 @@ def test_empty_trench_does_not_certify_utility_completeness():
     assert not result.utilities
     check = next(q for q in result.qa if q.id == "utilities.detected")
     assert check.status == Status.WARN
+
+
+@pytest.mark.parametrize("yaw", [0.0, 37.0])
+def test_pipe_cover_uses_ground_directly_above_each_pipe(yaw):
+    depth, radius, offset, tilt = 1.4, 0.055, 0.43, 8.0
+    cloud, _ = generate_trench(
+        length=6.0,
+        width=1.3,
+        depth=depth,
+        yaw_deg=yaw,
+        tilt_deg=tilt,
+        density=1000.0,
+        noise_std=0.004,
+        seed=29,
+        pipes=[
+            {"radius": radius, "offset": side * offset, "z": -depth + radius} for side in (-1, 1)
+        ],
+    )
+    result = analyze(cloud, AnalysisConfig(qa=QAConfig(min_utility_cover=1.28)))
+
+    ground_rise = offset * np.tan(np.deg2rad(tilt)) * np.sin(np.deg2rad(TILT_AZIMUTH_DEG))
+    nominal_cover = depth - 2 * radius
+    utilities = sorted(result.utilities, key=lambda pipe: pipe.cover)
+    assert [pipe.cover for pipe in utilities] == pytest.approx(
+        [nominal_cover - ground_rise, nominal_cover + ground_rise], abs=0.005
+    )
+    checks = {check.id: check.status for check in result.qa}
+    assert [checks[f"utility.{pipe.id}.cover"] for pipe in utilities] == [Status.FAIL, Status.PASS]
 
 
 def test_world_offset_does_not_change_local_analysis():
