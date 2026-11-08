@@ -16,6 +16,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import numpy as np
+from scipy.optimize import linear_sum_assignment
 
 SCENES = [
     {
@@ -118,6 +119,17 @@ SCENES = [
         "outlier_fraction": 0.02,  # 10x the default: statistical outlier removal must cope
         "seed": 8,
     },
+    {
+        "name": "pipe-free",
+        "length": 10.0,
+        "width": 1.2,
+        "depth": 1.5,
+        "yaw_deg": 17.0,
+        "tilt_deg": 2.0,
+        "density": 1500.0,
+        "pipes": [],
+        "seed": 9,
+    },
 ]
 
 # Tolerances (from CLAUDE.md quality bar)
@@ -126,7 +138,7 @@ TOL_DEPTH_M = 0.05
 TOL_WIDTH_M = 0.05
 TOL_VOLUME_PCT = 5.0
 TOL_PIPE_POS_M = 0.05
-TOL_PIPE_RAD_MM = 6.0
+TOL_PIPE_DIAMETER_MM = 6.0
 
 
 @dataclass
@@ -139,7 +151,7 @@ class SceneResult:
     pipes_expected: int
     pipes_detected: int
     pipe_pos_err_m: float | None
-    pipe_rad_err_mm: float | None
+    pipe_diameter_err_mm: float | None
     time_ms: float
     passed: bool
 
@@ -185,35 +197,30 @@ def _run_scene(scene: dict) -> SceneResult:
     n_detected = len(result.utilities)
 
     pipe_pos_err: float | None = None
-    pipe_rad_err: float | None = None
+    pipe_diameter_err: float | None = None
     if truth_pipes and result.utilities:
-        # Match greedily by nearest axis_point
-        pos_errs = []
-        rad_errs = []
-        used: set[int] = set()
-        for tp in truth_pipes:
-            tp_pt = np.array(tp["axis_point"])
-            best_i, best_d = 0, float("inf")
-            for i, u in enumerate(result.utilities):
-                if i in used:
-                    continue
-                d = float(np.linalg.norm(u.axis_point - tp_pt))
-                if d < best_d:
-                    best_d, best_i = d, i
-            used.add(best_i)
-            pos_errs.append(best_d)
-            rad_errs.append(abs(result.utilities[best_i].diameter_mm - tp["radius"] * 2000))
-        pipe_pos_err = float(np.mean(pos_errs))
-        pipe_rad_err = float(np.mean(rad_errs))
+        expected_axes = np.array([pipe["axis_point"] for pipe in truth_pipes])
+        detected_axes = np.array([utility.axis_point for utility in result.utilities])
+        position_errors = np.linalg.norm(expected_axes[:, None] - detected_axes, axis=2)
+        expected_diameters = np.array([pipe["radius"] * 2000 for pipe in truth_pipes])
+        detected_diameters = np.array([utility.diameter_mm for utility in result.utilities])
+        diameter_errors = np.abs(expected_diameters[:, None] - detected_diameters)
+        scores = np.maximum(
+            position_errors / TOL_PIPE_POS_M, diameter_errors / TOL_PIPE_DIAMETER_MM
+        )
+        # Prefer a complete in-tolerance assignment whenever one exists.
+        pairs = linear_sum_assignment(scores + (scores > 1) * n_expected)
+        pipe_pos_err = float(position_errors[pairs].max())
+        pipe_diameter_err = float(diameter_errors[pairs].max())
 
     ok = (
         length_err <= TOL_LENGTH_M
         and depth_err <= TOL_DEPTH_M
         and width_err <= TOL_WIDTH_M
         and volume_err_pct <= TOL_VOLUME_PCT
-        and n_detected >= n_expected
+        and n_detected == n_expected
         and (pipe_pos_err is None or pipe_pos_err <= TOL_PIPE_POS_M)
-        and (pipe_rad_err is None or pipe_rad_err <= TOL_PIPE_RAD_MM)
+        and (pipe_diameter_err is None or pipe_diameter_err <= TOL_PIPE_DIAMETER_MM)
     )
 
     return SceneResult(
@@ -225,14 +232,14 @@ def _run_scene(scene: dict) -> SceneResult:
         pipes_expected=n_expected,
         pipes_detected=n_detected,
         pipe_pos_err_m=round(pipe_pos_err, 4) if pipe_pos_err is not None else None,
-        pipe_rad_err_mm=round(pipe_rad_err, 2) if pipe_rad_err is not None else None,
+        pipe_diameter_err_mm=round(pipe_diameter_err, 2) if pipe_diameter_err is not None else None,
         time_ms=round(elapsed_ms, 0),
         passed=ok,
     )
 
 
 def _ascii_table(results: list[SceneResult]) -> str:
-    hdr = ["Scene", "L err", "D err", "W err", "Vol%", "Pipes", "Pos err", "Rad err", "ms", ""]
+    hdr = ["Scene", "L err", "D err", "W err", "Vol%", "Pipes", "Pos err", "Diam err", "ms", ""]
     rows = []
     for r in results:
         rows.append(
@@ -244,7 +251,7 @@ def _ascii_table(results: list[SceneResult]) -> str:
                 f"{r.volume_err_pct:.1f}",
                 f"{r.pipes_detected}/{r.pipes_expected}",
                 f"{r.pipe_pos_err_m:.3f}" if r.pipe_pos_err_m is not None else "—",
-                f"{r.pipe_rad_err_mm:.1f}" if r.pipe_rad_err_mm is not None else "—",
+                f"{r.pipe_diameter_err_mm:.1f}" if r.pipe_diameter_err_mm is not None else "—",
                 f"{r.time_ms:.0f}",
                 "✓" if r.passed else "✗",
             ]
@@ -263,7 +270,7 @@ def _ascii_table(results: list[SceneResult]) -> str:
     lines.append(f"\nOverall: {'PASS ✓' if all_ok else 'FAIL ✗'}")
     lines.append(
         f"Tolerances: L≤{TOL_LENGTH_M}m  D≤{TOL_DEPTH_M}m  W≤{TOL_WIDTH_M}m  "
-        f"Vol≤{TOL_VOLUME_PCT}%  PipePos≤{TOL_PIPE_POS_M}m  PipeRad≤{TOL_PIPE_RAD_MM}mm"
+        f"Vol≤{TOL_VOLUME_PCT}%  PipePos≤{TOL_PIPE_POS_M}m  PipeDiam≤{TOL_PIPE_DIAMETER_MM}mm"
     )
     return "\n".join(lines)
 
@@ -277,20 +284,24 @@ def _markdown_table(results: list[SceneResult]) -> str:
         "",
         f"**Tolerances:** length ≤ {TOL_LENGTH_M} m, depth ≤ {TOL_DEPTH_M} m, "
         f"width ≤ {TOL_WIDTH_M} m, volume ≤ {TOL_VOLUME_PCT} %, "
-        f"pipe position ≤ {TOL_PIPE_POS_M} m, pipe radius ≤ {TOL_PIPE_RAD_MM} mm.",
+        f"pipe position ≤ {TOL_PIPE_POS_M} m, pipe diameter ≤ {TOL_PIPE_DIAMETER_MM} mm.",
+        "",
+        "A scene must report exactly the expected number of pipes. Position and diameter "
+        "columns show the worst error among one-to-one matches. Time measures analysis only, "
+        "starting from an in-memory point cloud.",
         "",
         "| Scene | L err (m) | D err (m) | W err (m) | Vol err (%) | Pipes | Pos err (m) "
-        "| Rad err (mm) | Time (ms) | Pass |",
+        "| Diam err (mm) | Time (ms) | Pass |",
         "|-------|----------:|----------:|----------:|------------:|-------|------------:|-------------:|----------:|:----:|",
     ]
     for r in results:
         pos = f"{r.pipe_pos_err_m:.3f}" if r.pipe_pos_err_m is not None else "—"
-        rad = f"{r.pipe_rad_err_mm:.1f}" if r.pipe_rad_err_mm is not None else "—"
+        diameter = f"{r.pipe_diameter_err_mm:.1f}" if r.pipe_diameter_err_mm is not None else "—"
         mark = "✓" if r.passed else "✗"
         lines.append(
             f"| {r.name} | {r.length_err_m:.3f} | {r.depth_err_m:.3f} | {r.width_err_m:.3f} "
             f"| {r.volume_err_pct:.1f} | {r.pipes_detected}/{r.pipes_expected} "
-            f"| {pos} | {rad} | {r.time_ms:.0f} | {mark} |"
+            f"| {pos} | {diameter} | {r.time_ms:.0f} | {mark} |"
         )
     all_ok = all(r.passed for r in results)
     lines += ["", f"**Overall: {'PASS ✓' if all_ok else 'FAIL ✗'}**", ""]

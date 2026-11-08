@@ -25,15 +25,15 @@ def test_run_scene_passes_on_small_scene() -> None:
     r = bench._run_scene(SMALL_SCENE)
     assert r.name == "tiny"
     assert r.pipes_expected >= 1
-    assert r.pipes_detected >= r.pipes_expected
+    assert r.pipes_detected == r.pipes_expected
     assert r.length_err_m <= bench.TOL_LENGTH_M
     assert r.depth_err_m <= bench.TOL_DEPTH_M
     assert r.width_err_m <= bench.TOL_WIDTH_M
     assert r.volume_err_pct <= bench.TOL_VOLUME_PCT
     assert r.pipe_pos_err_m is not None
     assert r.pipe_pos_err_m <= bench.TOL_PIPE_POS_M
-    assert r.pipe_rad_err_mm is not None
-    assert r.pipe_rad_err_mm <= bench.TOL_PIPE_RAD_MM
+    assert r.pipe_diameter_err_mm is not None
+    assert r.pipe_diameter_err_mm <= bench.TOL_PIPE_DIAMETER_MM
     assert r.time_ms >= 0.0
     assert r.passed is True
 
@@ -57,6 +57,42 @@ def test_run_scene_fails_when_pipes_are_missed(monkeypatch: pytest.MonkeyPatch) 
     assert r.passed is False
 
 
+def test_run_scene_fails_when_a_pipe_is_duplicated(monkeypatch: pytest.MonkeyPatch) -> None:
+    import trenchtwin.core as core
+
+    real_analyze = core.analyze
+
+    def duplicate_pipe(cloud, config):
+        result = real_analyze(cloud, config)
+        duplicate = dataclasses.replace(result.utilities[0], id="duplicate")
+        return dataclasses.replace(result, utilities=[*result.utilities, duplicate])
+
+    monkeypatch.setattr(core, "analyze", duplicate_pipe)
+    result = bench._run_scene(SMALL_SCENE)
+    assert result.pipes_detected == 2
+    assert result.passed is False
+
+
+def test_run_scene_fails_when_one_pipe_exceeds_the_tolerance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import trenchtwin.core as core
+
+    real_analyze = core.analyze
+    two_pipe_scene = next(scene for scene in bench.SCENES if scene["name"] == "two-pipes")
+
+    def overestimate_one_pipe(cloud, config):
+        result = real_analyze(cloud, config)
+        first, second = result.utilities
+        overestimated = dataclasses.replace(first, radius=first.radius + 0.005)
+        return dataclasses.replace(result, utilities=[overestimated, second])
+
+    monkeypatch.setattr(core, "analyze", overestimate_one_pipe)
+    result = bench._run_scene(two_pipe_scene)
+    assert result.pipes_detected == 2
+    assert result.passed is False
+
+
 def test_ascii_and_markdown_tables_render() -> None:
     r = bench.SceneResult(
         name="tiny",
@@ -67,7 +103,7 @@ def test_ascii_and_markdown_tables_render() -> None:
         pipes_expected=1,
         pipes_detected=1,
         pipe_pos_err_m=0.01,
-        pipe_rad_err_mm=1.0,
+        pipe_diameter_err_mm=1.0,
         time_ms=123.0,
         passed=True,
     )

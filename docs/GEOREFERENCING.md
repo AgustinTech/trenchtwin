@@ -42,7 +42,7 @@ coordinates never enter a product: a noise-free transform is recovered to float6
 (rotation and scale to 1e-9, translation to two units in the last place of the coordinate).
 
 The cloud is transformed *before* the analysis, so every output is in map coordinates without a
-second code path. What that does to the measurements is tested on the nine benchmark scenes
+second code path. What that does to the measurements is tested on all benchmark scenes
 (`python -m trenchtwin.bench`), each analysed locally and after georeferencing:
 
 - A **translation** to UTM magnitudes changes nothing: the cloud keeps small local coordinates

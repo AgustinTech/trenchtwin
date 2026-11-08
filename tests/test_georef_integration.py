@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from trenchtwin.bench import SCENES
 from trenchtwin.config import AnalysisConfig
 from trenchtwin.core import analyze
 from trenchtwin.export import analysis_from_dict, analysis_to_dict, to_dxf, to_geojson
@@ -96,18 +97,15 @@ def test_a_translation_to_utm_changes_nothing(scene: PointCloud, local_analysis:
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("scene_index", range(9))
-def test_rotation_changes_measurements_no_more_than_a_new_heading(scene_index: int) -> None:
+@pytest.mark.parametrize("scene", SCENES, ids=[scene["name"] for scene in SCENES])
+def test_rotation_changes_measurements_no_more_than_a_new_heading(scene: dict) -> None:
     """docs/GEOREFERENCING.md: georeferenced (rotated 37 and 128.3 deg and moved to
     UTM), every benchmark scene keeps its pipe count and changes length, widths,
     depths and covers by at most 2 mm, volume by 0.1 % and diameters by 1 mm."""
     import inspect
 
-    from trenchtwin.bench import SCENES
     from trenchtwin.synthetic import generate_trench
 
-    assert len(SCENES) == 9  # the document says "nine"
-    scene = SCENES[scene_index]
     accepted = inspect.signature(generate_trench).parameters
     cloud, _ = generate_trench(**{k: v for k, v in scene.items() if k in accepted})
     base = analyze(cloud, AnalysisConfig())
