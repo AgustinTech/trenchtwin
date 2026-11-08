@@ -19,6 +19,7 @@ from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
 from fastapi.responses import Response
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import UploadFile as StarletteUploadFile
+from starlette.types import Scope
 
 from trenchtwin import __version__
 from trenchtwin.api import _store as store
@@ -30,6 +31,15 @@ if TYPE_CHECKING:
     from trenchtwin.georef import GeorefFit
 
 _EXECUTOR = ThreadPoolExecutor(max_workers=4)
+
+
+class _ViewerFiles(StaticFiles):
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        # Revalidate so a reload cannot keep styles or modules from an older release.
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
 
 # ---------------------------------------------------------------------------
 # Error helpers
@@ -596,6 +606,6 @@ def create_app() -> FastAPI:
     # ── viewer (static files) ────────────────────────────────────────────────
     viewer_dir = Path(__file__).parent.parent / "viewer"
     if viewer_dir.exists():
-        app.mount("/", StaticFiles(directory=str(viewer_dir), html=True), name="viewer")
+        app.mount("/", _ViewerFiles(directory=str(viewer_dir), html=True), name="viewer")
 
     return app

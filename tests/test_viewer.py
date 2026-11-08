@@ -205,7 +205,7 @@ def test_viewer_modules_resolve_to_packaged_files(client: TestClient) -> None:
 
 def test_index_import_map_targets_are_served(client: TestClient) -> None:
     html = client.get("/").text
-    targets = re.findall(r'"(\./vendor/[^"]+)"', html)
+    targets = re.findall(r':\s*"(\./(?:vendor|js)/[^"]+)"', html)
     assert "./vendor/three/three.module.min.js" in targets
     for t in targets:
         path = t[1:]
@@ -213,8 +213,8 @@ def test_index_import_map_targets_are_served(client: TestClient) -> None:
             path += "controls/OrbitControls.js"
         r = client.get(path)
         assert r.status_code == 200, path
-    # The entry module and the stylesheet are local files too.
-    for ref in re.findall(r'(?:src|href)="(\./[^"]+\.(?:js|css))"', html):
+    # The entry module and stylesheets are local files too.
+    for ref in re.findall(r'(?:src|href)="(\./[^"?]+\.(?:js|css)(?:\?[^"]+)?)"', html):
         assert client.get(ref[1:]).status_code == 200, ref
 
 
@@ -222,6 +222,14 @@ def test_index_declares_inline_favicon(client: TestClient) -> None:
     """No /favicon.ico request, so no 404 in the browser console."""
     html = client.get("/").text
     assert re.search(r'<link rel="icon" href="data:image/svg\+xml', html)
+
+
+@pytest.mark.parametrize("url", ["/", "/styles.css", "/js/app.js"])
+def test_viewer_assets_revalidate_on_reload(client: TestClient, url: str) -> None:
+    first = client.get(url)
+    assert first.headers.get("cache-control") == "no-cache"
+    second = client.get(url, headers={"If-None-Match": first.headers["etag"]})
+    assert second.status_code == 304
 
 
 # ---------------------------------------------------------------------------
