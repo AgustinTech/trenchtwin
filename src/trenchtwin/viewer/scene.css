@@ -54,7 +54,12 @@
   user-select: none;
 }
 #measure-hint[hidden] { display: none; }
-#scene-modes:not([hidden]) + #measure-hint { top: calc(var(--safe-t) + 126px); }
+#scene-controls:not([hidden]) + #measure-hint { top: calc(var(--safe-t) + 126px); }
+@media (max-width: 420px) {
+  #scene-controls:has(#mode-surface:not([hidden])):has(#btn-detail:not([hidden])) + #measure-hint {
+    top: calc(var(--safe-t) + 178px);
+  }
+}
 #measure-hint .hint-text {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -63,7 +68,7 @@
 #measure-hint .btn-text { flex: none; }
 @media (min-width: 900px) {
   #measure-hint { top: 76px; }
-  #scene-modes:not([hidden]) + #measure-hint { top: 136px; }
+  #scene-controls:not([hidden]) + #measure-hint { top: 136px; }
 }
 
 /* ── Distances group rows (sheet) ──────────────────────────────────────── */

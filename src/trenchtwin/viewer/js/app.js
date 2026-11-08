@@ -16,6 +16,7 @@ import { announce, api, badge, coarse, createBanner, fine, h, icon, store } from
 
 const $ = (id) => document.getElementById(id);
 const MAX_POINTS = 1_000_000;
+const MAX_DETAIL_POINTS = 5_000_000;
 const wideMq = window.matchMedia('(min-width: 900px)');
 const darkMq = window.matchMedia('(prefers-color-scheme: dark)');
 const isBusy = (s) => s?.status === 'queued' || s?.status === 'processing';
@@ -29,6 +30,8 @@ const S = {
   expanded: false, pointsReady: false, canvasShown: false, fresh: null, dataReady: null, totalPoints: 0, inspectorReady: false,
   capture: false, colorMode: 'class', layers: { outline: true, pipes: true, grid: true }, classes: {}, pointSize: 0.022,
   capturePointSize: null,
+  detailAbort: null, detailPoints: 0,
+  surfaceAvailable: false, surface: false, surfaceFaces: 0,
   themeSetting: 'auto', cameraMoved: false, reveal: 'idle', savedView: null, measuring: false, distances: 0,
   station: NaN, tipVisible: false, popover: false, lastError: null,
 };
@@ -181,9 +184,15 @@ function renderLegend() {
   el.hidden = !S.analysis;
   if (!S.analysis) { el.replaceChildren(); return; }
   if (S.capture) {
+    if (S.surface && !S.measuring) {
+      el.textContent = S.surfaceFaces ? `Reconstructed surface · ${fmtInt(S.surfaceFaces)} triangles` : 'Loading reconstructed surface…';
+      return;
+    }
     const points = S.prepared.n;
     const count = S.totalPoints > points ? `${fmtInt(points)} of ${fmtInt(S.totalPoints)} points shown` : `${fmtInt(points)} points`;
-    el.textContent = `Original colours · ${count}`;
+    el.textContent = S.detailPoints && !S.measuring
+      ? `Detail loaded · ${fmtInt(S.detailPoints)} source points`
+      : `Original colours · ${count}`;
     return;
   }
   const offsetZ = S.analysis?.cloud?.offset?.[2] ?? 0;
@@ -264,12 +273,12 @@ function revealedIds() {
 
 // ── loading a scan ──────────────────────────────────────────────────────────
 
-async function fetchPoints(id, signal, onProgress) {
-  const resp = await fetch(`/api/scans/${id}/points?max_points=${MAX_POINTS}`, { signal });
+async function fetchPoints(id, signal, { maxPoints = MAX_POINTS, onProgress } = {}) {
+  const resp = await fetch(`/api/scans/${id}/points?max_points=${maxPoints}`, { signal });
   if (!resp.ok) throw new Error(apiErrorMessage(resp.status, await resp.text().catch(() => '')));
   const total = Number(resp.headers.get('Content-Length')) || 0;
   const totalPoints = Number(resp.headers.get('X-Total-Points'));
-  if (!resp.body) return { buffer: await resp.arrayBuffer(), totalPoints };
+  if (!onProgress || !resp.body) return { buffer: await resp.arrayBuffer(), totalPoints };
   const reader = resp.body.getReader();
   const chunks = [];
   let received = 0;
@@ -290,10 +299,13 @@ function resetScanState() {
   clearTimeout(S.pollTimer);
   clearInterval(S.elapsedTimer);
   S.abort?.abort();
+  S.detailAbort?.abort();
   Object.assign(S, {
     meta: null, analysis: null, model: null, prepared: null, pipeId: null, savedView: null,
     expanded: false, pointsReady: false, canvasShown: false, revealed: false, failed: false, loading: false,
     cameraMoved: false, distances: 0, measuring: false, capture: false, totalPoints: 0, inspectorReady: false,
+    detailAbort: null, detailPoints: 0,
+    surfaceAvailable: false, surface: false, surfaceFaces: 0,
   });
   hideProgress();
   $('failure').hidden = true;
@@ -314,21 +326,94 @@ function applyViewState() {
     scene.setColorMode('class');
   }
   scene.setCapture(S.capture);
+  scene.setSurfaceMode(S.capture && S.surface);
   for (const [name, on] of Object.entries(S.layers)) scene.setLayerVisible(name, !S.capture && on);
   for (const [id, on] of Object.entries(S.classes)) scene.setClassVisible(Number(id), S.capture || on);
   scene.setPointSize(S.capture ? S.capturePointSize : S.pointSize);
 }
 
 function syncSceneModes() {
-  $('scene-modes').hidden = !S.prepared?.rgb || !!S.pipeId;
-  $('mode-capture').setAttribute('aria-pressed', String(S.capture));
+  $('scene-controls').hidden = !S.prepared?.rgb || !!S.pipeId;
+  $('mode-surface').hidden = !S.surfaceAvailable;
+  $('mode-surface').setAttribute('aria-pressed', String(S.capture && S.surface));
+  $('mode-capture').setAttribute('aria-pressed', String(S.capture && !S.surface));
   $('mode-analysis').setAttribute('aria-pressed', String(!S.capture));
   const canInspect = !!S.model && (!scene || !!S.prepared) && !S.pipeId;
   $('btn-section').disabled = !canInspect;
   $('sheet-badge').disabled = !canInspect;
   $('figures').hidden = S.capture || !S.analysis || (!!scene && !S.prepared);
   $('scene-gesture').hidden = !S.capture || S.measuring;
+  const detail = $('btn-detail');
+  detail.hidden = !S.capture || S.surface || !(S.totalPoints > S.prepared?.n);
+  detail.disabled = !!S.detailAbort || S.measuring;
+  detail.textContent = S.detailAbort ? 'Loading…' : 'Full detail';
+  detail.setAttribute('aria-pressed', String(S.detailPoints > 0));
+  $('capture-description').textContent = S.surface
+    ? 'A surface reconstructed from nearby samples and their recorded colours. Measure uses the original points.'
+    : 'Inspect the excavation from any angle. Switch to Analysis for fitted geometry and quality checks.';
   scanEl.classList.toggle('capture-mode', S.capture);
+  scanEl.classList.toggle('surface-view', S.capture && S.surface && !!S.surfaceFaces && !S.measuring);
+}
+
+async function toggleDetail() {
+  if (!S.capture || S.surface || S.detailAbort || S.measuring || S.totalPoints <= S.prepared.n) return;
+  if (S.detailPoints) {
+    scene.setCaptureDetail(null);
+    S.detailPoints = 0;
+    syncSceneModes();
+    renderLegend();
+    return;
+  }
+  const ctrl = new AbortController();
+  S.detailAbort = ctrl;
+  syncSceneModes();
+  announce('Loading capture detail.');
+  try {
+    const { buffer } = await fetchPoints(S.scanId, ctrl.signal, { maxPoints: MAX_DETAIL_POINTS });
+    if (ctrl.signal.aborted || S.detailAbort !== ctrl) return;
+    const cloud = parsePointBuffer(buffer);
+    if (!cloud.rgb || cloud.n <= S.prepared.n) throw new Error('Additional colour points aren’t available.');
+    scene.setCaptureDetail(cloud);
+    S.detailPoints = cloud.n;
+    renderLegend();
+    announce(`Detail loaded. ${fmtInt(cloud.n)} source points.`);
+  } catch (err) {
+    if (!ctrl.signal.aborted) showBanner(err.message || 'Couldn’t load the capture detail.', { kind: 'error' });
+  } finally {
+    if (S.detailAbort === ctrl) {
+      S.detailAbort = null;
+      syncSceneModes();
+    }
+  }
+}
+
+async function loadSurface(id, token, signal) {
+  try {
+    const [response, { PLYLoader }] = await Promise.all([
+      fetch(`/api/scans/${id}/surface.ply`, { signal }),
+      import('three/addons/loaders/PLYLoader.js'),
+    ]);
+    if (!response.ok) throw new Error('Surface data is unavailable.');
+    const buffer = await response.arrayBuffer();
+    if (signal.aborted || token !== S.token) return;
+    const geometry = new PLYLoader().parse(buffer);
+    if (!geometry.index?.count || !geometry.hasAttribute('color')) {
+      geometry.dispose();
+      throw new Error('Surface data has no coloured triangles.');
+    }
+    scene.setSurface(geometry);
+    S.surfaceFaces = geometry.index.count / 3;
+    syncSceneModes();
+    renderLegend();
+  } catch {
+    if (signal.aborted || token !== S.token) return;
+    S.surfaceAvailable = false;
+    S.surface = false;
+    scene.setSurfaceMode(false);
+    syncSceneModes();
+    renderLegend();
+    showBanner('The reconstructed surface couldn’t load. Showing the original points.');
+  }
 }
 
 function prepareInspector() {
@@ -400,13 +485,13 @@ async function loadScan(id, token) {
   let got;
   let percentage = 0;
   try {
-    got = await fetchPoints(id, ctrl.signal, (received, total) => {
+    got = await fetchPoints(id, ctrl.signal, { onProgress(received, total) {
       if (token !== S.token || !total) return;
       const next = Math.min(100, Math.floor(100 * received / total));
       if (next === percentage) return;
       percentage = next;
       showProgress(`Loading points · ${percentage} %`, percentage / 100);
-    });
+    } });
   } catch (err) {
     if (err.name === 'AbortError' || token !== S.token) return;
     S.loading = false;
@@ -429,6 +514,8 @@ async function loadScan(id, token) {
   hideProgress();
   S.prepared = prepared;
   S.capture = !!prepared.rgb;
+  S.surfaceAvailable = S.capture && !!meta.has_surface;
+  S.surface = S.surfaceAvailable;
   S.classes = Object.fromEntries(Object.keys(prepared.counts).map((k) => [k, true]));
   scene.setScan(prepared, S.model, S.analysis);
   applyViewState();
@@ -448,6 +535,7 @@ async function loadScan(id, token) {
   if (token !== S.token) return;
   S.pointsReady = true;
   maybeReveal(token);
+  if (S.surfaceAvailable) loadSurface(id, token, ctrl.signal);
 }
 
 function startProcessing(id, token) {
@@ -529,6 +617,7 @@ async function closeScanView({ animate }) {
   const id = S.scanId;
   const token = ++S.token;
   S.abort?.abort();
+  S.detailAbort?.abort();
   clearTimeout(S.pollTimer);
   clearInterval(S.elapsedTimer);
   closePopover({ focus: false });
@@ -687,15 +776,25 @@ $('btn-back').addEventListener('click', () => goBack({}));
 $('btn-measure').addEventListener('click', () => measure.toggle());
 $('btn-section').addEventListener('click', openSection);
 $('sheet-badge').addEventListener('click', openChecks);
-$('mode-capture').addEventListener('click', () => {
-  if (S.capture) return;
-  if (sheet.mode === 'sheet') sheet.setDetent('collapsed');
-  setCapture(true, { reframe: true });
-});
+$('mode-surface').addEventListener('click', () => openCaptureMode(true));
+$('mode-capture').addEventListener('click', () => openCaptureMode(false));
 $('mode-analysis').addEventListener('click', () => setCapture(false, { reframe: true }));
+$('btn-detail').addEventListener('click', toggleDetail);
 $('btn-export').addEventListener('click', (e) => { if (S.meta?.status === 'done') exportSheet.show(e.currentTarget); });
 $('btn-reset').addEventListener('click', () => scene?.frame('home'));
 if (!scene) { $('btn-measure').disabled = true; $('btn-measure').title = '3D view unavailable'; }
+
+function openCaptureMode(surface) {
+  S.surface = surface;
+  if (!S.capture) {
+    if (sheet.mode === 'sheet') sheet.setDetent('collapsed');
+    setCapture(true, { reframe: true });
+    return;
+  }
+  scene.setSurfaceMode(surface);
+  syncSceneModes();
+  renderLegend();
+}
 
 async function openSection() {
   if (S.view !== 'scan' || !S.model || S.pipeId) return;
@@ -856,7 +955,9 @@ bus.addEventListener('tt:measure', (e) => {
   S.measuring = !!e.detail.active;
   S.distances = e.detail.count;
   $('btn-measure').setAttribute('aria-pressed', String(S.measuring));
-  $('scene-gesture').hidden = !S.capture || S.measuring;
+  scene?.setMeasuring(S.measuring);
+  syncSceneModes();
+  renderLegend();
   if (S.measuring && !was && sheet.mode === 'sheet' && sheet.detent !== 'collapsed') sheet.setDetent('collapsed');
 });
 
@@ -924,7 +1025,7 @@ $('btn-home-demo').addEventListener('click', async (e) => {
   button.disabled = true;
   button.textContent = 'Preparing demo…';
   try { await importer.demo(); }
-  finally { button.disabled = false; button.textContent = 'Explore demo'; }
+  finally { button.disabled = false; button.textContent = 'Explore synthetic demo'; }
 });
 
 // ── test hooks (harmless helpers; every one goes through the UI's code path) ─

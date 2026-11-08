@@ -48,13 +48,14 @@
   <main id="home-scroll">
     <div class="welcome">
       <div class="welcome-copy">
-        <p class="eyebrow">Utility trench inspection</p>
-        <h1>Inspect the trench in 3D.</h1>
-        <p class="welcome-description">Rotate point clouds, inspect cross-sections and export trench geometry.</p>
+        <p class="eyebrow">Field inspection</p>
+        <h1>See what’s in the trench.</h1>
+        <p class="welcome-description">Explore the original scan, then inspect sections, check clearances and export the geometry.</p>
         <div class="welcome-actions">
-          <button type="button" class="btn-filled auto" id="btn-home-demo">Explore demo</button>
+          <a class="btn-filled auto" id="feature-link" hidden>Open in 3D <span aria-hidden="true">↗</span></a>
+          <button type="button" class="btn-filled auto" id="btn-home-demo" hidden>Explore synthetic demo</button>
         </div>
-        <p class="welcome-note">Synthetic demo · no file needed</p>
+        <p class="welcome-note" id="welcome-note" hidden>Synthetic demo · no file needed</p>
       </div>
       <figure class="welcome-figure">
         <div class="welcome-preview">
@@ -63,15 +64,17 @@
         </div>
         <figcaption>
           <span id="feature-name">Scan preview</span>
-          <a id="feature-link" class="btn-text" hidden>Open 3D view</a>
+          <span id="feature-points" class="eyebrow" hidden></span>
         </figcaption>
       </figure>
     </div>
-    <div class="library-heading">
-      <h2>Scan library</h2>
-      <span id="scan-count" class="eyebrow" hidden></span>
-    </div>
-    <div id="scan-grid" role="list" aria-label="Scans"></div>
+    <section id="scan-library" aria-labelledby="library-title" hidden>
+      <div class="library-heading">
+        <h2 id="library-title">Scan library</h2>
+        <span id="scan-count" class="eyebrow"></span>
+      </div>
+      <div id="scan-grid" role="list" aria-label="Scans"></div>
+    </section>
     <div id="home-state" class="home-state" hidden></div>
     <section class="workflow" aria-labelledby="workflow-title">
       <h2 id="workflow-title">From scan to deliverable</h2>
@@ -109,9 +112,14 @@
       <button type="button" class="fab" id="btn-export" aria-label="Export" aria-haspopup="dialog"></button>
     </div>
   </div>
-  <div id="scene-modes" class="scene-modes" role="group" aria-label="3D display mode" hidden>
-    <button type="button" id="mode-capture" aria-pressed="true">Capture</button>
-    <button type="button" id="mode-analysis" aria-pressed="false">Analysis</button>
+  <div id="scene-controls" class="scene-controls" hidden>
+    <div id="scene-modes" class="scene-modes" role="group" aria-label="3D display mode">
+      <button type="button" id="mode-surface" aria-pressed="false" hidden>Surface</button>
+      <button type="button" id="mode-capture" aria-pressed="true">Points</button>
+      <button type="button" id="mode-analysis" aria-pressed="false">Analysis</button>
+    </div>
+    <button type="button" id="btn-detail" aria-pressed="false" aria-describedby="detail-help" hidden>Full detail</button>
+    <span id="detail-help" class="visually-hidden">Load more of the original scan. The viewer uses the lighter preview while moving or measuring.</span>
   </div>
   <div id="measure-hint" class="capsule" role="status" hidden></div>
   <p id="scene-gesture" aria-hidden="true" hidden></p>
@@ -133,7 +141,7 @@
         </div>
         <div class="page-body">
           <div id="capture-info">
-            <p>Inspect the excavation from any angle. Switch to Analysis for fitted geometry, cross-sections and quality checks.</p>
+            <p id="capture-description">Inspect the excavation from any angle. Switch to Analysis for fitted geometry and quality checks.</p>
           </div>
           <div id="slot-section"></div>
           <div id="slot-trench"></div>

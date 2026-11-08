@@ -1065,7 +1065,7 @@ export function importSentence(limits = DEFAULT_LIMITS) {
 
 /** IndexedDB key of a scan thumbnail (re-rendered when the scan or the theme changes). */
 export function thumbKey(summary, theme) {
-  return `${summary?.id}|${summary?.created_at || ''}|${theme === 'dark' ? 'dark' : 'light'}|t3`;
+  return `${summary?.id}|${summary?.created_at || ''}|${theme === 'dark' ? 'dark' : 'light'}|t4`;
 }
 
 /**

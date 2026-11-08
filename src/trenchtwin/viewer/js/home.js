@@ -2,7 +2,7 @@
 // a scan is analysed, the empty and error states; the Import sheet with drag &
 // drop and upload progress; and the card ↔ full-screen transition.
 import {
-  DEFAULT_LIMITS, SCAN_ID_RE, apiErrorMessage, cardFacts, coverScale, coverTransform, fmtBytes, importSentence,
+  DEFAULT_LIMITS, SCAN_ID_RE, apiErrorMessage, cardFacts, coverScale, coverTransform, fmtBytes, fmtInt, importSentence,
   insetClip, parsePointBuffer, prepareCloud, scanNameFromFile, thumbKey, trenchModel, validateUpload,
 } from './core.js';
 import { fade, reducedMotion, springTo, track } from './motion.js';
@@ -11,7 +11,7 @@ import { announce, api, badge, h, icon } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
 const THUMB_POINTS = 80000;
-const FEATURE_POINTS = 240000;
+const FEATURE_POINTS = 400000;
 const busy = (s) => s.status === 'queued' || s.status === 'processing';
 const idle = (fn) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 800 }) : setTimeout(fn, 200));
 
@@ -148,17 +148,22 @@ export async function releaseLayer(now = false) {
  */
 export function createHome(opts) {
   const grid = $('scan-grid');
+  const library = $('scan-library');
   const scroller = $('home-scroll');
   const bar = $('home-bar');
   const count = $('scan-count');
   const stateEl = $('home-state');
   const featureImage = $('feature-image');
+  const featurePreview = featureImage.parentElement;
   const featureLink = $('feature-link');
   const featureName = $('feature-name');
+  const featurePoints = $('feature-points');
   const S = {
     scans: [], cards: new Map(), analyses: new Map(), loaded: false, pollTimer: 0, error: null,
     urls: new Map(), queue: [], running: null, paused: false, waiters: [], visible: new Set(), failed: new Set(),
   };
+  const featuredScan = () => S.scans.find((scan) => scan.status === 'done');
+  featureImage.addEventListener('load', () => featureImage.classList.add('loaded'));
 
   scroller.addEventListener('scroll', () => {
     bar.classList.toggle('scrolled', scroller.scrollTop > 4);
@@ -171,14 +176,26 @@ export function createHome(opts) {
   });
 
   function renderFeature() {
-    const summary = S.scans.find((s) => s.status === 'done');
+    const summary = featuredScan();
     const url = summary && S.urls.get(thumbKey(summary, opts.theme()));
+    const empty = $('feature-empty');
     featureImage.hidden = !url;
-    $('feature-empty').hidden = !!url;
-    featureLink.hidden = !url;
-    featureName.textContent = url ? summary.name || 'Scan preview' : 'Scan preview';
-    if (!url) { featureImage.removeAttribute('src'); return; }
-    if (featureImage.getAttribute('src') !== url) featureImage.src = url;
+    empty.hidden = !!url;
+    if (!url) {
+      featureImage.removeAttribute('src');
+      const unavailable = summary && (!opts.getScene() || S.failed.has(thumbKey(summary, opts.theme())));
+      empty.textContent = unavailable ? 'Preview unavailable' : summary ? 'Preparing scan preview…' : 'Import a point cloud to see it here.';
+    } else if (featureImage.getAttribute('src') !== url) {
+      featureImage.classList.remove('loaded');
+      featureImage.src = url;
+    }
+    featureLink.hidden = !summary;
+    $('btn-home-demo').hidden = !!summary || !!S.error;
+    $('welcome-note').hidden = !!summary || !!S.error;
+    featureName.textContent = summary?.name || 'Scan preview';
+    featurePoints.hidden = !summary?.n_points;
+    featurePoints.textContent = summary?.n_points ? `${fmtInt(summary.n_points)} points` : '';
+    if (!summary) { featureLink.removeAttribute('href'); delete featureLink.dataset.id; return; }
     featureLink.href = `#${summary.id}`;
     featureLink.dataset.id = summary.id;
   }
@@ -262,17 +279,12 @@ export function createHome(opts) {
   }
 
   function renderState() {
-    grid.hidden = !S.scans.length;
-    count.hidden = !!S.error && !S.scans.length;
+    library.hidden = !S.scans.length || (S.scans.length === 1 && !!featuredScan());
     count.textContent = `${S.scans.length} ${S.scans.length === 1 ? 'scan' : 'scans'}`;
     if (S.error && !S.scans.length) {
       stateEl.replaceChildren(
         h('p', { text: S.error }),
         h('button', { type: 'button', class: 'btn-filled auto', text: 'Try again', onclick: () => load() }));
-      stateEl.hidden = false;
-    } else if (!S.scans.length) {
-      stateEl.replaceChildren(
-        h('p', { text: 'No scans yet. Imported scans and the demo will appear here.' }));
       stateEl.hidden = false;
     } else {
       stateEl.hidden = true;
@@ -290,7 +302,7 @@ export function createHome(opts) {
       if (first) pruneCache();
     } catch (err) {
       S.error = err.message;
-      if (!S.scans.length) { S.loaded = true; renderState(); }
+      if (!S.scans.length) { S.loaded = true; renderState(); renderFeature(); }
     }
     if (S.scans.some(busy)) S.pollTimer = setTimeout(load, 1000);
     return !S.error;
@@ -325,7 +337,7 @@ export function createHome(opts) {
     const job = pickNext();
     const ctrl = new AbortController();
     S.running = { key: job.key, ctrl };
-    const done = () => { S.running = null; settleWaiters(); if (!S.paused) idle(kick); };
+    const done = () => { S.running = null; renderFeature(); settleWaiters(); if (!S.paused) idle(kick); };
     (async () => {
       const cached = await idb.get(job.key);
       if (cached && cached.data) {
@@ -343,7 +355,7 @@ export function createHome(opts) {
         analysis = meta.analysis || null;
         if (analysis) S.analyses.set(id, analysis);
       }
-      const featured = S.scans.find((scan) => scan.status === 'done')?.id === id;
+      const featured = featuredScan()?.id === id;
       const budget = featured ? FEATURE_POINTS : THUMB_POINTS;
       const resp = await fetch(`/api/scans/${id}/points?max_points=${budget}`, { signal: ctrl.signal });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -399,15 +411,15 @@ export function createHome(opts) {
     upsert,
     get scans() { return S.scans; },
     summary: (id) => S.scans.find((s) => s.id === id) || null,
-    card: (id) => S.cards.get(id)?.link || null,
+    card: (id) => library.hidden && featureLink.dataset.id === id ? featureLink : S.cards.get(id)?.link || null,
     /** Viewport rect of a card's thumbnail, scrolled into view first (null when it is not listed). */
     thumbRect(id) {
-      if (document.activeElement === featureLink && featureLink.dataset.id === id) {
-        const r = featureImage.getBoundingClientRect();
+      if ((library.hidden || document.activeElement === featureLink) && featureLink.dataset.id === id) {
+        const r = featureImage.hidden ? { width: 0 } : featurePreview.getBoundingClientRect();
         return r.width > 0 ? { x: r.left, y: r.top, w: r.width, h: r.height } : null;
       }
       const item = S.cards.get(id);
-      if (!item || grid.hidden) return null;
+      if (!item || library.hidden) return null;
       const r0 = item.thumb.getBoundingClientRect();
       if (r0.top < bar.offsetHeight || r0.bottom > window.innerHeight) item.el.scrollIntoView({ block: 'center', behavior: 'instant' });
       const r = item.thumb.getBoundingClientRect();

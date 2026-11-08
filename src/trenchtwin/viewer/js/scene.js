@@ -165,6 +165,10 @@ class ScanContent {
     this.lineMaterials = new Set();
     this.lineRes = lineRes;
     this.centre = prepared.centre || [0, 0, 0];
+    this.preview = new THREE.Group();
+    this.group.add(this.preview);
+    this.detail = null;
+    this.surface = null;
     this.runs = [];
     this.pipes = [];
     const frame = this.frameInfo();
@@ -226,21 +230,55 @@ class ScanContent {
         uQuiet: { value: isQuiet(run.label) ? 0.55 : 0 },
         uDim: { value: 0 }, uLit: { value: 1 }, uLitBehind: { value: LIT_BEHIND.has(run.label) ? 1 : 0 },
       };
-      const mat = new THREE.ShaderMaterial({
-        uniforms: { ...this.shared, ...own }, vertexShader: POINT_VS, fragmentShader: POINT_FS,
-        alphaToCoverage: true,
-        // Opaque samples: alpha only decides coverage (the MSAA resolve antialiases the disc).
-        // The framebuffer keeps alpha 1, otherwise the premultiplied canvas composites the
-        // points brighter than they are.
-        blending: THREE.CustomBlending,
-        blendSrc: THREE.OneFactor, blendDst: THREE.ZeroFactor,
-        blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
-      });
-      const pts = new THREE.Points(g, mat);
+      const pts = this.pointMesh(g, own);
       pts.userData = { run, own };
-      this.group.add(pts);
+      this.preview.add(pts);
       this.runs.push(pts);
     }
+  }
+
+  pointMesh(geometry, uniforms) {
+    return new THREE.Points(geometry, new THREE.ShaderMaterial({
+      uniforms: { ...this.shared, ...uniforms }, vertexShader: POINT_VS, fragmentShader: POINT_FS,
+      alphaToCoverage: true,
+      // Alpha only controls sample coverage. Keep the framebuffer opaque.
+      blending: THREE.CustomBlending,
+      blendSrc: THREE.OneFactor, blendDst: THREE.ZeroFactor,
+      blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+    }));
+  }
+
+  setDetail(cloud) {
+    if (this.detail) {
+      this.group.remove(this.detail);
+      this.detail.geometry.dispose();
+      this.detail.material.dispose();
+      this.detail = null;
+    }
+    this.preview.visible = true;
+    if (!cloud) return;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(cloud.positions, 3));
+    geometry.setAttribute('rgb', new THREE.BufferAttribute(cloud.rgb, 3, true));
+    const detail = this.pointMesh(geometry, {
+      uColor: { value: new THREE.Color() }, uQuiet: { value: 0 },
+      uDim: { value: 0 }, uLit: { value: 1 }, uLitBehind: { value: 0 },
+    });
+    // TTP1 coordinates precede the preview's scene centring. Translate on the GPU.
+    detail.position.set(-this.centre[0], -this.centre[1], -this.centre[2]);
+    detail.frustumCulled = false;
+    detail.visible = false;
+    this.detail = detail;
+    this.group.add(detail);
+  }
+
+  setSurface(geometry) {
+    const material = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
+    const surface = new THREE.Mesh(geometry, material);
+    surface.position.set(-this.centre[0], -this.centre[1], -this.centre[2]);
+    surface.visible = false;
+    this.surface = surface;
+    this.group.add(surface);
   }
 
   lineMaterial(opts, role) {
@@ -443,6 +481,9 @@ export class TrenchScene {
     this.classVisible = new Map();
     this.colorMode = 'class';
     this.capture = false;
+    this.surfaceMode = false;
+    this.measuring = false;
+    this.detailTimer = 0;
     this.pointSize = 0.025;
     this.reduced = false;
     this.moved = false;
@@ -477,7 +518,11 @@ export class TrenchScene {
       pixelWorld: (dist) => worldPerPixel(FOV, this.size.h, dist),
     });
     this.controls = this.rig.controls;
-    canvas.addEventListener('wheel', () => this.finishReveal(), { passive: true });
+    this.controls.addEventListener('end', () => { if (this.content?.detail) this.requestRender(); });
+    canvas.addEventListener('wheel', () => {
+      this.finishReveal();
+      this.deferDetail();
+    }, { passive: true });
     canvas.addEventListener('pointermove', (e) => this.onHover(e));
     canvas.addEventListener('keydown', () => this.finishReveal());
 
@@ -495,6 +540,15 @@ export class TrenchScene {
   requestRender() {
     this.dirty = true;
     if (!this.raf && !this.inTick) this.raf = requestAnimationFrame(this.tick);
+  }
+
+  deferDetail() {
+    if (!this.content?.detail) return;
+    clearTimeout(this.detailTimer);
+    this.detailTimer = setTimeout(() => {
+      this.detailTimer = 0;
+      this.requestRender();
+    }, 120);
   }
 
   tick(now) {
@@ -517,6 +571,16 @@ export class TrenchScene {
 
   render() {
     this.dirty = false;
+    const content = this.content;
+    if (content) {
+      const presenting = this.capture && !this.measuring;
+      if (content.surface) content.surface.visible = presenting && this.surfaceMode;
+      if (content.detail) {
+        content.detail.visible = presenting && !content.surface?.visible
+          && !this.rig.pointers.size && !this.rig.animating && !this.detailTimer;
+      }
+      content.preview.visible = !content.detail?.visible && !content.surface?.visible;
+    }
     this.updateScreenSized();
     this.renderer.render(this.scene, this.camera);
     this.frames++;
@@ -540,7 +604,10 @@ export class TrenchScene {
 
   get stats() {
     let points = 0;
-    for (const pts of this.content?.runs || []) if (pts.visible) points += pts.userData.run.count;
+    if (this.content?.detail?.visible) points = this.content.detail.geometry.attributes.position.count;
+    else if (this.content?.preview.visible) {
+      for (const pts of this.content.runs) if (pts.visible) points += pts.userData.run.count;
+    }
     return { frames: this.frames, points, animating: this.animating, moved: this.moved, reveal: this.revealState, edl: false };
   }
 
@@ -576,6 +643,7 @@ export class TrenchScene {
     const b = Math.max(0, Math.min(bottom, this.size.h * 0.85));
     if (Math.abs(r - this.occlusion.right) < 0.25 && Math.abs(b - this.occlusion.bottom) < 0.25) return;
     this.occlusion = { right: r, bottom: b };
+    this.deferDetail();
     this.applyProjection();
     this.requestRender();
   }
@@ -650,6 +718,8 @@ export class TrenchScene {
 
   clearScan() {
     this.finishReveal();
+    clearTimeout(this.detailTimer);
+    this.detailTimer = 0;
     this.rig.stop();
     this.setSectionStation(null);
     this.clearSelection();
@@ -661,6 +731,7 @@ export class TrenchScene {
     }
     this.model = null;
     this.capture = false;
+    this.surfaceMode = false;
     this.pickCache = null;
     this.revealState = 'idle';
     this.setMoved(false);
@@ -691,6 +762,26 @@ export class TrenchScene {
   }
 
   // ── appearance ───────────────────────────────────────────────────────────
+
+  setCaptureDetail(cloud) {
+    this.content?.setDetail(cloud);
+    this.requestRender();
+  }
+
+  setSurface(geometry) {
+    this.content.setSurface(geometry);
+    this.requestRender();
+  }
+
+  setSurfaceMode(on) {
+    this.surfaceMode = on;
+    this.requestRender();
+  }
+
+  setMeasuring(on) {
+    this.measuring = on;
+    this.requestRender();
+  }
 
   setCapture(on) {
     if (!this.content) return;
