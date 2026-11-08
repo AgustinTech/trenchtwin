@@ -162,6 +162,7 @@ def _ransac_ground(xyz: np.ndarray, rng: np.random.Generator, n_iter: int) -> Pl
 
 _MIN_TRENCH_AREA_M2 = 0.25
 _MAX_GRID_CELLS = 4_000_000
+_STRAIGHT_AXIS_TOL_M = 0.10
 
 
 def _find_floor(z: np.ndarray, sigma: float) -> float:
@@ -219,14 +220,33 @@ def _ground_z_at(ground: Plane, xy: np.ndarray) -> float:
     return float(-(n[0] * xy[0] + n[1] * xy[1] + d) / n[2])
 
 
+def _wall_bow(u: np.ndarray, v: np.ndarray, length: float, width: float) -> float:
+    """Lateral shift shared by both walls at two or more interior stations."""
+    fractions = np.linspace(0.0, 1.0, 7)
+    walls = np.full((len(fractions), 2), np.nan)
+    for i, fraction in enumerate(fractions):
+        station = (fraction - 0.5) * 0.8 * length
+        offsets = v[np.abs(u - station) < length / 16]
+        if len(offsets) >= 20:
+            left, right = np.quantile(offsets, (0.2, 0.8))
+            if right - left > 0.5 * width:
+                walls[i] = (left, right)
+
+    # Compare each side to its own chord so a straight taper does not look like a bend.
+    chord = walls[0] + fractions[1:-1, None] * (walls[-1] - walls[0])
+    shift = walls[1:-1] - chord
+    common = np.where(shift[:, 0] * shift[:, 1] > 0, np.min(np.abs(shift), axis=1), 0.0)
+    return float(np.sort(common)[-2])
+
+
 def _detect_frame(
     xyz: np.ndarray,
-    ground: Plane,
+    depth_below: np.ndarray,
     rng: np.random.Generator,
     sigma_g: float,
-) -> tuple[TrenchFrame, float, float, float, float, float]:
+) -> tuple[TrenchFrame, float, float, float, float, float, float]:
     """Use the legacy detect_trench for accuracy;
-    return (frame, length, width, floor_z, ground_z_centre, wall_sigma)."""
+    return (frame, length, width, floor_z, ground_z_centre, wall_sigma, wall_bow)."""
     try:
         trench = detect_trench(LegacyCloud(points=xyz), seed=int(rng.integers(0, 2**31)))
     except ValueError as exc:
@@ -251,25 +271,26 @@ def _detect_frame(
     # Estimate wall sigma from mid-height wall points
     u_all = (xyz[:, :2] - origin_xy) @ ax
     v_all = (xyz[:, :2] - origin_xy) @ lat
-    depth_below = -(ground.signed_distance(xyz))
-    in_f = (np.abs(u_all) <= length / 2 + 0.1) & (np.abs(v_all) <= width / 2 + 0.1)
-    local_d = depth_below[in_f]
-    z_frac = np.where(local_d > 0.05, (xyz[in_f, 2] - floor_z) / local_d, -1.0)
-    wall_xy = xyz[in_f][(z_frac >= 0.3) & (z_frac <= 0.7), :2]
+    height = xyz[:, 2] - floor_z
+    mid_wall = (depth_below > 0.05) & (height >= 0.3 * depth_below) & (height <= 0.7 * depth_below)
+    wall_fit = mid_wall & (np.abs(u_all) <= length / 2 + 0.1) & (np.abs(v_all) <= width / 2 + 0.1)
     wall_sigma = sigma_g
-    if len(wall_xy) >= 20:
-        _, _, ws = _robust_line((wall_xy - origin_xy) @ ax, (wall_xy - origin_xy) @ lat)
+    if np.count_nonzero(wall_fit) >= 20:
+        _, _, ws = _robust_line(u_all[wall_fit], v_all[wall_fit])
         wall_sigma = max(ws, 1e-4)
-    return frame, length, width, floor_z, ground_z_centre, wall_sigma
+    wall_scan = mid_wall & (np.abs(v_all) < 1.5 * width)
+    bow = _wall_bow(u_all[wall_scan], v_all[wall_scan], length, width)
+    return frame, length, width, floor_z, ground_z_centre, wall_sigma, bow
 
 
 def _segment(
     xyz: np.ndarray,
+    suv: np.ndarray,
     frame: TrenchFrame,
     length: float,
     width: float,
     floor_z: float,
-    ground: Plane,
+    depth_below: np.ndarray,
     sigma_g: float,
     wall_sigma: float,
 ) -> np.ndarray:
@@ -280,11 +301,9 @@ def _segment(
     margin = max(0.02, 3.0 * wall_sigma)
     wall_band = max(0.12, 3.0 * wall_sigma)
 
-    depth_below = -(ground.signed_distance(xyz))
-    suv = frame.to_frame(xyz)
     inside = (np.abs(suv[:, 0]) <= length / 2 + margin) & (np.abs(suv[:, 1]) <= width / 2 + margin)
 
-    on_ground = (np.abs(ground.signed_distance(xyz)) < thr_g) & ~inside
+    on_ground = (np.abs(depth_below) < thr_g) & ~inside
     labels[on_ground] = Label.GROUND
 
     deep = depth_below > thr_dep
@@ -311,6 +330,7 @@ def _segment(
 
 def _measure_geometry(
     xyz: np.ndarray,
+    suv: np.ndarray,
     labels: np.ndarray,
     frame: TrenchFrame,
     length: float,
@@ -320,7 +340,6 @@ def _measure_geometry(
     config: AnalysisConfig,
     wall_sigma: float,
 ) -> TrenchGeometry:
-    suv = frame.to_frame(xyz)
     step = config.profile_step
     n_st = max(2, round(length / step) + 1)
     stations = np.linspace(0.0, length, n_st)
@@ -521,6 +540,7 @@ def _make_outline(frame: TrenchFrame, length: float, width: float, ground: Plane
 
 def _detect_utilities(
     xyz: np.ndarray,
+    suv: np.ndarray,
     labels: np.ndarray,
     frame: TrenchFrame,
     length: float,
@@ -532,7 +552,6 @@ def _detect_utilities(
     rng: np.random.Generator,
 ) -> tuple[list[Utility], np.ndarray]:
     labels = labels.copy()
-    suv = frame.to_frame(xyz)
     # Inset from walls so wall points don't contaminate the floor-layer estimation
     # in the legacy pipe detector. Include floor points (z > floor_z - 0.05) so
     # _floor_layer finds a tight, unbiased floor offset.
@@ -877,9 +896,10 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
         raise
     t1 = _tick("ground", t1)
 
+    depth_below = -ground.signed_distance(xyz)
     sigma_g = float(
         np.clip(
-            1.4826 * np.median(np.abs(ground.signed_distance(xyz))),
+            1.4826 * np.median(np.abs(depth_below)),
             0.002,
             0.05,
         )
@@ -887,15 +907,16 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
 
     # Frame
     try:
-        frame, length, width, floor_z, ground_z_centre, wall_sigma = _detect_frame(
-            xyz, ground, rng, sigma_g
+        frame, length, width, floor_z, ground_z_centre, wall_sigma, wall_bow = _detect_frame(
+            xyz, depth_below, rng, sigma_g
         )
     except AnalysisError:
         raise
     t1 = _tick("frame", t1)
 
     # Segment
-    labels_sub = _segment(xyz, frame, length, width, floor_z, ground, sigma_g, wall_sigma)
+    suv = frame.to_frame(xyz)
+    labels_sub = _segment(xyz, suv, frame, length, width, floor_z, depth_below, sigma_g, wall_sigma)
     t1 = _tick("segment", t1)
 
     # Utilities run BEFORE geometry: the pipe neighbourhoods they relabel are not
@@ -903,13 +924,13 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     # (and hence depth and volume) upward by the lower pipe arc inside the floor
     # window.
     utilities, labels_sub = _detect_utilities(
-        xyz, labels_sub, frame, length, width, floor_z, ground_z_centre, ground, config, rng
+        xyz, suv, labels_sub, frame, length, width, floor_z, ground_z_centre, ground, config, rng
     )
     t1 = _tick("utilities", t1)
 
     # Geometry
     geom = _measure_geometry(
-        xyz, labels_sub, frame, length, width, floor_z, ground, config, wall_sigma
+        xyz, suv, labels_sub, frame, length, width, floor_z, ground, config, wall_sigma
     )
     t1 = _tick("geometry", t1)
 
@@ -926,6 +947,19 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     t1 = _tick("cloud_summary", t1)
 
     qa = _run_qa(geom, utilities, cloud_summary, config.qa)
+    if wall_bow > _STRAIGHT_AXIS_TOL_M:
+        qa.append(
+            QACheck(
+                "geometry.straight_axis",
+                "Straight-axis fit",
+                Status.WARN,
+                wall_bow,
+                f"≤ {_STRAIGHT_AXIS_TOL_M:.2f} m",
+                "m",
+                "Both walls deviate from a straight alignment. Treat the dimensions and fitted "
+                "utilities as approximate.",
+            )
+        )
     _tick("qa", t1)
 
     timings["total"] = (time.perf_counter() - t0) * 1000

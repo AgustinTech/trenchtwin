@@ -86,6 +86,12 @@ In a completed analysis, `utilities[].cover` is the vertical distance in metres 
 crown and the fitted ground plane at the reported pipe axis point. The cover QA check uses that
 same point measurement. Re-run analysis to apply this calculation to an existing scan.
 
+The geometry and pipe fits use a single straight trench axis. The optional `geometry.straight_axis`
+QA warning reports shared lateral deviation of both walls from their respective chords. It is
+emitted when the deviation exceeds 0.10 m at two or more sampled interior stations with usable
+wall evidence. Its absence does not certify straightness, especially if either wall is occluded.
+When present, treat the dimensions and fitted utilities as approximate.
+
 ### Export names
 
 | `name` | Content-Type | Content |

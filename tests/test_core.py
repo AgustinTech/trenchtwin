@@ -6,7 +6,7 @@ import pytest
 from trenchtwin.config import AnalysisConfig, QAConfig
 from trenchtwin.core import analyze
 from trenchtwin.model import Label, PointCloud, Status
-from trenchtwin.synthetic import TILT_AZIMUTH_DEG, generate_trench
+from trenchtwin.synthetic import TILT_AZIMUTH_DEG, generate_trench, to_trench_frame
 
 
 @pytest.mark.parametrize("yaw", [0.0, 91.0, 163.0])
@@ -67,6 +67,28 @@ def test_empty_trench_does_not_certify_utility_completeness():
     assert not result.utilities
     check = next(q for q in result.qa if q.id == "utilities.detected")
     assert check.status == Status.WARN
+
+
+@pytest.mark.parametrize(
+    ("radius", "yaw", "seed", "warned"),
+    [(None, 0.0, 3, False), (80.0, 37.0, 8, False), (25.0, 0.0, 3, True), (-13.0, 37.0, 8, True)],
+)
+def test_curved_trench_warns_when_a_straight_axis_cannot_follow_both_walls(
+    radius, yaw, seed, warned
+):
+    cloud, truth = generate_trench(
+        length=9.0, width=1.0, depth=1.4, noise_std=0.006, yaw_deg=yaw, seed=seed, pipes=[]
+    )
+    if radius is not None:
+        # Bend the sampled scene around an arc. Only the new points reach the analyser.
+        u, v, _ = to_trench_frame(cloud.xyz, truth).T
+        angle = u / radius
+        du = (radius - v) * np.sin(angle) - u
+        dv = radius - (radius - v) * np.cos(angle) - v
+        cloud = PointCloud(cloud.xyz + du[:, None] * truth["axis"] + dv[:, None] * truth["lateral"])
+
+    checks = {check.id: check.status for check in analyze(cloud).qa}
+    assert checks.get("geometry.straight_axis") == (Status.WARN if warned else None)
 
 
 @pytest.mark.parametrize("yaw", [0.0, 37.0])
