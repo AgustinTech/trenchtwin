@@ -49,8 +49,8 @@ class AnalysisError(ValueError):
 def _voxel_downsample(xyz: np.ndarray, voxel: float, rng: np.random.Generator) -> np.ndarray:
     """One representative point per voxel (first point in array order wins).
 
-    Vectorised: integer voxel keys are sorted once with a single-key stable
-    argsort, each voxel group is contiguous, and its first member is kept.
+    A bounded lookup table keeps the first index per voxel on dense grids. Sparse
+    grids use a stable key sort. Both return representatives in voxel-key order.
 
     The representative is deliberately *unbiased* in z: picking the highest point
     of each voxel shifts every surface up by the expected maximum of the
@@ -63,13 +63,21 @@ def _voxel_downsample(xyz: np.ndarray, voxel: float, rng: np.random.Generator) -
     # Build each integer axis separately to avoid full XYZ-sized float temporaries.
     ix, iy, iz = (np.floor((axis - axis.min()) / voxel).astype(np.int64) for axis in xyz.T)
     nx, ny, nz = (int(axis.max()) + 1 for axis in (ix, iy, iz))
-    if nx * ny * nz > 2**62:  # linear key would overflow int64: fall back to lexsort
+    cells = nx * ny * nz
+    if cells > 2**62:  # linear key would overflow int64: fall back to lexsort
         order = np.lexsort((xyz[:, 2], iz, iy, ix))
         ijk_s = np.column_stack((ix[order], iy[order], iz[order]))
         diff = np.any(ijk_s[1:] != ijk_s[:-1], axis=1)
         ends = np.concatenate([np.flatnonzero(diff) + 1, [len(order)]])
         return order[ends - 1].astype(np.intp)
     key = (ix * ny + iy) * nz + iz
+    n_points = len(xyz)
+    # Limit the lookup table to 64 MB and skip it for sparsely occupied grids.
+    if cells <= min(16_000_000, 4 * n_points) and n_points <= np.iinfo(np.int32).max:
+        first = np.full(cells, n_points, dtype=np.int32)
+        np.minimum.at(first, key, np.arange(n_points, dtype=np.int32))
+        return first[first < n_points].astype(np.intp)
+
     order = np.argsort(key, kind="stable")
     key_s = key[order]
     newseg = np.empty(len(order), dtype=bool)

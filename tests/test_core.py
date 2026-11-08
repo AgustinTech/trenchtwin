@@ -5,6 +5,7 @@ import pytest
 
 from trenchtwin.config import AnalysisConfig, QAConfig
 from trenchtwin.core import analyze
+from trenchtwin.core._pipeline import _voxel_downsample
 from trenchtwin.model import Label, PointCloud, Status
 from trenchtwin.synthetic import (
     LABEL_FLOOR,
@@ -14,6 +15,14 @@ from trenchtwin.synthetic import (
     generate_trench_labeled,
     to_trench_frame,
 )
+
+
+@pytest.mark.parametrize("far_voxel", [2.0, 100_000.0])
+def test_voxel_downsampling_preserves_first_indices_and_key_order(far_voxel):
+    # A compact grid uses the lookup table. A widely spaced grid uses the stable sort.
+    xyz = np.zeros((6, 3))
+    xyz[:, 0] = [far_voxel + 0.8, 0.7, far_voxel + 0.1, 1.6, 0.0, 1.2]
+    np.testing.assert_array_equal(_voxel_downsample(xyz, 1.0, np.random.default_rng(0)), [1, 3, 0])
 
 
 @pytest.mark.parametrize("yaw", [0.0, 91.0, 163.0])
