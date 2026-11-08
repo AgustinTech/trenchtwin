@@ -224,6 +224,22 @@ def test_index_declares_inline_favicon(client: TestClient) -> None:
     assert re.search(r'<link rel="icon" href="data:image/svg\+xml', html)
 
 
+def test_surface_is_served_only_for_completed_scans(client: TestClient) -> None:
+    scan_id = "abcdef0123"
+    url = f"/api/scans/{scan_id}/surface.ply"
+    assert client.get(url).status_code == 404
+    store.save_meta(scan_id, {"id": scan_id, "status": "processing"})
+    surface = store.scan_dir(scan_id) / "surface.ply"
+    ply = b"ply\nformat binary_little_endian 1.0\nend_header\n"
+    surface.write_bytes(ply)
+    assert client.get(url).status_code == 404
+    store.save_meta(scan_id, {"id": scan_id, "status": "done"})
+    assert client.get(f"/api/scans/{scan_id}").json()["has_surface"] is True
+    assert client.get(url).content == ply
+    surface.unlink()
+    assert client.get(url).status_code == 404
+
+
 @pytest.mark.parametrize("url", ["/", "/styles.css", "/js/app.js"])
 def test_viewer_assets_revalidate_on_reload(client: TestClient, url: str) -> None:
     first = client.get(url)

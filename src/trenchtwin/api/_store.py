@@ -46,6 +46,23 @@ def scan_dir(scan_id: str) -> Path:
     return _scans_dir() / scan_id
 
 
+MAX_SURFACE_BYTES = 64 * 1024 * 1024
+
+
+def available_surface(scan_id: str) -> Path | None:
+    path = scan_dir(scan_id) / "surface.ply"
+    try:
+        if (
+            path.is_file()
+            and not path.is_symlink()
+            and 0 < path.stat().st_size <= MAX_SURFACE_BYTES
+        ):
+            return path
+    except FileNotFoundError:
+        pass
+    return None
+
+
 def _atomic_write(path: Path, data: bytes | str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.parent / (path.name + ".tmp")

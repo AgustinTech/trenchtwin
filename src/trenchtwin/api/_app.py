@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.types import Scope
@@ -397,7 +397,17 @@ def create_app() -> FastAPI:
             analysis_data = store.load_analysis_json(scan_id)
             if analysis_data:
                 meta["analysis"] = analysis_data
+            meta["has_surface"] = store.available_surface(scan_id) is not None
         return meta
+
+    @app.get("/api/scans/{scan_id}/surface.ply")
+    async def get_surface(scan_id: str) -> FileResponse:
+        meta = store.load_meta(scan_id) if store.valid_id(scan_id) else None
+        if meta and meta.get("status") == "done":
+            path = store.available_surface(scan_id)
+            if path:
+                return FileResponse(path, media_type="application/octet-stream")
+        raise _err("surface_not_found", "No surface is available for this scan.", 404)
 
     @app.delete("/api/scans/{scan_id}", status_code=204)
     async def delete_scan(scan_id: str) -> None:

@@ -78,6 +78,7 @@ control points have no `georef` member in the summary and `"georef": null` in th
 | DELETE | `/api/scans/{id}` | `204`. |
 | POST | `/api/scans/{id}/analyze` | Re-run analysis with a new partial config (JSON body, same shape as `config`); a georeference from the upload is kept. → `202` summary. |
 | GET | `/api/scans/{id}/points` | Binary point buffer for the viewer (see below). Query: `max_points` (default 1 000 000, max 5 000 000). |
+| GET | `/api/scans/{id}/surface.ply` | Optional colourised triangular mesh in the same local metres as the point buffer. Completed scan details include `has_surface`. Returns 404 if the mesh is unavailable. |
 | GET | `/api/scans/{id}/section` | Cross-section at an arbitrary station. Query: `station` (m), `half_width` (m, default 0.05; currently accepted but not used by the handler). Returns the stored cross-section closest to `station` → `{"station", "points": [[offset, z], …], "ground_z", "floor_z", "top_width", "bottom_width", "depth", "utilities": [{"id", "offset", "z", "radius"}]}` in LOCAL coordinates (same as `CrossSection`), utilities with a station within 2 m of the requested one, with their circle centre in section coordinates. |
 | GET | `/api/scans/{id}/exports/{name}` | Downloads, `Content-Disposition: attachment` with a filename derived from the scan name. |
 
