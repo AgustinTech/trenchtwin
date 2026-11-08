@@ -102,11 +102,21 @@ function resolvedTheme() {
   return S.themeSetting === 'dark' || (S.themeSetting === 'auto' && darkMq.matches) ? 'dark' : 'light';
 }
 
+function syncViewerAppearance() {
+  const lightChrome = S.view === 'home' || !S.prepared || S.capture;
+  document.body.classList.toggle('light-chrome', lightChrome);
+  const color = S.view === 'home' ? '#F8F8FA'
+    : lightChrome ? '#EEF0EF'
+      : resolvedTheme() === 'dark' ? '#000000' : '#F2F2F7';
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta.content !== color) meta.content = color;
+}
+
 function applyTheme() {
   const root = document.documentElement;
   if (S.themeSetting === 'auto') delete root.dataset.theme; else root.dataset.theme = S.themeSetting;
   const t = resolvedTheme();
-  document.querySelector('meta[name="theme-color"]').content = t === 'dark' ? '#000000' : '#F2F2F7';
+  syncViewerAppearance();
   scene?.setTheme(t);
   panels.setTheme();
   home.setTheme();
@@ -183,8 +193,8 @@ function renderHeader() {
 
 function renderLegend() {
   const el = $('legend');
-  el.hidden = !S.analysis;
-  if (!S.analysis) { el.replaceChildren(); return; }
+  el.hidden = !S.analysis || !S.prepared;
+  if (el.hidden) { el.replaceChildren(); return; }
   if (S.capture) {
     if (S.surface && !S.measuring) {
       el.textContent = S.surfaceFaces ? `Reconstructed surface · ${fmtInt(S.surfaceFaces)} triangles` : 'Loading reconstructed surface…';
@@ -362,6 +372,7 @@ function syncSceneModes() {
     ? 'A surface reconstructed from nearby samples and their recorded colours. Measure uses the original points.'
     : 'Inspect the excavation from any angle. Switch to Analysis for fitted geometry and quality checks.';
   scanEl.classList.toggle('capture-mode', S.capture);
+  syncViewerAppearance();
   scanEl.classList.toggle('surface-view', S.capture && S.surface && !!S.surfaceFaces && !S.measuring);
   syncScanPreview();
 }
@@ -600,6 +611,7 @@ async function openScanView(id, { animate, focus }) {
   const token = ++S.token;
   resetScanState();
   S.view = 'scan';
+  syncViewerAppearance();
   S.scanId = id;
   S.meta = home.summary(id) || { id, name: '' };
   S.dataReady = deferred();
@@ -664,6 +676,7 @@ async function closeScanView({ animate }) {
   scene?.clearScan();
   resetScanState();
   S.view = 'home';
+  syncViewerAppearance();
   S.scanId = null;
   document.body.classList.remove('in-scan');
   home.setInert(false);

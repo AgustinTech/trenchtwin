@@ -729,7 +729,7 @@ export class TrenchScene {
   }
 
   setBackdrop() {
-    const bg = this.capture ? CAPTURE_BG : this.palette.bg;
+    const bg = this.capture || !this.content ? CAPTURE_BG : this.palette.bg;
     this.scene.background = new THREE.Color(bg);
     this.renderer.setClearColor(bg);
     this.content?.shared.uBg.value.set(bg);
@@ -782,6 +782,7 @@ export class TrenchScene {
     this.model = null;
     this.capture = false;
     this.surfaceMode = false;
+    this.setBackdrop();
     this.pickCache = null;
     this.revealState = 'idle';
     this.setMoved(false);

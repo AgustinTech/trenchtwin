@@ -646,10 +646,10 @@ test('card ↔ full screen: cover scale and transform map the area onto the card
 
 test('import sentence lists formats best first and the size in plain units', () => {
   assert.equal(importSentence({ formats: ['.xyz', '.txt', '.csv', '.pts', '.ply', '.las', '.laz', '.obj'], max_upload_mb: 2048 }),
-    'PLY, LAS, LAZ, OBJ, XYZ, TXT, CSV or PTS, up to 2 GB.');
-  assert.equal(importSentence({ formats: ['.xyz'], max_upload_mb: 500 }), 'XYZ, up to 500 MB.');
-  assert.equal(importSentence({ formats: ['.ply', '.foo'], max_upload_mb: 1536 }), 'PLY or FOO, up to 1.5 GB.');
-  assert.match(importSentence(null), /^PLY, .* or PTS, up to 2 GB\.$/);
+    'PLY, LAS, LAZ, OBJ, XYZ, TXT, CSV or PTS, up to 2\u00a0GB.');
+  assert.equal(importSentence({ formats: ['.xyz'], max_upload_mb: 500 }), 'XYZ, up to 500\u00a0MB.');
+  assert.equal(importSentence({ formats: ['.ply', '.foo'], max_upload_mb: 1536 }), 'PLY or FOO, up to 1.5\u00a0GB.');
+  assert.match(importSentence(null), /^PLY, .* or PTS, up to 2\u00a0GB\.$/);
   assert.equal(thumbKey({ id: 'abcdef0123', created_at: 'T' }, 'dark'), 'abcdef0123|T|dark|t4');
   assert.equal(thumbKey({ id: 'abcdef0123', created_at: 'T' }, 'whatever'), 'abcdef0123|T|light|t4');
 });

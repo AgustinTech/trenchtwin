@@ -23,8 +23,9 @@ conditional responses with ETags.
 | Exports | **Export** opens the downloads for the selected scan. See [api.md](api.md#export-names) for the formats. |
 
 The viewer uses a side inspector at 900 px and wider and a bottom sheet at narrower widths.
-The home page and RGB presentation use a light palette. The analysis inspector follows the
-system until you choose a theme. Open **View options** for keyboard shortcuts.
+The home page, scan loading, and RGB presentation share a light palette across the viewer
+and dialogs. The analysis inspector follows the system until you choose a theme. Open
+**View options** for keyboard shortcuts.
 
 ## Build a surface
 

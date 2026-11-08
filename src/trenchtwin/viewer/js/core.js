@@ -1059,7 +1059,7 @@ export function importSentence(limits = DEFAULT_LIMITS) {
   const names = formats.map((f) => f.replace(/^\./, '').toUpperCase());
   const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names[names.length - 1]}` : names[0] || '';
   const mb = isNum(limits?.max_upload_mb) && limits.max_upload_mb > 0 ? limits.max_upload_mb : DEFAULT_LIMITS.max_upload_mb;
-  const size = mb >= 1024 ? `${Number((mb / 1024).toFixed(1))} GB` : `${Math.round(mb)} MB`;
+  const size = mb >= 1024 ? `${Number((mb / 1024).toFixed(1))}\u00a0GB` : `${Math.round(mb)}\u00a0MB`;
   return `${list}, up to ${size}.`;
 }
 

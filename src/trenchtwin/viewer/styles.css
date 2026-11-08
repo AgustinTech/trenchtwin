@@ -802,6 +802,33 @@ button.row:focus-visible, a.row:focus-visible, .row[role="button"]:focus-visible
   user-select: none;
   -webkit-touch-callout: none;
 }
+body.light-chrome {
+  color-scheme: light;
+  --bg: #F8F8FA;
+  --scene-bg: #EEF0EF;
+  --material: rgba(249, 250, 249, .96);
+  --material-thin: #FAFBFA;
+  --surface: #FFFFFF;
+  --surface-2: #F9FAF9;
+  --text: #202224;
+  --text-2: #525955;
+  --text-3: #808782;
+  --separator: #D8DDDA;
+  --fill: rgba(35, 49, 44, .08);
+  --fill-2: rgba(35, 49, 44, .14);
+  --accent: #518F82;
+  --accent-text: #245B56;
+  --accent-fill: #253130;
+  --on-accent: #FFFFFF;
+  --accent-edge: #245B56;
+  --focus: #245B56;
+  --fail: #A32922;
+  --warn: #6F5200;
+  --pass: #206B34;
+  --shadow-float: 0 2px 8px rgba(24, 45, 40, .08);
+  --shadow-sheet: 0 -6px 24px rgba(24, 45, 40, .10);
+  color: var(--text);
+}
 #scan.closing #gl, #scan.closing #labels, #scan.closing #crosshair { visibility: hidden; }
 #gl {
   position: absolute;
@@ -980,15 +1007,15 @@ button.row:focus-visible, a.row:focus-visible, .row[role="button"]:focus-visible
   font: 500 12px/1.4 var(--font);
   pointer-events: none;
 }
-.capture-mode :is(.float-top .fab, .scene-modes, #btn-detail, #btn-scan-preview, #btn-reset, #scene-gesture) {
-  --focus: #245B56;
-  background: #FAFBFA;
+.light-chrome :is(.float-top .fab, .scene-modes, #btn-detail, #btn-scan-preview, #btn-reset, #scene-gesture, .capsule) {
+  background: var(--material-thin);
   color: #253130;
   border: 1px solid #D4DDDA;
   box-shadow: 0 2px 8px rgba(24, 45, 40, .08);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
+.light-chrome .float-top .fab:disabled { color: var(--text-3); }
 .capture-mode .scene-modes button { color: #43504E; }
 .capture-mode .scene-modes button[aria-pressed="true"],
 .capture-mode #btn-detail[aria-pressed="true"],
@@ -996,7 +1023,7 @@ button.row:focus-visible, a.row:focus-visible, .row[role="button"]:focus-visible
 #btn-detail:disabled { opacity: .65; }
 @media (hover: hover) and (pointer: fine) {
   .float-top .fab:hover:not(:disabled):not([aria-pressed="true"]) { background: var(--surface); }
-  .capture-mode .float-top .fab:hover:not(:disabled):not([aria-pressed="true"]) { background: #E4EBE8; }
+  .light-chrome .float-top .fab:hover:not(:disabled):not([aria-pressed="true"]) { background: #E4EBE8; }
 }
 /* Reset view rides on the sheet's top edge (app.js moves the wrapper with the sheet). */
 #reset-wrap {
@@ -1162,18 +1189,6 @@ button.row-button .icon-chevronRight { margin-left: auto; color: var(--text-2); 
 }
 .legend-item { display: inline-flex; align-items: center; gap: 5px; flex: none; }
 .capture-mode .legend { margin-top: 4px; white-space: normal; }
-.capture-mode #sheet {
-  --material: rgba(249, 250, 249, .96);
-  --surface: #FFFFFF;
-  --text: #202224;
-  --text-2: #525955;
-  --separator: #D8DDDA;
-  --fail: #A32922;
-  --warn: #6F5200;
-  --pass: #206B34;
-  --focus: #245B56;
-  color: var(--text);
-}
 .legend-sep { flex: none; }
 .legend-ramp {
   display: inline-block;
@@ -1196,7 +1211,6 @@ button.row-button .icon-chevronRight { margin-left: auto; color: var(--text-2); 
     transform: translate3d(100%, 0, 0);
     touch-action: auto;
   }
-  :root:not([data-theme="light"]) #sheet { background: var(--surface-2); }
   #grabber { display: none; }
   .page, #sheet[data-detent] .page.current { overflow-y: auto; touch-action: auto; }
   .page-head { padding: calc(20px + var(--safe-t)) 16px 4px; }
@@ -1204,10 +1218,10 @@ button.row-button .icon-chevronRight { margin-left: auto; color: var(--text-2); 
 }
 /* Inspector in dark: groups on a darker panel read better. */
 @media (min-width: 900px) and (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) #sheet { background: #000000; }
+  :root:not([data-theme="light"]) body:not(.light-chrome) #sheet { background: #000000; }
 }
 @media (min-width: 900px) {
-  :root[data-theme="dark"] #sheet { background: #000000; }
+  :root[data-theme="dark"] body:not(.light-chrome) #sheet { background: #000000; }
 }
 
 /* ── modal sheets: import, export, help ─────────────────────────────────── */
