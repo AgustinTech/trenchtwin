@@ -5,7 +5,7 @@
 //  2. A JS spring ticker (one shared rAF that stops when idle) for values CSS
 //     cannot animate: the camera, shader uniforms, the section station, count-up.
 // The spring maths is pure and unit tested in core.js.
-import { cssLinear, easeOutCubic, springCurve, springParams, springStep } from './core.js';
+import { cssLinear, springCurve, springParams, springStep } from './core.js';
 
 export const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -14,7 +14,6 @@ export const TOKENS = Object.freeze({
   smooth: Object.freeze({ duration: 0.5, bounce: 0 }),
   camera: Object.freeze({ duration: 0.6, bounce: 0 }),
   press: Object.freeze({ duration: 0.2, bounce: 0, scale: 0.97 }),
-  countUp: 0.6,
   stagger: 0.04,
   staggerMax: 5,
   fade: 0.15,
@@ -217,24 +216,6 @@ export class Spring {
     this.goal = goal;
     return new Promise((res) => { this.resolve = res; });
   }
-}
-
-/** Count a figure up from 0 (count-up token, ease-out); the final text is exactly format(to). */
-export function countUp(el, to, format, { delay = 0 } = {}) {
-  if (!el) return;
-  if (reducedMotion.matches || !Number.isFinite(to)) { el.textContent = format(to); return; }
-  const ms = TOKENS.countUp * 1000;
-  let t0 = null;
-  running++;
-  el.textContent = format(0);
-  onFrame((now) => {
-    if (t0 === null) t0 = now + delay;
-    const t = (now - t0) / ms;
-    if (t < 0) return true;
-    if (t >= 1 || !el.isConnected) { el.textContent = format(to); running--; return false; }
-    el.textContent = format(to * easeOutCubic(t));
-    return true;
-  });
 }
 
 /** Elements enter one after another (40 ms apart, at most five steps; the rest enter with the fifth). */

@@ -19,30 +19,69 @@
     document.querySelector('meta[name="theme-color"]').content = dark ? '#000000' : '#F2F2F7';
   })();
 </script>
-<link rel="stylesheet" href="./styles.css">
-<link rel="stylesheet" href="./scene.css">
+<link rel="stylesheet" href="./styles.css?v=capture">
+<link rel="stylesheet" href="./scene.css?v=capture">
 <link rel="stylesheet" href="./panels.css">
 <script type="importmap">
 {
   "imports": {
     "three": "./vendor/three/three.module.min.js",
-    "three/addons/": "./vendor/three/addons/"
+    "three/addons/": "./vendor/three/addons/",
+    "./js/core.js": "./js/core.js?v=capture",
+    "./js/home.js": "./js/home.js?v=capture",
+    "./js/motion.js": "./js/motion.js?v=capture",
+    "./js/scene.js": "./js/scene.js?v=capture",
+    "./js/sheet.js": "./js/sheet.js?v=capture",
+    "./js/ui.js": "./js/ui.js?v=capture"
   }
 }
 </script>
-<script type="module" src="./js/app.js"></script>
+<script type="module" src="./js/app.js?v=capture"></script>
 </head>
 <body>
 
 <div id="home">
   <header id="home-bar">
-    <span class="bar-title" aria-hidden="true">Scans</span>
-    <button type="button" class="btn-text" id="btn-import" aria-haspopup="dialog" aria-keyshortcuts="U">Import</button>
+    <div class="wordmark"><span class="brand-mark" aria-hidden="true"></span>TrenchTwin</div>
+    <button type="button" class="btn-text" id="btn-import" aria-haspopup="dialog" aria-keyshortcuts="U">Import scan</button>
   </header>
   <main id="home-scroll">
-    <h1 class="large-title">Scans</h1>
+    <div class="welcome">
+      <div class="welcome-copy">
+        <p class="eyebrow">Utility trench inspection</p>
+        <h1>Inspect the trench in 3D.</h1>
+        <p class="welcome-description">Rotate point clouds, inspect cross-sections and export trench geometry.</p>
+        <div class="welcome-actions">
+          <button type="button" class="btn-filled auto" id="btn-home-demo">Explore demo</button>
+        </div>
+        <p class="welcome-note">Synthetic demo · no file needed</p>
+      </div>
+      <figure class="welcome-figure">
+        <div class="welcome-preview">
+          <p id="feature-empty">Import a point cloud to see it here.</p>
+          <img id="feature-image" alt="" width="960" height="600" hidden>
+        </div>
+        <figcaption>
+          <span id="feature-name">Scan preview</span>
+          <a id="feature-link" class="btn-text" hidden>Open 3D view</a>
+        </figcaption>
+      </figure>
+    </div>
+    <div class="library-heading">
+      <h2>Scan library</h2>
+      <span id="scan-count" class="eyebrow" hidden></span>
+    </div>
     <div id="scan-grid" role="list" aria-label="Scans"></div>
     <div id="home-state" class="home-state" hidden></div>
+    <section class="workflow" aria-labelledby="workflow-title">
+      <h2 id="workflow-title">From scan to deliverable</h2>
+      <ol>
+        <li><span class="eyebrow">01</span><strong>Import</strong><p>Open a point cloud from your capture tool.</p></li>
+        <li><span class="eyebrow">02</span><strong>Inspect</strong><p>Orbit the cloud and view its original colours.</p></li>
+        <li><span class="eyebrow">03</span><strong>Verify</strong><p>Review cross-sections, measurements and quality checks.</p></li>
+        <li><span class="eyebrow">04</span><strong>Export</strong><p>Download DXF, GeoJSON or the analysis report.</p></li>
+      </ol>
+    </section>
   </main>
 </div>
 
@@ -62,14 +101,20 @@
   <div id="failure" class="failure-card" role="alert" hidden></div>
 
   <div class="float-top" id="float-top">
-    <button type="button" class="fab" id="btn-back" aria-label="Scans"></button>
-    <div class="float-group">
+    <button type="button" class="fab tool-button" id="btn-back" aria-label="Scans"></button>
+    <div class="float-group" role="group" aria-label="Inspection tools">
       <button type="button" class="fab" id="btn-measure" aria-label="Measure" aria-pressed="false" aria-keyshortcuts="M"></button>
+      <button type="button" class="fab" id="btn-section" aria-label="Cross-section" aria-keyshortcuts="S" aria-controls="slot-section" disabled></button>
       <button type="button" class="fab" id="btn-view" aria-label="View options" aria-haspopup="dialog" aria-expanded="false" aria-controls="view-popover"></button>
       <button type="button" class="fab" id="btn-export" aria-label="Export" aria-haspopup="dialog"></button>
     </div>
   </div>
+  <div id="scene-modes" class="scene-modes" role="group" aria-label="3D display mode" hidden>
+    <button type="button" id="mode-capture" aria-pressed="true">Capture</button>
+    <button type="button" id="mode-analysis" aria-pressed="false">Analysis</button>
+  </div>
   <div id="measure-hint" class="capsule" role="status" hidden></div>
+  <p id="scene-gesture" aria-hidden="true" hidden></p>
   <div id="reset-wrap"><button type="button" class="fab" id="btn-reset" aria-label="Reset view" aria-keyshortcuts="R" hidden></button></div>
   <div id="tip" class="tip" role="note" hidden></div>
   <div id="view-popover" class="popover" role="dialog" aria-label="View options" hidden></div>
@@ -81,12 +126,15 @@
         <div class="page-head">
           <div class="sheet-header">
             <h2 id="sheet-title" tabindex="-1"></h2>
-            <span id="sheet-badge"></span>
+            <button type="button" id="sheet-badge" aria-controls="slot-checks" disabled></button>
           </div>
-          <div id="figures" class="figures"></div>
+          <div id="figures" class="figures" hidden></div>
           <p id="legend" class="legend"></p>
         </div>
         <div class="page-body">
+          <div id="capture-info">
+            <p>Inspect the excavation from any angle. Switch to Analysis for fitted geometry, cross-sections and quality checks.</p>
+          </div>
           <div id="slot-section"></div>
           <div id="slot-trench"></div>
           <div id="slot-distances"></div>

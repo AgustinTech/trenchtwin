@@ -474,7 +474,7 @@ export class ViewOptions {
   render() {
     const s = this.state();
     const sub = (text) => h('h3', { class: 'subhead', text });
-    this.colour = this.segmented('Colour', COLOUR_MODES, (m) => this.actions.setColorMode(m));
+    this.colour = this.segmented('Analysis colour', COLOUR_MODES, (m) => this.actions.setColorMode(m));
     this.noRgb = h('p', { class: 'footnote vo-note', text: 'This scan has no colour' });
     this.classes = h('div', { class: 'group' });
     this.size = h('input', {
@@ -490,9 +490,9 @@ export class ViewOptions {
         h('span', { class: 'row-label', text: 'Keyboard shortcuts' }), icon('chevronRight', 13, { stroke: 2.5 })));
     }
     this.el.replaceChildren(h('div', { class: 'view-options' },
-      sub('Colour'), h('div', { class: 'group seg-group' }, this.colour), this.noRgb,
-      sub('Show'), h('div', { class: 'group' }, LAYERS.map(([key, label]) => this.switchRow(label, key, (on) => this.actions.setLayer(key, on)))),
-      this.classesTitle = sub('Point classes'), this.classes,
+      sub('Analysis colour'), h('div', { class: 'group seg-group' }, this.colour), this.noRgb,
+      sub('Analysis overlays'), h('div', { class: 'group' }, LAYERS.map(([key, label]) => this.switchRow(label, key, (on) => this.actions.setLayer(key, on)))),
+      this.classesTitle = sub('Analysis point classes'), this.classes,
       sub('Point size'), h('div', { class: 'group' }, h('div', { class: 'slider-row' },
         h('div', { class: 'row-head' }, h('span', { class: 'row-label', text: 'Size', 'aria-hidden': 'true' }), this.sizeValue), this.size)),
       sub('Appearance'), h('div', { class: 'group seg-group' }, this.theme),

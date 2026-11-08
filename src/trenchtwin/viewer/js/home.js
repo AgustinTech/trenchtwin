@@ -1,5 +1,4 @@
-// Scans (home): the large title that collapses into a translucent bar, the
-// card grid with real-renderer thumbnails (cached in IndexedDB), polling while
+// Scans (home): the scan library, card thumbnails cached in IndexedDB, polling while
 // a scan is analysed, the empty and error states; the Import sheet with drag &
 // drop and upload progress; and the card ↔ full-screen transition.
 import {
@@ -12,6 +11,7 @@ import { announce, api, badge, h, icon } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
 const THUMB_POINTS = 80000;
+const FEATURE_POINTS = 240000;
 const busy = (s) => s.status === 'queued' || s.status === 'processing';
 const idle = (fn) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 800 }) : setTimeout(fn, 200));
 
@@ -144,31 +144,44 @@ export async function releaseLayer(now = false) {
 // ── Scans ───────────────────────────────────────────────────────────────────
 
 /**
- * @param opts {getScene(): TrenchScene|null, theme(): 'light'|'dark', onOpen(id), onImport(opener), banner}
+ * @param opts {getScene(): TrenchScene|null, theme(): 'light'|'dark', onOpen(id)}
  */
 export function createHome(opts) {
   const grid = $('scan-grid');
   const scroller = $('home-scroll');
   const bar = $('home-bar');
-  const barTitle = bar.querySelector('.bar-title');
-  const title = scroller.querySelector('.large-title');
+  const count = $('scan-count');
   const stateEl = $('home-state');
+  const featureImage = $('feature-image');
+  const featureLink = $('feature-link');
+  const featureName = $('feature-name');
   const S = {
     scans: [], cards: new Map(), analyses: new Map(), loaded: false, pollTimer: 0, error: null,
     urls: new Map(), queue: [], running: null, paused: false, waiters: [], visible: new Set(), failed: new Set(),
   };
 
-  // Large title → compact bar.
-  let ticking = 0;
-  const onScroll = () => {
-    ticking = 0;
-    const y = scroller.scrollTop;
-    const start = title.offsetTop + title.offsetHeight - bar.offsetHeight - 8;
-    const p = Math.min(1, Math.max(0, (y - start) / 10));
-    barTitle.style.opacity = String(p);
-    bar.classList.toggle('scrolled', y > start);
-  };
-  scroller.addEventListener('scroll', () => { if (!ticking) ticking = requestAnimationFrame(onScroll); }, { passive: true });
+  scroller.addEventListener('scroll', () => {
+    bar.classList.toggle('scrolled', scroller.scrollTop > 4);
+  }, { passive: true });
+
+  featureLink.addEventListener('click', (e) => {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    opts.onOpen(featureLink.dataset.id);
+  });
+
+  function renderFeature() {
+    const summary = S.scans.find((s) => s.status === 'done');
+    const url = summary && S.urls.get(thumbKey(summary, opts.theme()));
+    featureImage.hidden = !url;
+    $('feature-empty').hidden = !!url;
+    featureLink.hidden = !url;
+    featureName.textContent = url ? summary.name || 'Scan preview' : 'Scan preview';
+    if (!url) { featureImage.removeAttribute('src'); return; }
+    if (featureImage.getAttribute('src') !== url) featureImage.src = url;
+    featureLink.href = `#${summary.id}`;
+    featureLink.dataset.id = summary.id;
+  }
 
   const io = 'IntersectionObserver' in window ? new IntersectionObserver((entries) => {
     for (const e of entries) {
@@ -206,6 +219,7 @@ export function createHome(opts) {
       h('div', { class: 'card-row' }, h('span', { class: 'card-name', text: f.name }), badge(f.badge)),
       h('p', { class: 'footnote card-foot', text: f.footnote }),
       f.chips.length ? h('div', { class: 'chips' }, f.chips.map((c) => h('span', { class: 'chip', text: c }))) : null,
+      h('p', { class: 'footnote card-action', 'aria-hidden': 'true', text: 'Open scan ↗' }),
     );
     item.thumb.querySelectorAll('.thumb-note, .indeterminate').forEach((n) => n.remove());
     if (busy(summary)) item.thumb.append(h('span', { class: 'thumb-note', text: 'Analysing…' }), h('span', { class: 'indeterminate', 'aria-hidden': 'true' }));
@@ -241,6 +255,7 @@ export function createHome(opts) {
     });
     for (const el of fresh) springTo(el, [{ opacity: 0, transform: 'translate3d(0, 8px, 0)' }, { opacity: 1, transform: 'translate3d(0, 0, 0)' }], { token: 'snappy' });
     renderState();
+    renderFeature();
     S.loaded = true;
     for (const s of S.scans) if (s.status === 'done') wantThumb(s);
     kick();
@@ -248,16 +263,16 @@ export function createHome(opts) {
 
   function renderState() {
     grid.hidden = !S.scans.length;
+    count.hidden = !!S.error && !S.scans.length;
+    count.textContent = `${S.scans.length} ${S.scans.length === 1 ? 'scan' : 'scans'}`;
     if (S.error && !S.scans.length) {
       stateEl.replaceChildren(
         h('p', { text: S.error }),
         h('button', { type: 'button', class: 'btn-filled auto', text: 'Try again', onclick: () => load() }));
       stateEl.hidden = false;
-    } else if (!S.scans.length && S.loaded) {
+    } else if (!S.scans.length) {
       stateEl.replaceChildren(
-        h('span', { class: 'state-art', 'aria-hidden': 'true' }, icon('trench', 96, { stroke: 1.5 })),
-        h('p', { text: 'No scans yet. Import a point cloud from a phone or laser scanner.' }),
-        h('button', { type: 'button', class: 'btn-filled auto', text: 'Import', onclick: (e) => opts.onImport(e.currentTarget) }));
+        h('p', { text: 'No scans yet. Imported scans and the demo will appear here.' }));
       stateEl.hidden = false;
     } else {
       stateEl.hidden = true;
@@ -328,7 +343,9 @@ export function createHome(opts) {
         analysis = meta.analysis || null;
         if (analysis) S.analyses.set(id, analysis);
       }
-      const resp = await fetch(`/api/scans/${id}/points?max_points=${THUMB_POINTS}`, { signal: ctrl.signal });
+      const featured = S.scans.find((scan) => scan.status === 'done')?.id === id;
+      const budget = featured ? FEATURE_POINTS : THUMB_POINTS;
+      const resp = await fetch(`/api/scans/${id}/points?max_points=${budget}`, { signal: ctrl.signal });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const buffer = await resp.arrayBuffer();
       if (ctrl.signal.aborted || S.paused) throw new DOMException('paused', 'AbortError');
@@ -352,6 +369,7 @@ export function createHome(opts) {
     const item = S.cards.get(id);
     const s = S.scans.find((x) => x.id === id);
     if (item && s) showThumb(item, s);
+    renderFeature();
   }
 
   async function saveThumb(key, blob) {
@@ -384,6 +402,10 @@ export function createHome(opts) {
     card: (id) => S.cards.get(id)?.link || null,
     /** Viewport rect of a card's thumbnail, scrolled into view first (null when it is not listed). */
     thumbRect(id) {
+      if (document.activeElement === featureLink && featureLink.dataset.id === id) {
+        const r = featureImage.getBoundingClientRect();
+        return r.width > 0 ? { x: r.left, y: r.top, w: r.width, h: r.height } : null;
+      }
       const item = S.cards.get(id);
       if (!item || grid.hidden) return null;
       const r0 = item.thumb.getBoundingClientRect();
@@ -414,6 +436,7 @@ export function createHome(opts) {
     },
     thumbState() { return { ready: S.urls.size, pending: S.queue.length + (S.running ? 1 : 0) }; },
     setTheme() {
+      renderFeature();
       for (const s of S.scans) {
         const item = S.cards.get(s.id);
         if (item) showThumb(item, s);
@@ -498,6 +521,7 @@ export function createImport(opts) {
   }
 
   async function demo() {
+    if (S.demo || S.xhr) return;
     S.demo = true;
     draw();
     try {
@@ -599,6 +623,7 @@ export function createImport(opts) {
   return {
     open,
     upload,
+    demo,
     get busy() { return !!S.xhr; },
     get open_() { return dialog.open; },
     close: () => sheet.close(),

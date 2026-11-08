@@ -9,7 +9,7 @@ import {
 } from './core.js';
 import { collapseToCard, createHome, createImport, expandFromCard, releaseLayer } from './home.js';
 import { MeasureTool } from './measure.js';
-import { active as motionActive, countUp, fade, installCssEasings, reducedMotion, springTo, stagger } from './motion.js';
+import { active as motionActive, fade, installCssEasings, reducedMotion, springTo, stagger } from './motion.js';
 import { createPanels } from './panels.js';
 import { Sheet, ViewOptions, modalSheet } from './sheet.js';
 import { announce, api, badge, coarse, createBanner, fine, h, icon, store } from './ui.js';
@@ -26,8 +26,9 @@ installCssEasings();
 const S = {
   view: 'home', scanId: null, pipeId: null, meta: null, analysis: null, model: null, prepared: null,
   token: 0, abort: null, pollTimer: 0, elapsedTimer: 0, loading: false, routing: 0,
-  expanded: false, pointsReady: false, canvasShown: false, fresh: null, dataReady: null,
-  colorMode: 'class', layers: { outline: true, pipes: true, grid: true }, classes: {}, pointSize: 0.022,
+  expanded: false, pointsReady: false, canvasShown: false, fresh: null, dataReady: null, totalPoints: 0, inspectorReady: false,
+  capture: false, colorMode: 'class', layers: { outline: true, pipes: true, grid: true }, classes: {}, pointSize: 0.022,
+  capturePointSize: null,
   themeSetting: 'auto', cameraMoved: false, reveal: 'idle', savedView: null, measuring: false, distances: 0,
   station: NaN, tipVisible: false, popover: false, lastError: null,
 };
@@ -45,7 +46,8 @@ const showBanner = (text, opts) => banner.show(text, opts);
 
 let scene = null;
 try {
-  const { TrenchScene } = await import('./scene.js');
+  const { TrenchScene, CAPTURE_POINT_SIZE } = await import('./scene.js');
+  S.capturePointSize = CAPTURE_POINT_SIZE;
   scene = new TrenchScene(canvas, $('labels'), { bus });
   scene.setReducedMotion(reducedMotion.matches);
   scene.setPointSize(S.pointSize);
@@ -75,8 +77,6 @@ const home = createHome({
   getScene: () => scene,
   theme: () => resolvedTheme(),
   onOpen: (id) => navigate({ scanId: id }),
-  onImport: (from) => importer.open(from),
-  banner: showBanner,
 });
 const importer = createImport({
   banner: showBanner,
@@ -149,30 +149,28 @@ function updateSectionActive() {
   if (S.view !== 'scan' || !S.model) { panels.setSectionActive(false); return; }
   const onMain = sheet.page === 'main';
   const on = sheet.mode === 'inspector' ? onMain && sectionVisible : onMain && sheet.shown && sheet.detent !== 'collapsed';
+  if (S.capture) { panels.setSectionActive(false); return; }
   panels.setSectionActive(on);
 }
 
 // ── header: name, badge, figures, legend ───────────────────────────────────
 
-function renderHeader({ count = false } = {}) {
+function renderHeader() {
   const meta = S.meta || {};
   $('sheet-title').textContent = meta.name || 'Scan';
-  $('sheet-badge').replaceChildren(badge(qaBadge(meta, S.analysis)));
+  const status = qaBadge(meta, S.analysis);
+  $('sheet-badge').replaceChildren(badge(status));
+  $('sheet-badge').setAttribute('aria-label', `Quality checks, ${status.text}`);
   const figs = headerFigures(S.analysis, meta);
   const ready = !!S.analysis;
   const els = figs.map((f) => {
     const value = h('div', { class: `figure-value${ready ? '' : ' empty'}`, 'aria-hidden': 'true', text: ready ? f.text : '—' });
-    const el = h('div', { class: 'figure', role: 'group', 'aria-label': ready ? f.aria : `${f.label}: not available yet` },
+    return h('div', { class: 'figure', role: 'group', 'aria-label': ready ? f.aria : `${f.label}: not available yet` },
       h('div', { class: 'figure-label', 'aria-hidden': 'true', text: f.label }),
       value,
       h('div', { class: 'figure-pm', 'aria-hidden': 'true', text: ready ? f.pm || ' ' : ' ' }));
-    return { el, value, f };
   });
-  $('figures').replaceChildren(...els.map((e) => e.el));
-  if (count && ready) {
-    els.forEach((e, i) => { if (isNum(e.f.value)) countUp(e.value, e.f.value, e.f.format, { delay: i * 40 }); });
-    stagger(els.map((e) => e.el), [{ opacity: 0, transform: 'translate3d(0, 6px, 0)' }, { opacity: 1, transform: 'translate3d(0, 0, 0)' }]);
-  }
+  $('figures').replaceChildren(...els);
   renderLegend();
   const name = meta.name || 'scan';
   canvas.setAttribute('aria-label', `3D view of ${name}`);
@@ -180,13 +178,19 @@ function renderHeader({ count = false } = {}) {
 
 function renderLegend() {
   const el = $('legend');
+  el.hidden = !S.analysis;
+  if (!S.analysis) { el.replaceChildren(); return; }
+  if (S.capture) {
+    const points = S.prepared.n;
+    const count = S.totalPoints > points ? `${fmtInt(points)} of ${fmtInt(S.totalPoints)} points shown` : `${fmtInt(points)} points`;
+    el.textContent = `Original colours · ${count}`;
+    return;
+  }
   const offsetZ = S.analysis?.cloud?.offset?.[2] ?? 0;
   const l = legendItems({
     mode: S.colorMode, counts: S.prepared?.counts || null, pipes: S.model?.pipes || [],
     heightRange: S.prepared?.heightRange || null, offsetZ,
   });
-  if (!S.analysis) { el.replaceChildren(); el.hidden = true; return; }
-  el.hidden = false;
   if (l.kind === 'ramp') {
     el.replaceChildren(h('span', { text: 'Height' }), h('span', { class: 'num', text: l.lo }), h('span', { class: 'legend-ramp', 'aria-hidden': 'true' }), h('span', { class: 'num', text: l.hi }));
     return;
@@ -245,7 +249,7 @@ function maybeReveal(token) {
   if (S.fresh === S.scanId) S.fresh = null;
   if (scene) {
     // First open (or a fresh upload): the sweep; later opens fade in with the canvas.
-    scene.reveal(sweep ? 'sweep' : 'none').then(() => { if (token === S.token) scheduleTip(); });
+    scene.reveal(sweep && !S.capture ? 'sweep' : 'none').then(() => { if (token === S.token && !S.capture) scheduleTip(); });
   }
   showCanvas();
 }
@@ -289,7 +293,7 @@ function resetScanState() {
   Object.assign(S, {
     meta: null, analysis: null, model: null, prepared: null, pipeId: null, savedView: null,
     expanded: false, pointsReady: false, canvasShown: false, revealed: false, failed: false, loading: false,
-    cameraMoved: false, distances: 0, measuring: false,
+    cameraMoved: false, distances: 0, measuring: false, capture: false, totalPoints: 0, inspectorReady: false,
   });
   hideProgress();
   $('failure').hidden = true;
@@ -300,13 +304,52 @@ function resetScanState() {
   hideTip();
   closePopover({ focus: false });
   setResetVisible(false);
+  syncSceneModes();
 }
 
 function applyViewState() {
   if (!scene) return;
-  if (!scene.setColorMode(S.colorMode)) S.colorMode = 'class';
-  for (const [name, on] of Object.entries(S.layers)) scene.setLayerVisible(name, on);
-  scene.setPointSize(S.pointSize);
+  if (!scene.setColorMode(S.capture ? 'rgb' : S.colorMode)) {
+    S.colorMode = 'class';
+    scene.setColorMode('class');
+  }
+  scene.setCapture(S.capture);
+  for (const [name, on] of Object.entries(S.layers)) scene.setLayerVisible(name, !S.capture && on);
+  for (const [id, on] of Object.entries(S.classes)) scene.setClassVisible(Number(id), S.capture || on);
+  scene.setPointSize(S.capture ? S.capturePointSize : S.pointSize);
+}
+
+function syncSceneModes() {
+  $('scene-modes').hidden = !S.prepared?.rgb || !!S.pipeId;
+  $('mode-capture').setAttribute('aria-pressed', String(S.capture));
+  $('mode-analysis').setAttribute('aria-pressed', String(!S.capture));
+  const canInspect = !!S.model && (!scene || !!S.prepared) && !S.pipeId;
+  $('btn-section').disabled = !canInspect;
+  $('sheet-badge').disabled = !canInspect;
+  $('figures').hidden = S.capture || !S.analysis || (!!scene && !S.prepared);
+  $('scene-gesture').hidden = !S.capture || S.measuring;
+  scanEl.classList.toggle('capture-mode', S.capture);
+}
+
+function prepareInspector() {
+  if (S.inspectorReady) return;
+  panels.setScan({ meta: S.meta, analysis: S.analysis, model: S.model });
+  if (S.prepared) panels.setPoints(S.prepared);
+  S.inspectorReady = true;
+}
+
+function setCapture(on, { reframe = false } = {}) {
+  if (!S.prepared?.rgb || S.capture === on) return;
+  S.capture = on;
+  if (on) hideTip();
+  else prepareInspector();
+  applyViewState();
+  syncSceneModes();
+  updateSectionActive();
+  syncViews();
+  renderLegend();
+  sheet.relayout();
+  if (reframe) scene.frame('home');
 }
 
 async function loadScan(id, token) {
@@ -337,12 +380,16 @@ async function loadScan(id, token) {
   }
   S.analysis = analysis || null;
   S.model = trenchModel(S.analysis);
-  panels.setScan({ meta: summary, analysis: S.analysis, model: S.model });
+  renderHeader();
   measure.setScan(S.analysis);
   $('btn-export').disabled = false;
-  S.sheetSettled.then(() => { if (token === S.token) renderHeader({ count: true }); });
+  S.sheetSettled.then(() => {
+    if (token === S.token) stagger($('figures').children, [{ opacity: 0.55, transform: 'translateY(4px)' }, { opacity: 1, transform: 'translateY(0)' }]);
+  });
   announce(`${summary.name || 'Scan'} opened. ${qaBadge(summary, S.analysis).text}.`);
   if (!scene) {
+    prepareInspector();
+    syncSceneModes();
     S.loading = false;
     S.dataReady?.resolve();
     sheet.setDetent('medium');
@@ -351,8 +398,15 @@ async function loadScan(id, token) {
   }
   showProgress('Loading points · 0 %', 0);
   let got;
+  let percentage = 0;
   try {
-    got = await fetchPoints(id, ctrl.signal, (r, t) => { if (token === S.token && t) showProgress(`Loading points · ${Math.floor((r / t) * 100)} %`, r / t); });
+    got = await fetchPoints(id, ctrl.signal, (received, total) => {
+      if (token !== S.token || !total) return;
+      const next = Math.min(100, Math.floor(100 * received / total));
+      if (next === percentage) return;
+      percentage = next;
+      showProgress(`Loading points · ${percentage} %`, percentage / 100);
+    });
   } catch (err) {
     if (err.name === 'AbortError' || token !== S.token) return;
     S.loading = false;
@@ -365,9 +419,7 @@ async function loadScan(id, token) {
   try {
     const cloud = parsePointBuffer(got.buffer);
     prepared = prepareCloud(cloud, S.model);
-    if (isNum(got.totalPoints) && got.totalPoints > cloud.n) {
-      showBanner(`Showing ${fmtInt(cloud.n)} of ${fmtInt(got.totalPoints)} points. Measurements use all points.`);
-    }
+    S.totalPoints = got.totalPoints || cloud.n;
   } catch (err) {
     S.loading = false;
     S.dataReady?.resolve();
@@ -376,11 +428,18 @@ async function loadScan(id, token) {
   }
   hideProgress();
   S.prepared = prepared;
+  S.capture = !!prepared.rgb;
   S.classes = Object.fromEntries(Object.keys(prepared.counts).map((k) => [k, true]));
   scene.setScan(prepared, S.model, S.analysis);
   applyViewState();
-  panels.setPoints(prepared);
+  if (!S.capture) prepareInspector();
+  syncSceneModes();
   renderLegend();
+  sheet.relayout();
+  if (S.capture) scene.frame('home', { animate: false });
+  else if (S.totalPoints > prepared.n) {
+    showBanner(`Showing ${fmtInt(prepared.n)} of ${fmtInt(S.totalPoints)} points. Measurements use all points.`);
+  }
   renderViews();
   updateSectionActive();
   S.loading = false;
@@ -427,7 +486,7 @@ function areaRect() {
   return { x: 0, y: 0, w: wideMq.matches ? Math.max(1, w - 380) : w, h: hgt };
 }
 
-async function openScanView(id, { animate }) {
+async function openScanView(id, { animate, focus }) {
   const token = ++S.token;
   resetScanState();
   S.view = 'scan';
@@ -442,6 +501,7 @@ async function openScanView(id, { animate }) {
   $('gl-help').textContent = coarse()
     ? 'Drag to rotate, pinch to zoom, two fingers to move.'
     : 'Drag to rotate, right-drag to move, scroll to zoom. With the canvas focused, arrow keys move and Shift with arrows rotates.';
+  $('scene-gesture').textContent = coarse() ? 'Drag to rotate · Pinch to zoom' : 'Drag to rotate · Scroll to zoom';
   renderHeader();
   sheet.reset();
   scanEl.classList.add('loading');
@@ -460,7 +520,7 @@ async function openScanView(id, { animate }) {
   await expand;
   if (token !== S.token) return;
   S.expanded = true;
-  $('sheet-title').focus({ preventScroll: true });
+  if (focus) $('sheet-title').focus({ preventScroll: true });
   if (S.pointsReady) maybeReveal(token);
   else if (!scene || isBusy(S.meta) || S.meta?.status === 'failed') showCanvas();
 }
@@ -553,7 +613,7 @@ async function applyRoute(via) {
   const animate = via === 'ui' || (via === 'pop' && !coarse());
   if (target.scanId !== S.scanId) {
     if (S.scanId) await closeScanView({ animate });
-    if (target.scanId) await openScanView(target.scanId, { animate: animate && via !== 'boot' });
+    if (target.scanId) await openScanView(target.scanId, { animate: animate && via !== 'boot', focus: via !== 'boot' });
   }
   if (S.scanId && (target.pipeId || null) !== S.pipeId) await applyPipe(target.pipeId || null);
 }
@@ -577,9 +637,11 @@ async function applyPipe(pipeId) {
     if (!S.pipeId) return;
   }
   if (pipeId) {
+    setCapture(false);
     measure.toggle(false);
     if (scene && !S.savedView) S.savedView = scene.saveView();
     S.pipeId = pipeId;
+    syncSceneModes();
     scene?.selectPipe(pipeId);
     scene?.framePipe(pipeId);
     const page = panels.pipePage(pipeId);
@@ -589,6 +651,7 @@ async function applyPipe(pipeId) {
   } else {
     const was = S.pipeId;
     S.pipeId = null;
+    syncSceneModes();
     scene?.selectPipe(null);
     if (scene && S.savedView) scene.restoreView(S.savedView);
     S.savedView = null;
@@ -601,14 +664,20 @@ async function applyPipe(pipeId) {
 
 // ── floating controls, View options, Export ───────────────────────────────
 
-$('btn-back').replaceChildren(icon('chevronLeft', 22, { stroke: 2.5 }));
-$('btn-measure').replaceChildren(icon('ruler', 20));
-$('btn-view').replaceChildren(icon('layers', 20));
-$('btn-export').replaceChildren(icon('share', 20));
+function labelTool(id, glyph, label) {
+  $(id).replaceChildren(icon(glyph, 19), h('span', { class: 'tool-label', 'aria-hidden': 'true', text: label }));
+}
+
+labelTool('btn-back', 'chevronLeft', 'Scans');
+labelTool('btn-measure', 'ruler', 'Measure');
+labelTool('btn-section', 'section', 'Section');
+labelTool('btn-view', 'layers', 'View');
+labelTool('btn-export', 'share', 'Export');
 $('btn-reset').replaceChildren(icon('reset', 20));
 if (fine()) {
   $('btn-back').title = 'Back to scans';
   $('btn-measure').title = 'Measure (M)';
+  $('btn-section').title = 'Cross-section (S)';
   $('btn-view').title = 'View options';
   $('btn-export').title = 'Export';
   $('btn-reset').title = 'Reset view (R)';
@@ -616,9 +685,37 @@ if (fine()) {
 
 $('btn-back').addEventListener('click', () => goBack({}));
 $('btn-measure').addEventListener('click', () => measure.toggle());
+$('btn-section').addEventListener('click', openSection);
+$('sheet-badge').addEventListener('click', openChecks);
+$('mode-capture').addEventListener('click', () => {
+  if (S.capture) return;
+  if (sheet.mode === 'sheet') sheet.setDetent('collapsed');
+  setCapture(true, { reframe: true });
+});
+$('mode-analysis').addEventListener('click', () => setCapture(false, { reframe: true }));
 $('btn-export').addEventListener('click', (e) => { if (S.meta?.status === 'done') exportSheet.show(e.currentTarget); });
 $('btn-reset').addEventListener('click', () => scene?.frame('home'));
 if (!scene) { $('btn-measure').disabled = true; $('btn-measure').title = '3D view unavailable'; }
+
+async function openSection() {
+  if (S.view !== 'scan' || !S.model || S.pipeId) return;
+  setCapture(false);
+  if (sheet.mode === 'sheet' && sheet.detent === 'collapsed') await sheet.setDetent('medium');
+  $('slot-section').scrollIntoView({ block: 'start', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+  panels.focusSection();
+}
+
+async function openChecks() {
+  const token = S.token;
+  setCapture(false);
+  if (sheet.mode === 'sheet') await sheet.setDetent('large');
+  if (token !== S.token) return;
+  const heading = $('h-checks');
+  if (!heading) return;
+  heading.tabIndex = -1;
+  heading.focus({ preventScroll: true });
+  heading.scrollIntoView({ block: 'start', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+}
 
 function setResetVisible(on) {
   const b = $('btn-reset');
@@ -638,7 +735,7 @@ const viewState = () => ({
   classes: Object.keys(S.classes).map(Number)
     .sort((a, b) => (LABELS[a]?.quiet ? 10 : 0) + a - ((LABELS[b]?.quiet ? 10 : 0) + b))
     .map((id) => ({ id, name: LABELS[id]?.name || `Class ${id}`, count: S.prepared?.counts[id] || 0, countText: fmtInt(S.prepared?.counts[id] || 0), visible: S.classes[id] !== false })),
-  pointSizeMm: S.pointSize * 1000,
+  pointSizeMm: (S.capture ? S.capturePointSize : S.pointSize) * 1000,
   themeSetting: S.themeSetting,
 });
 
@@ -646,24 +743,29 @@ const viewActions = {
   setColorMode(mode) {
     if (scene && !scene.setColorMode(mode)) return;
     S.colorMode = mode;
+    setCapture(false);
     renderLegend();
     syncViews();
   },
   setLayer(name, on) {
     S.layers[name] = !!on;
+    setCapture(false);
     scene?.setLayerVisible(name, !!on);
     syncViews();
   },
   setClass(id, on) {
     S.classes[id] = !!on;
+    setCapture(false);
     scene?.setClassVisible(Number(id), !!on);
     panels.redraw?.();
     announce(`${LABELS[id]?.name || 'Class'} ${on ? 'shown' : 'hidden'}.`);
     syncViews();
   },
   setPointSize(m) {
-    S.pointSize = Math.min(0.08, Math.max(0.005, m));
-    scene?.setPointSize(S.pointSize);
+    const size = Math.min(0.08, Math.max(0.005, m));
+    if (S.capture) S.capturePointSize = size;
+    else S.pointSize = size;
+    scene?.setPointSize(size);
     syncViews();
   },
   setTheme: (t) => setThemeSetting(t),
@@ -754,6 +856,7 @@ bus.addEventListener('tt:measure', (e) => {
   S.measuring = !!e.detail.active;
   S.distances = e.detail.count;
   $('btn-measure').setAttribute('aria-pressed', String(S.measuring));
+  $('scene-gesture').hidden = !S.capture || S.measuring;
   if (S.measuring && !was && sheet.mode === 'sheet' && sheet.detent !== 'collapsed') sheet.setDetent('collapsed');
 });
 
@@ -783,11 +886,7 @@ document.addEventListener('keydown', (e) => {
     u: () => importer.open(),
     '?': () => { if (fine()) helpSheet.show(); },
     m: () => inScan && measure.toggle(),
-    s: () => {
-      if (!inScan || !S.model || S.pipeId) return;
-      if (sheet.mode === 'sheet') sheet.setDetent(sheet.detent === 'collapsed' ? 'medium' : sheet.detent).then(() => panels.focusSection());
-      else { $('slot-section').scrollIntoView({ block: 'start', behavior: reducedMotion.matches ? 'auto' : 'smooth' }); panels.focusSection(); }
-    },
+    s: openSection,
     t: () => inScan && scene?.frame('top'),
     r: () => inScan && scene?.frame('home'),
     o: () => inScan && viewActions.setLayer('outline', !S.layers.outline),
@@ -818,6 +917,15 @@ document.addEventListener('keydown', (e) => {
 });
 
 $('btn-import').addEventListener('click', (e) => importer.open(e.currentTarget));
+$('btn-home-demo').addEventListener('click', async (e) => {
+  const demo = home.scans.find((s) => s.filename === 'basic.synthetic' && s.status !== 'failed');
+  if (demo) { navigate({ scanId: demo.id }); return; }
+  const button = e.currentTarget;
+  button.disabled = true;
+  button.textContent = 'Preparing demo…';
+  try { await importer.demo(); }
+  finally { button.disabled = false; button.textContent = 'Explore demo'; }
+});
 
 // ── test hooks (harmless helpers; every one goes through the UI's code path) ─
 

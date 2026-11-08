@@ -36,7 +36,7 @@
 #measure-hint {
   position: fixed;
   z-index: 10;
-  top: calc(var(--safe-t, 0px) + 8px + 44px + 12px);
+  top: calc(var(--safe-t, 0px) + 68px);
   left: 0;
   right: var(--area-right, 0px);
   width: max-content;
@@ -54,6 +54,7 @@
   user-select: none;
 }
 #measure-hint[hidden] { display: none; }
+#scene-modes:not([hidden]) + #measure-hint { top: calc(var(--safe-t) + 126px); }
 #measure-hint .hint-text {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -61,8 +62,8 @@
 }
 #measure-hint .btn-text { flex: none; }
 @media (min-width: 900px) {
-  /* Same row as the floating buttons, centred over the 3D area. */
-  #measure-hint { top: 20px; max-width: calc(100vw - var(--area-right, 0px) - 300px); }
+  #measure-hint { top: 76px; }
+  #scene-modes:not([hidden]) + #measure-hint { top: 136px; }
 }
 
 /* ── Distances group rows (sheet) ──────────────────────────────────────── */

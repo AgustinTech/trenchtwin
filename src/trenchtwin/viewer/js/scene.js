@@ -24,6 +24,11 @@ const FOV = 45; // vertical, over the canvas height (the occluded frame widens i
 const PIPE_HIT_PX = 22;
 const MIN_POINT_PX = 2; // CSS px: below this a surface of points reads as noise
 const FIT_GROUND_STRIP = 0.6; // m of ground beside the trench that the home view keeps in frame
+const CAPTURE_MARGIN = 1.22;
+const CAPTURE_ELEVATION_DEG = 49;
+export const CAPTURE_POINT_SIZE = 0.009;
+const CAPTURE_MIN_PX = 1.5;
+const CAPTURE_MAX_PX = 6;
 const DIM_SPRING_S = 0.5; // motion token `smooth`
 
 /** Scene palettes; bg matches the --scene-bg token. Class colours come from core.LABELS. */
@@ -31,6 +36,7 @@ const PALETTES = {
   light: { bg: '#EDEEF1', line: '#1D1D1F', grid: '#000000', gridAlpha: 0.06, accent: '#FF9500', unlit: '#B9B4AE', none: '#8E8E93' },
   dark: { bg: '#0E0E10', line: '#F5F5F7', grid: '#FFFFFF', gridAlpha: 0.07, accent: '#FF9F0A', unlit: '#57534F', none: '#8E8E93' },
 };
+const CAPTURE_BG = '#EEF0EF';
 
 const labelInfo = (label) => (core.LABELS || [])[label] || { name: 'Points', hex: '#8E8E93' };
 const isQuiet = (label) => labelInfo(label).quiet ?? (label === 0 || label === 5);
@@ -44,6 +50,7 @@ const POINT_VS = /* glsl */ `
 uniform float uSize, uScale, uMinPx, uMaxPx;
 uniform vec3 uColor, uBg, uUnlit;
 uniform int uMode;
+uniform bool uCapture;
 uniform vec2 uZRange;
 uniform float uQuiet, uDim, uLit, uLitBehind, uAlpha;
 uniform vec3 uOrigin;   // trench frame origin (scene coords)
@@ -68,7 +75,7 @@ void main() {
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * mv;
   // Quiet classes (unclassified, noise) are drawn smaller: a soft haze, not a carpet.
-  float q = uQuiet > 0.0 ? 0.7 : 1.0;
+  float q = !uCapture && uQuiet > 0.0 ? 0.7 : 1.0;
   float px = clamp(q * uSize * uScale / max(-mv.z, 1e-4), q * uMinPx, uMaxPx);
 
   vec3 c = uColor;
@@ -80,7 +87,7 @@ void main() {
   float o = dot(d, vec2(-uAxis.y, uAxis.x));
 
   // Deeper is slightly darker: reads the trench's depth without lights.
-  if (uDepth.y > 0.0) c *= 1.0 - 0.25 * clamp((uDepth.x - position.z) * uDepth.y, 0.0, 1.0);
+  if (!uCapture && uDepth.y > 0.0) c *= 1.0 - 0.25 * clamp((uDepth.x - position.z) * uDepth.y, 0.0, 1.0);
 
   // Processing reveal: nothing ahead of the sweep, a soft light band, unlit grey behind it.
   float vis = uAlpha;
@@ -97,11 +104,13 @@ void main() {
   c = mix(c, vec3(1.0), 0.35 * band);
   gl_PointSize = px * (1.0 + 0.6 * band); // points swell as the scanning band passes
 
-  c = mix(c, uBg, uQuiet);
-  c = mix(c, uBg, 0.7 * uDim);
+  if (!uCapture) {
+    c = mix(c, uBg, uQuiet);
+    c = mix(c, uBg, 0.7 * uDim);
+  }
 
   // Soft border: the scan fades into the background away from the trench.
-  if (uFade.w > 0.0) {
+  if (!uCapture && uFade.w > 0.0) {
     float fa = smoothstep(uFade.x, uFade.x + uFade.w, abs(o));
     float fs = max(smoothstep(uFade.z, uFade.z + uFade.w, s), 1.0 - smoothstep(uFade.y - uFade.w, uFade.y, s));
     vis *= 1.0 - max(fa, fs);
@@ -111,6 +120,7 @@ void main() {
 }`;
 
 const POINT_FS = /* glsl */ `
+uniform bool uCapture;
 varying vec3 vColor;
 varying float vVis;
 void main() {
@@ -120,6 +130,7 @@ void main() {
   if (r2 > 1.0) discard;
   float r = sqrt(r2);
   float aa = max(fwidth(r), 1e-3);
+  if (uCapture) aa = min(aa, 0.2);
   // Flat round disc with an antialiased rim (alpha to coverage): small points stay
   // clean instead of turning into grain.
   gl_FragColor = vec4(vColor, 1.0 - smoothstep(1.0 - 1.5 * aa, 1.0, r));
@@ -161,7 +172,8 @@ class ScanContent {
     this.shared = {
       uSize: { value: 0.025 }, uScale: { value: pointScale }, uMinPx: { value: 1.5 }, uMaxPx: { value: 12 },
       uBg: { value: new THREE.Color(palette.bg) }, uUnlit: { value: new THREE.Color(palette.unlit) },
-      uMode: { value: 0 }, uZRange: { value: new THREE.Vector2(...(prepared.zRange || [-2, 0])) },
+      uMode: { value: 0 }, uCapture: { value: false },
+      uZRange: { value: new THREE.Vector2(...(prepared.zRange || [-2, 0])) },
       uAlpha: { value: 1 },
       uOrigin: { value: new THREE.Vector3(...frame.origin) },
       uAxis: { value: new THREE.Vector3(frame.u[0], frame.u[1], frame.s0) },
@@ -348,6 +360,7 @@ class ScanContent {
    * when there is a trench model, else the robust cloud sample.
    */
   fitPoints() {
+    if (this.shared.uCapture.value) return this.cloudFitPoints();
     const m = this.model;
     if (m) {
       const out = [];
@@ -367,7 +380,7 @@ class ScanContent {
     return this.cloudFitPoints();
   }
 
-  /** The robust cloud sample plus the overlays. */
+  /** The robust cloud sample, with overlay bounds when they are shown. */
   cloudFitPoints() {
     const out = [];
     const fit = this.prepared.fit;
@@ -377,6 +390,7 @@ class ScanContent {
       const n = p.length / 3, step = Math.max(1, Math.floor(n / 3000));
       for (let i = 0; i < n; i += step) out.push(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]);
     }
+    if (this.shared.uCapture.value) return out;
     if (this.model) {
       for (const q of this.model.outline) out.push(...this.local(q));
     }
@@ -428,6 +442,7 @@ export class TrenchScene {
     this.layerVisible = { outline: true, pipes: true, grid: true };
     this.classVisible = new Map();
     this.colorMode = 'class';
+    this.capture = false;
     this.pointSize = 0.025;
     this.reduced = false;
     this.moved = false;
@@ -588,12 +603,18 @@ export class TrenchScene {
   setTheme(theme) {
     this.themeName = theme === 'dark' ? 'dark' : 'light';
     this.palette = PALETTES[this.themeName];
-    this.scene.background = new THREE.Color(this.palette.bg);
-    this.renderer.setClearColor(this.palette.bg);
     this.content?.setPalette(this.palette);
+    this.setBackdrop();
     this.extraLineMaterials.forEach((m) => { if (m.userData.role === 'accent') m.color.set(this.palette.accent); });
     this.extras.traverse((o) => { if (o.userData.role === 'accent' && o.material?.color) o.material.color.set(this.palette.accent); });
     this.requestRender();
+  }
+
+  setBackdrop() {
+    const bg = this.capture ? CAPTURE_BG : this.palette.bg;
+    this.scene.background = new THREE.Color(bg);
+    this.renderer.setClearColor(bg);
+    this.content?.shared.uBg.value.set(bg);
   }
 
   // ── scan ─────────────────────────────────────────────────────────────────
@@ -639,6 +660,7 @@ export class TrenchScene {
       this.content = null;
     }
     this.model = null;
+    this.capture = false;
     this.pickCache = null;
     this.revealState = 'idle';
     this.setMoved(false);
@@ -669,6 +691,19 @@ export class TrenchScene {
   }
 
   // ── appearance ───────────────────────────────────────────────────────────
+
+  setCapture(on) {
+    if (!this.content) return;
+    this.capture = !!on && !!this.content.prepared.rgb;
+    const u = this.content.shared;
+    u.uCapture.value = this.capture;
+    u.uMinPx.value = (this.capture ? CAPTURE_MIN_PX : MIN_POINT_PX) * this.pixelRatio;
+    u.uMaxPx.value = (this.capture ? CAPTURE_MAX_PX : 12) * this.pixelRatio;
+    this.setBackdrop();
+    this.pickCache = null;
+    this.canvas.classList.remove('over-pipe');
+    this.requestRender();
+  }
 
   setColorMode(mode) {
     const modes = { class: 0, height: 1, rgb: 2 };
@@ -731,8 +766,10 @@ export class TrenchScene {
     this.viewKind = kind === 'top' ? 'top' : 'home';
     const { w, h } = this.size;
     const aspect = Math.max(w - this.occlusion.right, 1) / Math.max(h - this.occlusion.bottom, 1);
-    const dir = this.viewKind === 'top' ? topDirection(this.axis) : homeDirection(this.axis, aspect);
-    const view = this.fitView(this.content.fitPoints(), dir, this.viewKind === 'top' ? 1.06 : 1.04);
+    const dir = this.viewKind === 'top' ? topDirection(this.axis) : homeDirection(this.axis, aspect,
+      this.capture ? { elevationDeg: CAPTURE_ELEVATION_DEG } : undefined);
+    const margin = this.capture ? CAPTURE_MARGIN : this.viewKind === 'top' ? 1.06 : 1.04;
+    const view = this.fitView(this.content.fitPoints(), dir, margin);
     this.setMoved(false);
     return this.rig.animateTo(view, { animate });
   }
@@ -1016,7 +1053,7 @@ export class TrenchScene {
   /** Fitted pipe under a screen position (generous reach: 22 px at that depth, at least 5 cm). */
   pickPipe(clientX, clientY) {
     const c = this.content;
-    if (!c?.pipes.length) return null;
+    if (this.capture || !c?.pipes.length) return null;
     if (!this.layerVisible.pipes && this.classVisible.get(4) === false) return null;
     const ray = this.ray(clientX, clientY);
     const hit = pickPipeAlongRay(ray.origin.toArray(), ray.direction.toArray(), c.pipes,
@@ -1027,7 +1064,7 @@ export class TrenchScene {
   /** Border-fade visibility of a scene point, as the shader computes it. */
   fadeAt(x, y) {
     const f = this.content?.frame;
-    if (!f || !(f.fadeLen > 0)) return 1;
+    if (this.capture || !f || !(f.fadeLen > 0)) return 1;
     const dx = x - f.origin[0], dy = y - f.origin[1];
     const s = dx * f.u[0] + dy * f.u[1] + f.s0, o = -dx * f.u[1] + dy * f.u[0];
     const ss = (e0, e1, v) => { const k = Math.min(1, Math.max(0, (v - e0) / (e1 - e0))); return k * k * (3 - 2 * k); };
@@ -1227,7 +1264,8 @@ export class TrenchScene {
    * view untouched.
    */
   async renderSnapshot(prepared, model, { width = 960, height = 600, theme = this.themeName } = {}) {
-    const palette = PALETTES[theme === 'dark' ? 'dark' : 'light'];
+    const appearance = theme === 'dark' ? 'dark' : 'light';
+    const palette = prepared.rgb ? { ...PALETTES[appearance], bg: CAPTURE_BG } : PALETTES[appearance];
     const res = new THREE.Vector2(width, height);
     const scale = height / (2 * Math.tan((FOV * Math.PI) / 360));
     const content = new ScanContent(prepared, model, palette, { lineRes: res, pointScale: scale });
@@ -1235,6 +1273,15 @@ export class TrenchScene {
     content.shared.uMinPx.value = MIN_POINT_PX;
     content.shared.uMaxPx.value = 10;
     content.overlays.grid.visible = false;
+    if (prepared.rgb) {
+      content.shared.uCapture.value = true;
+      content.shared.uMode.value = 2;
+      content.shared.uSize.value = CAPTURE_POINT_SIZE;
+      content.shared.uMinPx.value = CAPTURE_MIN_PX;
+      content.shared.uMaxPx.value = CAPTURE_MAX_PX;
+      content.overlays.pipes.visible = false;
+      content.overlays.outline.visible = false;
+    }
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(palette.bg);
     scene.add(content.group);
@@ -1242,10 +1289,10 @@ export class TrenchScene {
     cam.up.set(0, 0, 1);
     const axis = model ? [model.u[0], model.u[1]] : [1, 0];
     const t = Math.tan((FOV * Math.PI) / 360);
-    const dir = homeDirection(axis, width / height);
+    const dir = homeDirection(axis, width / height, prepared.rgb ? { elevationDeg: CAPTURE_ELEVATION_DEG } : undefined);
     const pts = content.fitPoints();
     const target = fitTarget(pts, dir);
-    const dist = fitDistance(pts, dir, t * (width / height), t, target) * 1.04;
+    const dist = fitDistance(pts, dir, t * (width / height), t, target) * (prepared.rgb ? CAPTURE_MARGIN : 1.04);
     const radius = Math.max(prepared.fit?.radius || 5, 0.25);
     cam.near = Math.max(radius / 2000, 0.002);
     cam.far = dist + radius * 6;

@@ -13,7 +13,12 @@ export function h(tag, attrs = {}, ...children) {
     if (k === 'class') el.className = v;
     else if (k === 'text') el.textContent = v;
     else if (k === 'html') el.innerHTML = v;
-    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    else if (k === 'style' && typeof v === 'object') {
+      for (const [property, value] of Object.entries(v)) {
+        if (property.startsWith('--')) el.style.setProperty(property, value);
+        else el.style[property] = value;
+      }
+    }
     else if (k === 'dataset') Object.assign(el.dataset, v);
     else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2), v);
     else el.setAttribute(k, v === true ? '' : String(v));
@@ -28,6 +33,7 @@ export const ICONS = Object.freeze({
   chevronRight: '<path d="m9 4.5 7.5 7.5L9 19.5"/>',
   share: '<path d="M12 3.5v11"/><path d="m8 7.5 4-4 4 4"/><path d="M8 10.5H6.5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-6a2 2 0 0 0-2-2H16"/>',
   ruler: '<path d="M3.9 15.7 15.7 3.9a1.5 1.5 0 0 1 2.1 0l2.3 2.3a1.5 1.5 0 0 1 0 2.1L8.3 20.1a1.5 1.5 0 0 1-2.1 0l-2.3-2.3a1.5 1.5 0 0 1 0-2.1z"/><path d="m7.6 12 1.8 1.8M10.5 9.1l1.8 1.8M13.4 6.2l1.8 1.8"/>',
+  section: '<path d="M3 8h5v9h8V8h5"/><path d="M12 4v4m0 3v2m0 7v1"/>',
   layers: '<path d="M12 3.5 3.5 8 12 12.5 20.5 8z"/><path d="m3.5 12 8.5 4.5 8.5-4.5"/><path d="m3.5 16 8.5 4.5 8.5-4.5"/>',
   reset: '<path d="M4 12a8 8 0 1 0 2.4-5.7"/><path d="M4 3.8v4.6h4.6"/>',
   close: '<path d="m6.5 6.5 11 11m0-11-11 11"/>',
@@ -89,11 +95,13 @@ export function createBanner(el, { springIn, springOut } = {}) {
     if (current || !queue.length) return;
     current = queue.shift();
     const { text, kind } = current;
-    el.replaceChildren(
-      kind === 'error' ? icon('fail', 17) : null,
-      h('span', { class: 'banner-text', text }),
-      kind === 'error' ? h('button', { type: 'button', class: 'icon-btn banner-close', 'aria-label': 'Close', onclick: () => dismiss() }, icon('close', 17)) : null,
-    );
+    const message = h('span', { class: 'banner-text', text });
+    if (kind === 'error') {
+      const close = h('button', { type: 'button', class: 'icon-btn banner-close', 'aria-label': 'Close', onclick: () => dismiss() }, icon('close', 17));
+      el.replaceChildren(icon('fail', 17), message, close);
+    } else {
+      el.replaceChildren(message);
+    }
     el.dataset.kind = kind;
     el.setAttribute('role', kind === 'error' ? 'alert' : 'status');
     el.hidden = false;
