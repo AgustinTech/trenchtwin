@@ -116,6 +116,16 @@ export function sweepEase(t) {
   return 0.6 * x + 0.4 * easeInOutCubic(x);
 }
 
+export const SURFACE_SWEEP_MS = 1560;
+
+/** A normalized scan front with a short lead-in and a fade after it clears the mesh. */
+export function surfaceSweep(t) {
+  const front = -0.08 + 1.16 * sweepEase(spanProgress([0, 1320], t));
+  const strength = easeInOutCubic(spanProgress([0, 180], t))
+    * (1 - easeInOutCubic(spanProgress([1270, SURFACE_SWEEP_MS], t)));
+  return [front, strength];
+}
+
 // ── projection ───────────────────────────────────────────────────────────────
 
 /**

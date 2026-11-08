@@ -31,7 +31,7 @@ const S = {
   capture: false, colorMode: 'class', layers: { outline: true, pipes: true, grid: true }, classes: {}, pointSize: 0.022,
   capturePointSize: null,
   detailAbort: null, detailPoints: 0,
-  surfaceAvailable: false, surface: false, surfaceFaces: 0,
+  surfaceAvailable: false, surface: false, surfaceFaces: 0, surfaceIntro: null, surfaceScanning: false,
   themeSetting: 'auto', cameraMoved: false, reveal: 'idle', savedView: null, measuring: false, distances: 0,
   station: NaN, tipVisible: false, popover: false, lastError: null,
 };
@@ -256,11 +256,19 @@ function maybeReveal(token) {
   const sweep = S.fresh === S.scanId || !seen.has(S.scanId);
   if (sweep) { seen.add(S.scanId); store.set('sessionStorage', 'tt-revealed', JSON.stringify([...seen].slice(-200))); }
   if (S.fresh === S.scanId) S.fresh = null;
+  if (S.surfaceIntro === null) S.surfaceIntro = sweep && S.surface;
   if (scene) {
     // First open (or a fresh upload): the sweep; later opens fade in with the canvas.
     scene.reveal(sweep && !S.capture ? 'sweep' : 'none').then(() => { if (token === S.token && !S.capture) scheduleTip(); });
   }
   showCanvas();
+  maybeRevealSurface();
+}
+
+function maybeRevealSurface() {
+  if (!S.surfaceIntro || !S.canvasShown || !S.surfaceFaces) return;
+  S.surfaceIntro = false;
+  scene.reveal('surface');
 }
 
 const memRevealed = new Set();
@@ -305,7 +313,7 @@ function resetScanState() {
     expanded: false, pointsReady: false, canvasShown: false, revealed: false, failed: false, loading: false,
     cameraMoved: false, distances: 0, measuring: false, capture: false, totalPoints: 0, inspectorReady: false,
     detailAbort: null, detailPoints: 0,
-    surfaceAvailable: false, surface: false, surfaceFaces: 0,
+    surfaceAvailable: false, surface: false, surfaceFaces: 0, surfaceIntro: null, surfaceScanning: false,
   });
   hideProgress();
   $('failure').hidden = true;
@@ -353,6 +361,15 @@ function syncSceneModes() {
     : 'Inspect the excavation from any angle. Switch to Analysis for fitted geometry and quality checks.';
   scanEl.classList.toggle('capture-mode', S.capture);
   scanEl.classList.toggle('surface-view', S.capture && S.surface && !!S.surfaceFaces && !S.measuring);
+  syncScanPreview();
+}
+
+function syncScanPreview() {
+  const button = $('btn-scan-preview');
+  button.hidden = !S.capture || !S.surface || !S.surfaceFaces || S.measuring || reducedMotion.matches;
+  button.textContent = S.surfaceScanning ? 'Skip scan' : 'Replay scan';
+  $('scene-gesture').textContent = S.surfaceScanning ? 'Scan preview · Drag to skip'
+    : coarse() ? 'Drag to rotate · Pinch to zoom' : 'Drag to rotate · Scroll to zoom';
 }
 
 async function toggleDetail() {
@@ -405,6 +422,7 @@ async function loadSurface(id, token, signal) {
     S.surfaceFaces = geometry.index.count / 3;
     syncSceneModes();
     renderLegend();
+    maybeRevealSurface();
   } catch {
     if (signal.aborted || token !== S.token) return;
     S.surfaceAvailable = false;
@@ -425,6 +443,7 @@ function prepareInspector() {
 
 function setCapture(on, { reframe = false } = {}) {
   if (!S.prepared?.rgb || S.capture === on) return;
+  S.surfaceIntro = false;
   S.capture = on;
   if (on) hideTip();
   else prepareInspector();
@@ -589,7 +608,6 @@ async function openScanView(id, { animate, focus }) {
   $('gl-help').textContent = coarse()
     ? 'Drag to rotate, pinch to zoom, two fingers to move.'
     : 'Drag to rotate, right-drag to move, scroll to zoom. With the canvas focused, arrow keys move and Shift with arrows rotates.';
-  $('scene-gesture').textContent = coarse() ? 'Drag to rotate · Pinch to zoom' : 'Drag to rotate · Scroll to zoom';
   renderHeader();
   sheet.reset();
   scanEl.classList.add('loading');
@@ -618,6 +636,7 @@ async function closeScanView({ animate }) {
   const token = ++S.token;
   S.abort?.abort();
   S.detailAbort?.abort();
+  scene?.finishReveal();
   clearTimeout(S.pollTimer);
   clearInterval(S.elapsedTimer);
   closePopover({ focus: false });
@@ -780,11 +799,21 @@ $('mode-surface').addEventListener('click', () => openCaptureMode(true));
 $('mode-capture').addEventListener('click', () => openCaptureMode(false));
 $('mode-analysis').addEventListener('click', () => setCapture(false, { reframe: true }));
 $('btn-detail').addEventListener('click', toggleDetail);
+$('btn-scan-preview').addEventListener('click', () => {
+  S.surfaceIntro = false;
+  if (S.surfaceScanning) scene.finishReveal();
+  else scene.reveal('surface');
+});
+for (const type of ['pointerdown', 'wheel', 'keydown']) {
+  canvas.addEventListener(type, () => { S.surfaceIntro = false; }, { passive: true });
+}
+reducedMotion.addEventListener?.('change', syncScanPreview);
 $('btn-export').addEventListener('click', (e) => { if (S.meta?.status === 'done') exportSheet.show(e.currentTarget); });
 $('btn-reset').addEventListener('click', () => scene?.frame('home'));
 if (!scene) { $('btn-measure').disabled = true; $('btn-measure').title = '3D view unavailable'; }
 
 function openCaptureMode(surface) {
+  S.surfaceIntro = false;
   S.surface = surface;
   if (!S.capture) {
     if (sheet.mode === 'sheet') sheet.setDetent('collapsed');
@@ -948,11 +977,17 @@ bus.addEventListener('tt:camera-moved', (e) => {
   setResetVisible(S.cameraMoved && S.view === 'scan');
   if (S.cameraMoved) dismissTip();
 });
-bus.addEventListener('tt:reveal', (e) => { S.reveal = e.detail.state; });
+bus.addEventListener('tt:reveal', (e) => {
+  S.reveal = e.detail.state;
+  if (e.detail.kind !== 'surface') return;
+  S.surfaceScanning = e.detail.state === 'running';
+  syncScanPreview();
+});
 bus.addEventListener('tt:station', (e) => { S.station = e.detail.station; });
 bus.addEventListener('tt:measure', (e) => {
   const was = S.measuring;
   S.measuring = !!e.detail.active;
+  if (S.measuring) S.surfaceIntro = false;
   S.distances = e.detail.count;
   $('btn-measure').setAttribute('aria-pressed', String(S.measuring));
   scene?.setMeasuring(S.measuring);

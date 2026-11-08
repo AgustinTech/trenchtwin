@@ -938,13 +938,14 @@ button.row:focus-visible, a.row:focus-visible, .row[role="button"]:focus-visible
   background: var(--text);
   color: var(--surface);
 }
-#btn-detail {
+#btn-detail, #btn-scan-preview {
   min-height: 44px;
   padding-inline: 12px;
   border-radius: var(--r-pill);
   white-space: nowrap;
   font: 600 13px/1 var(--font);
 }
+#btn-scan-preview { min-width: 96px; text-align: center; }
 #scene-gesture {
   position: absolute;
   z-index: 9;
@@ -957,7 +958,7 @@ button.row:focus-visible, a.row:focus-visible, .row[role="button"]:focus-visible
   font: 500 12px/1.4 var(--font);
   pointer-events: none;
 }
-.capture-mode :is(.float-top .fab, .scene-modes, #btn-detail, #btn-reset, #scene-gesture) {
+.capture-mode :is(.float-top .fab, .scene-modes, #btn-detail, #btn-scan-preview, #btn-reset, #scene-gesture) {
   --focus: #245B56;
   background: #FAFBFA;
   color: #253130;

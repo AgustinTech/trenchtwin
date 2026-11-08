@@ -14,7 +14,8 @@ import * as core from './core.js';
 import { CameraRig } from './camera.js';
 import {
   buildScreenIndex, criticalStep, easeInOutCubic, fitDistance, fitTarget, homeDirection, nearestInIndex, occlusionFov,
-  pickPipeAlongRay, pipeViewDirection, revealTimeline, spanProgress, springOmega, sweepEase, toOrbit, topDirection, worldPerPixel,
+  pickPipeAlongRay, pipeViewDirection, revealTimeline, spanProgress, springOmega, surfaceSweep, SURFACE_SWEEP_MS,
+  sweepEase, toOrbit, topDirection, worldPerPixel,
 } from './scenemath.js';
 
 // Colours are sRGB hex values shown exactly as given (same as the CSS).
@@ -272,8 +273,54 @@ class ScanContent {
     this.group.add(detail);
   }
 
-  setSurface(geometry) {
+  setSurface(geometry, axis) {
     const material = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
+    const { array } = geometry.getAttribute('position');
+    let lo = Infinity, hi = -Infinity;
+    for (let i = 0; i < array.length; i += 3) {
+      const station = array[i] * axis[0] + array[i + 1] * axis[1];
+      lo = Math.min(lo, station);
+      hi = Math.max(hi, station);
+    }
+    this.surfaceSweep = { value: new THREE.Vector2(0, 0) };
+    material.onBeforeCompile = (shader) => {
+      shader.uniforms.uSurfaceSweep = this.surfaceSweep;
+      shader.uniforms.uSurfaceFrame = { value: new THREE.Vector4(...axis, lo, Math.max(hi - lo, 0.001)) };
+      shader.vertexShader = 'varying vec3 vSurfacePosition;\n' + shader.vertexShader.replace(
+        '#include <begin_vertex>', '#include <begin_vertex>\nvSurfacePosition = position;',
+      );
+      shader.fragmentShader = /* glsl */ `
+        uniform vec2 uSurfaceSweep;
+        uniform vec4 uSurfaceFrame;
+        varying vec3 vSurfacePosition;
+
+        float scanLine(float metres, float spacing) {
+          float coord = metres / spacing;
+          float width = max(.001, fwidth(coord));
+          float dist = abs(fract(coord + .5) - .5);
+          return (1. - smoothstep(.025, .025 + width, dist)) * (1. - smoothstep(.18, .5, width));
+        }
+      ` + shader.fragmentShader.replace('#include <color_fragment>', /* glsl */ `
+        #include <color_fragment>
+        if (uSurfaceSweep.y > 0.) {
+          float station = dot(vSurfacePosition.xy, uSurfaceFrame.xy) - uSurfaceFrame.z;
+          float along = station / uSurfaceFrame.w;
+          float delta = along - uSurfaceSweep.x;
+          float ahead = smoothstep(-.045, .05, delta);
+          float grid = max(scanLine(station, .24), .65 * scanLine(vSurfacePosition.z, .24));
+          float falloff = delta / .055;
+          float halo = exp(-falloff * falloff);
+          float edge = 1. - smoothstep(.0015, .004 + fwidth(along), abs(delta));
+          vec3 original = diffuseColor.rgb;
+          vec3 ghost = mix(vec3(.88, .93, .92), original, .35);
+          vec3 trace = vec3(.12, .48, .45);
+          vec3 scanning = mix(original, ghost, ahead);
+          scanning = mix(scanning, trace, grid * (.25 * ahead + .34 * halo));
+          scanning = mix(scanning, vec3(.78, 1., .96), .40 * halo + .44 * edge);
+          diffuseColor.rgb = mix(original, scanning, uSurfaceSweep.y);
+        }
+      `);
+    };
     const surface = new THREE.Mesh(geometry, material);
     surface.position.set(-this.centre[0], -this.centre[1], -this.centre[2]);
     surface.visible = false;
@@ -596,6 +643,7 @@ export class TrenchScene {
   setReducedMotion(reduced) {
     this.reduced = !!reduced;
     this.rig.setReducedMotion(this.reduced);
+    if (this.reduced) this.finishReveal();
   }
 
   get animating() {
@@ -769,16 +817,18 @@ export class TrenchScene {
   }
 
   setSurface(geometry) {
-    this.content.setSurface(geometry);
+    this.content.setSurface(geometry, this.axis);
     this.requestRender();
   }
 
   setSurfaceMode(on) {
+    if (!on && this.revealAnim?.surface) this.finishReveal();
     this.surfaceMode = on;
     this.requestRender();
   }
 
   setMeasuring(on) {
+    if (on && this.revealAnim?.surface) this.finishReveal();
     this.measuring = on;
     this.requestRender();
   }
@@ -1024,7 +1074,8 @@ export class TrenchScene {
   // ── reveal ───────────────────────────────────────────────────────────────
 
   /**
-   * Processing reveal. 'sweep': points appear behind a soft light band along
+   * 'surface': a short scan preview on the triangle mesh.
+   * 'sweep': points appear behind a soft light band along
    * the trench axis, then floor, walls and pipes take their colours (≤ 1.2 s,
    * compressed to `budgetMs`). 'fade': a 150 ms fade. 'none': shown at once.
    * Reduced motion and scans without a trench frame fade. Any canvas input
@@ -1034,6 +1085,15 @@ export class TrenchScene {
     this.finishReveal();
     const c = this.content;
     if (!c || kind === 'none') { this.revealState = 'done'; return Promise.resolve(); }
+    if (kind === 'surface') {
+      if (this.reduced || !c.surface || !this.surfaceMode || this.measuring) return Promise.resolve();
+      return new Promise((resolve) => {
+        this.revealAnim = { surface: true, t0: performance.now(), resolve };
+        this.revealState = 'running';
+        this.emit('tt:reveal', { state: 'running', kind: 'surface' });
+        this.requestRender();
+      });
+    }
     const sweep = kind === 'sweep' && !this.reduced && !!this.model && c.frame.sHi > c.frame.sLo;
     const tl = sweep ? revealTimeline(false, budgetMs) : revealTimeline(true);
     const f = c.frame;
@@ -1051,6 +1111,11 @@ export class TrenchScene {
     const r = this.revealAnim;
     if (!r) return false;
     const t = now - r.t0;
+    if (r.surface) {
+      if (t >= SURFACE_SWEEP_MS) { this.finishReveal(); return false; }
+      this.content.surfaceSweep.value.set(...surfaceSweep(t));
+      return true;
+    }
     if (t >= r.tl.total) { this.finishReveal(); return false; }
     this.applyReveal(t);
     return true;
@@ -1090,7 +1155,9 @@ export class TrenchScene {
     if (!r) return;
     this.revealAnim = null;
     const c = this.content;
-    if (c) {
+    if (r.surface) {
+      c.surfaceSweep.value.y = 0;
+    } else if (c) {
       c.shared.uSweep.value.z = 0;
       c.shared.uAlpha.value = 1;
       for (const pts of c.runs) pts.userData.own.uLit.value = 1;
@@ -1100,7 +1167,7 @@ export class TrenchScene {
     }
     for (const l of this.labels) l.revealHidden = false;
     this.revealState = 'done';
-    this.emit('tt:reveal', { state: 'done' });
+    this.emit('tt:reveal', { state: 'done', kind: r.surface ? 'surface' : 'points' });
     this.requestRender();
     r.resolve();
   }

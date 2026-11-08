@@ -15,7 +15,7 @@ conditional responses with ETags.
 |---|---|
 | Scan list | Open a scan card to enter its 3D view. The URL fragment `#<scan id>` opens the same scan on the same server. |
 | Import | Choose **Import scan**, use the file picker or drop a supported point cloud. The viewer checks the server's upload limits and shows progress. The empty home page and the import dialog offer the synthetic demo. |
-| Surface | If a reconstructed mesh is available, **Surface** opens by default. It displays triangles with interpolated scan colours. **Measure** temporarily switches to the sampled source points. |
+| Surface | If a reconstructed mesh is available, **Surface** opens by default. The first opening in a session plays a brief scan preview with lines on the mesh. **Replay scan** restarts it, and dragging, zooming or choosing **Skip scan** ends it. The preview is skipped with reduced motion. **Measure** temporarily switches to the sampled source points. |
 | Point cloud | **Points** shows the original colours. For a subsampled capture, **Full detail** loads up to five million points for inspection with the camera at rest. Orbiting and point picking use the quick preview. **Analysis** shows the engineering overlays and enables independent controls for colour, point classes, fitted pipes, the outline and the grid. |
 | Measure | Choose **Measure** or press `M`, then pick two points on the cloud. |
 | Cross-section | The section panel includes a mini plan, station controls, top and bottom width, depth and pipe cuts. The section plane is shown in 3D. |

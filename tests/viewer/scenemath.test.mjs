@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {
   buildScreenIndex, criticalStep, dampingForDt, easeInOutCubic, fitDistance, fitTarget, fromOrbit, homeDirection, occlusionFov,
   pickPipeAlongRay, pipeViewDirection, pointSizePx, raySegmentDistance, revealTimeline, shortestAngle, nearestInIndex,
-  spanProgress, springOmega, sweepEase, toOrbit, topDirection, viewBasis, worldPerPixel,
+  spanProgress, springOmega, surfaceSweep, SURFACE_SWEEP_MS, sweepEase, toOrbit, topDirection, viewBasis, worldPerPixel,
 } from '../../src/trenchtwin/viewer/js/scenemath.js';
 
 const close = (a, b, tol, msg) => assert.ok(Math.abs(a - b) <= tol, `${msg ?? ''} ${a} vs ${b} (±${tol})`);
@@ -91,6 +91,18 @@ test('revealTimeline: at most 1.2 s, floor before walls before pipes, compresses
   const r = revealTimeline(true);
   assert.equal(r.total, 150);
   for (const k of ['sweep', 'floor', 'walls', 'pipes']) assert.deepEqual(r[k], [0, 150]);
+});
+
+test('surface sweep crosses the mesh and leaves the original RGB visible', () => {
+  const [start, initialStrength] = surfaceSweep(0);
+  const [middle, peakStrength] = surfaceSweep(SURFACE_SWEEP_MS / 2);
+  const [end, finalStrength] = surfaceSweep(SURFACE_SWEEP_MS);
+  assert.ok(start < 0);
+  assert.ok(middle > 0 && middle < 1);
+  assert.ok(end > 1);
+  assert.equal(initialStrength, 0);
+  assert.equal(peakStrength, 1);
+  assert.equal(finalStrength, 0);
 });
 
 test('spanProgress and easeInOutCubic', () => {
