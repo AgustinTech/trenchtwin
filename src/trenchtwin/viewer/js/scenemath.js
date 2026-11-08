@@ -116,13 +116,20 @@ export function sweepEase(t) {
   return 0.6 * x + 0.4 * easeInOutCubic(x);
 }
 
-export const SURFACE_SWEEP_MS = 1560;
+export const SURFACE_SWEEP_MS = 1760;
 
-/** A normalized scan front with a short lead-in and a fade after it clears the mesh. */
+/** A scan front with soft acceleration, constant travel, and a short exit. */
 export function surfaceSweep(t) {
-  const front = -0.08 + 1.16 * sweepEase(spanProgress([0, 1320], t));
-  const strength = easeInOutCubic(spanProgress([0, 180], t))
-    * (1 - easeInOutCubic(spanProgress([1270, SURFACE_SWEEP_MS], t)));
+  const time = spanProgress([95, 1480], t);
+  const ramp = 0.22;
+  const edge = Math.min(time, 1 - time);
+  const x = edge / ramp;
+  // Integral of smoothstep velocity for the acceleration and braking ramps.
+  const distance = edge < ramp ? ramp * x ** 3 * (1 - 0.5 * x) : edge - ramp / 2;
+  const halfTravel = distance / (1 - ramp);
+  const front = -0.08 + 1.16 * (time <= 0.5 ? halfTravel : 1 - halfTravel);
+  const strength = easeInOutCubic(spanProgress([0, 210], t))
+    * (1 - easeInOutCubic(spanProgress([1430, SURFACE_SWEEP_MS], t)));
   return [front, strength];
 }
 

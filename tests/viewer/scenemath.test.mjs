@@ -105,6 +105,14 @@ test('surface sweep crosses the mesh and leaves the original RGB visible', () =>
   assert.equal(finalStrength, 0);
 });
 
+test('surface sweep eases into and out of its steady travel', () => {
+  const travel = (from, to) => surfaceSweep(to)[0] - surfaceSweep(from)[0];
+  const steady = travel(700, 710);
+  assert.ok(steady > 0);
+  assert.ok(travel(100, 110) < steady / 10);
+  assert.ok(travel(1460, 1470) < steady / 10);
+});
+
 test('spanProgress and easeInOutCubic', () => {
   assert.equal(spanProgress([100, 200], 50), 0);
   assert.equal(spanProgress([100, 200], 150), 0.5);

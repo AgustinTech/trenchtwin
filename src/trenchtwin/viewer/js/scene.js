@@ -12,6 +12,7 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 
 import * as core from './core.js';
 import { CameraRig } from './camera.js';
+import { TOKENS } from './motion.js';
 import {
   buildScreenIndex, criticalStep, easeInOutCubic, fitDistance, fitTarget, homeDirection, nearestInIndex, occlusionFov,
   pickPipeAlongRay, pipeViewDirection, revealTimeline, spanProgress, springOmega, surfaceSweep, SURFACE_SWEEP_MS,
@@ -306,17 +307,18 @@ class ScanContent {
           float station = dot(vSurfacePosition.xy, uSurfaceFrame.xy) - uSurfaceFrame.z;
           float along = station / uSurfaceFrame.w;
           float delta = along - uSurfaceSweep.x;
-          float ahead = smoothstep(-.045, .05, delta);
-          float grid = max(scanLine(station, .24), .65 * scanLine(vSurfacePosition.z, .24));
-          float falloff = delta / .055;
+          float ahead = smoothstep(-.065, .055, delta);
+          float grid = max(scanLine(station, .28), .55 * scanLine(vSurfacePosition.z, .28));
+          float falloff = delta / .049;
           float halo = exp(-falloff * falloff);
-          float edge = 1. - smoothstep(.0015, .004 + fwidth(along), abs(delta));
+          float edge = 1. - smoothstep(.001, .003 + fwidth(along), abs(delta));
+          float tail = smoothstep(-.18, -.045, delta) * (1. - smoothstep(-.045, .015, delta));
           vec3 original = diffuseColor.rgb;
-          vec3 ghost = mix(vec3(.88, .93, .92), original, .35);
-          vec3 trace = vec3(.12, .48, .45);
+          vec3 ghost = mix(vec3(.87, .91, .90), original, .49);
+          vec3 trace = vec3(.19, .48, .43);
           vec3 scanning = mix(original, ghost, ahead);
-          scanning = mix(scanning, trace, grid * (.25 * ahead + .34 * halo));
-          scanning = mix(scanning, vec3(.78, 1., .96), .40 * halo + .44 * edge);
+          scanning = mix(scanning, trace, grid * (.19 * ahead + .36 * halo));
+          scanning = mix(scanning, vec3(.80, .99, .94), .24 * halo + .51 * edge + .14 * tail);
           diffuseColor.rgb = mix(original, scanning, uSurfaceSweep.y);
         }
       `);
@@ -561,17 +563,17 @@ export class TrenchScene {
       onChange: () => this.requestRender(),
       onUserMove: () => this.setMoved(true),
       onTap: (e) => this.onTap(e),
-      onPointerDown: () => this.finishReveal(),
+      onPointerDown: () => this.interruptReveal(),
       pixelWorld: (dist) => worldPerPixel(FOV, this.size.h, dist),
     });
     this.controls = this.rig.controls;
     this.controls.addEventListener('end', () => { if (this.content?.detail) this.requestRender(); });
     canvas.addEventListener('wheel', () => {
-      this.finishReveal();
+      this.interruptReveal();
       this.deferDetail();
     }, { passive: true });
     canvas.addEventListener('pointermove', (e) => this.onHover(e));
-    canvas.addEventListener('keydown', () => this.finishReveal());
+    canvas.addEventListener('keydown', () => this.interruptReveal());
 
     new ResizeObserver(() => this.resize()).observe(canvas);
     this.resize();
@@ -1112,8 +1114,15 @@ export class TrenchScene {
     if (!r) return false;
     const t = now - r.t0;
     if (r.surface) {
-      if (t >= SURFACE_SWEEP_MS) { this.finishReveal(); return false; }
-      this.content.surfaceSweep.value.set(...surfaceSweep(t));
+      const sweep = this.content.surfaceSweep.value;
+      if (r.release) {
+        const progress = spanProgress([0, TOKENS.fade * 1000], now - r.release.start);
+        if (progress === 1) { this.finishReveal(); return false; }
+        sweep.y = r.release.strength * (1 - easeInOutCubic(progress));
+      } else {
+        if (t >= SURFACE_SWEEP_MS) { this.finishReveal(); return false; }
+        sweep.set(...surfaceSweep(t));
+      }
       return true;
     }
     if (t >= r.tl.total) { this.finishReveal(); return false; }
@@ -1149,7 +1158,18 @@ export class TrenchScene {
     for (const l of this.labels) if (l.layer === 'pipes') l.revealHidden = pipes < 0.6;
   }
 
-  /** Jump to the end of a running reveal (any canvas input calls it). */
+  /** Release the highlight while the camera responds to the gesture. */
+  interruptReveal() {
+    const r = this.revealAnim;
+    if (!r?.surface || this.reduced) { this.finishReveal(); return; }
+    if (r.release) return;
+    const strength = this.content.surfaceSweep.value.y;
+    if (!strength) { this.finishReveal(); return; }
+    r.release = { start: performance.now(), strength };
+    this.requestRender();
+  }
+
+  /** Jump to the end when the scene or display mode changes. */
   finishReveal() {
     const r = this.revealAnim;
     if (!r) return;

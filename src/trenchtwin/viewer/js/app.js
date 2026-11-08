@@ -11,6 +11,7 @@ import { collapseToCard, createHome, createImport, expandFromCard, releaseLayer 
 import { MeasureTool } from './measure.js';
 import { active as motionActive, fade, installCssEasings, reducedMotion, springTo, stagger } from './motion.js';
 import { createPanels } from './panels.js';
+import { SURFACE_SWEEP_MS } from './scenemath.js';
 import { Sheet, ViewOptions, modalSheet } from './sheet.js';
 import { announce, api, badge, coarse, createBanner, fine, h, icon, store } from './ui.js';
 
@@ -23,6 +24,7 @@ const isBusy = (s) => s?.status === 'queued' || s?.status === 'processing';
 const nextFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
 
 installCssEasings();
+$('btn-scan-preview').style.setProperty('--scan-preview-ms', `${SURFACE_SWEEP_MS}ms`);
 
 const S = {
   view: 'home', scanId: null, pipeId: null, meta: null, analysis: null, model: null, prepared: null,
@@ -368,6 +370,7 @@ function syncScanPreview() {
   const button = $('btn-scan-preview');
   button.hidden = !S.capture || !S.surface || !S.surfaceFaces || S.measuring || reducedMotion.matches;
   button.textContent = S.surfaceScanning ? 'Skip scan' : 'Replay scan';
+  button.classList.toggle('scanning', S.surfaceScanning);
   $('scene-gesture').textContent = S.surfaceScanning ? 'Scan preview · Drag to skip'
     : coarse() ? 'Drag to rotate · Pinch to zoom' : 'Drag to rotate · Scroll to zoom';
 }
@@ -801,7 +804,7 @@ $('mode-analysis').addEventListener('click', () => setCapture(false, { reframe: 
 $('btn-detail').addEventListener('click', toggleDetail);
 $('btn-scan-preview').addEventListener('click', () => {
   S.surfaceIntro = false;
-  if (S.surfaceScanning) scene.finishReveal();
+  if (S.surfaceScanning) scene.interruptReveal();
   else scene.reveal('surface');
 });
 for (const type of ['pointerdown', 'wheel', 'keydown']) {

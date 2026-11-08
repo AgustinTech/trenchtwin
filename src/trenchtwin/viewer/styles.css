@@ -945,7 +945,29 @@ button.row:focus-visible, a.row:focus-visible, .row[role="button"]:focus-visible
   white-space: nowrap;
   font: 600 13px/1 var(--font);
 }
-#btn-scan-preview { min-width: 96px; text-align: center; }
+#btn-scan-preview {
+  position: relative;
+  min-width: 96px;
+  text-align: center;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #btn-scan-preview.scanning::after {
+    content: "";
+    position: absolute;
+    inset: auto 17px 6px;
+    height: 2px;
+    border-radius: 2px;
+    background: #518F82;
+    transform-origin: left;
+    animation: scan-preview-progress var(--scan-preview-ms) linear both;
+  }
+  @keyframes scan-preview-progress {
+    from { transform: scaleX(0); opacity: 0; }
+    12% { opacity: 1; }
+    86% { opacity: 1; }
+    to { transform: scaleX(1); opacity: 0; }
+  }
+}
 #scene-gesture {
   position: absolute;
   z-index: 9;
