@@ -10,6 +10,7 @@ import json
 import numpy as np
 import pytest
 
+from trenchtwin.core import analyze
 from trenchtwin.export import (
     analysis_from_dict,
     analysis_to_dict,
@@ -19,7 +20,8 @@ from trenchtwin.export import (
     to_geojson,
     utilities_csv,
 )
-from trenchtwin.model import Status
+from trenchtwin.model import QACheck, Status
+from trenchtwin.synthetic import default_scene
 
 # ---------------------------------------------------------------------------
 # JSON round-trip
@@ -80,6 +82,26 @@ def test_roundtrip_without_labels_uses_zero_fill(sample_analysis) -> None:
     restored = analysis_from_dict(data)
     assert restored.labels.shape[0] == sample_analysis.cloud.n_points
     assert (restored.labels == 0).all()
+
+
+def test_profile_preserves_observed_floor_separately_from_interpolation() -> None:
+    cloud, _ = default_scene()
+    analysis = analyze(cloud)
+    data = analysis_to_dict(analysis)
+    profile = data["geometry"]["profile"]
+    observed = profile["floor_observed"]
+
+    assert len(observed) == len(profile["stations"])
+    assert all(isinstance(value, bool) for value in observed)
+    assert 0 < sum(observed) < len(observed)
+    assert np.isfinite(profile["floor_z"]).all()
+    assert analysis.geometry.floor_coverage == round(sum(observed) / len(observed), 4)
+    np.testing.assert_array_equal(
+        analysis_from_dict(data).geometry.profile.floor_observed, observed
+    )
+
+    del profile["floor_observed"]
+    assert analysis_from_dict(data).geometry.profile.floor_observed is None
 
 
 def test_to_dict_world_coords_add_offset(sample_analysis) -> None:
@@ -164,6 +186,28 @@ def test_dxf_fallback_without_ezdxf(sample_analysis, monkeypatch: pytest.MonkeyP
     assert "0.1500" in text
     # World coordinates: first outline vertex = offset + (0, -0.6, 0)
     assert f"{sample_analysis.cloud.offset[0]:.4f}" in text
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_partial_fits_carry_qa_into_gis_and_cad(sample_analysis, monkeypatch, fallback) -> None:
+    sample_analysis.qa.extend(
+        [
+            QACheck("geometry.footprint", "Footprint", Status.FAIL, None, "", "", "Approximate."),
+            QACheck("utilities.partial", "Pipe search", Status.WARN, 2, "", "", "Partial."),
+        ]
+    )
+    geojson = to_geojson(sample_analysis)
+    assert geojson["properties"]["pipe_fitting"] == "partial"
+    assert geojson["properties"]["qa_status"] == "fail"
+    pipe = next(
+        f["properties"] for f in geojson["features"] if f["properties"]["type"] == "utility"
+    )
+    assert pipe["id"] == "U1"
+    assert pipe["fit_inliers"] == sample_analysis.utilities[0].inliers
+    assert pipe["fit_rmse_m"] == pytest.approx(sample_analysis.utilities[0].rmse)
+    if fallback:
+        _hide_ezdxf(monkeypatch)
+    assert "APPROXIMATE FOOTPRINT - REVIEW BEFORE USE" in to_dxf(sample_analysis)
 
 
 def test_dxf_with_ezdxf_is_r2000(sample_analysis) -> None:

@@ -11,6 +11,8 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from trenchtwin.config import AnalysisConfig, QAConfig
+from trenchtwin.core._floor import find_floor as _find_floor
+from trenchtwin.core._legacy.models import Pipe as LegacyPipe
 from trenchtwin.core._legacy.models import PointCloud as LegacyCloud
 from trenchtwin.core._legacy.models import Trench as LegacyTrench
 from trenchtwin.core._legacy.pipes import detect_pipes
@@ -171,31 +173,6 @@ def _ransac_ground(xyz: np.ndarray, rng: np.random.Generator, n_iter: int) -> Pl
 _MIN_TRENCH_AREA_M2 = 0.25
 _MAX_GRID_CELLS = 4_000_000
 _STRAIGHT_AXIS_TOL_M = 0.10
-
-
-def _find_floor(z: np.ndarray, sigma: float) -> float:
-    z = z[np.isfinite(z)]
-    if z.size < 10:
-        return float("nan")
-    lo, hi = float(np.percentile(z, 0.1)), float(np.percentile(z, 99.9))
-    if hi - lo < 1e-6:
-        return float(np.median(z))
-    bw = max(0.01, (hi - lo) / 2000.0)
-    n_bins = math.ceil((hi - lo) / bw) + 1
-    hist, edges = np.histogram(z, bins=n_bins, range=(lo, hi + bw))
-    first = int(np.argmax(hist >= max(6.0, 0.30 * hist.max())))
-    m = float(edges[first] + 0.5 * bw)
-    win = max(0.03, 4.0 * sigma)
-    for _ in range(40):
-        sel = z[np.abs(z - m) < win]
-        if sel.size < 5:
-            break
-        new = float(np.median(sel))
-        if abs(new - m) < 2e-4:
-            m = new
-            break
-        m = new
-    return m
 
 
 def _robust_line(x: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
@@ -547,6 +524,7 @@ def _measure_geometry(
         depth=depth_arr,
         width_top=np.full(n_st, width_top),
         width_bottom=np.full(n_st, width_bottom),
+        floor_observed=valid,
     )
 
     return TrenchGeometry(
@@ -706,24 +684,31 @@ def _detect_utilities(
         seed=config.seed,
     )
 
-    utilities: list[Utility] = []
-    for i, pipe in enumerate(pipes):
-        mid = np.asarray(pipe.axis_point, dtype=np.float64)
-        d = np.asarray(pipe.direction, dtype=np.float64)
-        r = float(pipe.radius)
-        cover = _ground_z_at(ground, mid[:2]) - (float(mid[2]) + r)
-        suv_mid = frame.to_frame(mid.reshape(1, 3))[0]
-        station = float(suv_mid[0] + length / 2)
-        u_dot = abs(float(d @ frame.u))
-        crossing_angle = float(math.degrees(math.acos(min(u_dot, 1.0))))
-        start = np.asarray(pipe.start, dtype=np.float64)
-        end = np.asarray(pipe.end, dtype=np.float64)
-        visible_length = float(np.linalg.norm(end - start))
-        rmse = float(pipe.rms_error)
-        n_inl = int(pipe.n_inliers)
-        conf = float(
+    utilities = _utilities_from_pipes(pipes, frame, length, ground)
+    for utility in utilities:
+        vec = xyz - utility.axis_point
+        along = vec @ utility.direction
+        radial = np.linalg.norm(vec - np.outer(along, utility.direction), axis=1)
+        labels[radial <= utility.radius * 1.5] = Label.UTILITY
+
+    return utilities, labels
+
+
+def _utilities_from_pipes(
+    pipes: list[LegacyPipe], frame: TrenchFrame, length: float, ground: Plane
+) -> list[Utility]:
+    utilities = []
+    for i, pipe in enumerate(pipes, start=1):
+        mid, direction = pipe.axis_point, pipe.direction
+        radius = float(pipe.radius)
+        cover = _ground_z_at(ground, mid[:2]) - (float(mid[2]) + radius)
+        station = float(frame.to_frame(mid.reshape(1, 3))[0, 0] + length / 2)
+        angle = math.degrees(math.acos(min(abs(float(direction @ frame.u)), 1.0)))
+        visible_length = float(np.linalg.norm(pipe.end - pipe.start))
+        rmse, n_inliers = float(pipe.rms_error), int(pipe.n_inliers)
+        confidence = float(
             np.clip(
-                0.4 * min(n_inl / 500.0, 1.0)
+                0.4 * min(n_inliers / 500.0, 1.0)
                 + 0.3 * max(0.0, 1.0 - rmse / 0.01)
                 + 0.3 * min(visible_length / length, 1.0),
                 0.0,
@@ -732,26 +717,43 @@ def _detect_utilities(
         )
         utilities.append(
             Utility(
-                id=f"U{i + 1}",
+                id=f"U{i}",
                 kind="pipe",
                 axis_point=mid,
-                direction=d,
-                radius=r,
+                direction=direction,
+                radius=radius,
                 cover=cover,
                 station=station,
-                crossing_angle_deg=crossing_angle,
+                crossing_angle_deg=angle,
                 visible_length=visible_length,
-                inliers=n_inl,
+                inliers=n_inliers,
                 rmse=rmse,
-                confidence=conf,
+                confidence=confidence,
             )
         )
-        vec = xyz - mid
-        along = vec @ d
-        radial = np.linalg.norm(vec - np.outer(along, d), axis=1)
-        labels[radial <= r * 1.5] = Label.UTILITY
+    return utilities
 
-    return utilities, labels
+
+def _label_local_pipe_surfaces(
+    xyz: np.ndarray, labels: np.ndarray, pipes: list[LegacyPipe]
+) -> None:
+    """Label a bounded annulus around each recovered visible run."""
+    x, y, z = xyz.T
+    for pipe in pipes:
+        tolerance = min(0.025, 0.25 * pipe.radius, max(0.008, 2.5 * pipe.rms_error))
+        reach = pipe.radius + tolerance
+        lo = np.minimum(pipe.start, pipe.end) - reach
+        hi = np.maximum(pipe.start, pipe.end) + reach
+        in_box = (
+            (x >= lo[0]) & (x <= hi[0]) & (y >= lo[1]) & (y <= hi[1]) & (z >= lo[2]) & (z <= hi[2])
+        )
+        indices = np.flatnonzero(in_box)
+        delta = xyz[indices] - pipe.start
+        axial = delta @ pipe.direction
+        radial_sq = np.einsum("ij,ij->i", delta, delta) - axial**2
+        visible = (axial >= 0) & (axial <= np.linalg.norm(pipe.end - pipe.start))
+        surface = (radial_sq >= (pipe.radius - tolerance) ** 2) & (radial_sq <= reach**2)
+        labels[indices[visible & surface]] = Label.UTILITY
 
 
 # ---------------------------------------------------------------------------
@@ -1059,6 +1061,7 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
         suv, depth_below, length, width, ground_z_centre - floor_z
     )
     utilities: list[Utility] = []
+    local_pipes: list[LegacyPipe] = []
     if footprint_conflict is None:
         utilities, labels_sub = _detect_utilities(
             xyz,
@@ -1073,6 +1076,23 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
             config,
             rng,
         )
+    else:
+        from trenchtwin.core._bend import recover_bend_pipes
+
+        recovery = recover_bend_pipes(xyz, config, ground_z_centre - floor_z)
+        if recovery is not None:
+            upper_ground, candidates = recovery
+            # The alternate plane must also agree with the independent rim estimate.
+            rim_error = abs(_ground_z_at(upper_ground, frame.origin[:2]) - ground_z_centre)
+            if candidates and rim_error <= max(0.20, 0.20 * (ground_z_centre - floor_z)):
+                ground = upper_ground
+                depth_below = -ground.signed_distance(xyz)
+                labels_sub = _segment(
+                    xyz, suv, frame, length, width, floor_z, depth_below, sigma_g, wall_sigma
+                )
+                local_pipes = candidates
+                utilities = _utilities_from_pipes(local_pipes, frame, length, ground)
+                _label_local_pipe_surfaces(xyz, labels_sub, local_pipes)
     t1 = _tick("utilities", t1)
 
     # Geometry
@@ -1089,11 +1109,19 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
         is_outlier = np.ones(len(cloud), dtype=bool)
         is_outlier[idx_keep] = False
         labels_full[is_outlier] = Label.NOISE
+    if local_pipes:
+        _label_local_pipe_surfaces(xyz_local, labels_full, local_pipes)
 
     cloud_summary = _cloud_summary(cloud, n_used)
     t1 = _tick("cloud_summary", t1)
 
-    qa = _run_qa(geom, utilities, cloud_summary, config.qa, footprint_conflict is not None)
+    qa = _run_qa(
+        geom,
+        utilities,
+        cloud_summary,
+        config.qa,
+        footprint_conflict is not None and not local_pipes,
+    )
     if footprint_conflict is not None:
         qa.append(
             QACheck(
@@ -1104,6 +1132,18 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
                 "Single straight trench",
                 "",
                 footprint_conflict + " Treat the geometry and dimensions as approximate.",
+            )
+        )
+    if local_pipes:
+        qa.append(
+            QACheck(
+                "utilities.partial",
+                "Partial pipe search",
+                Status.WARN,
+                float(len(local_pipes)),
+                "informational",
+                "count",
+                "Only supported local runs were fitted. Unreported runs require review.",
             )
         )
     if wall_bow > _STRAIGHT_AXIS_TOL_M:

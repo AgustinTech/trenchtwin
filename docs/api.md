@@ -93,15 +93,25 @@ emitted when the deviation exceeds 0.10 m at two or more sampled interior statio
 wall evidence. Its absence does not certify straightness, especially if either wall is occluded.
 When present, treat the dimensions and fitted utilities as approximate.
 
-Stronger conflicts with the straight footprint produce a `geometry.footprint` failure and skip
-pipe fitting. The point cloud and approximate geometry remain available for inspection. In that
-case, `utilities` is empty, `metrics.pipe_fitting_skipped` is true, and `utilities.detected` has a
-null value instead of a measured count. Re-analyse an existing scan to apply this check.
+Stronger conflicts with the straight footprint produce a `geometry.footprint` failure. Where a
+two-run alignment and individual cylinders have sufficient support, the analysis returns those
+visible pipe runs and a `utilities.partial` warning. Geometry and station coordinates still use
+the approximate global frame. Unreported runs require review. With no supported local fits,
+`utilities` is empty, `metrics.pipe_fitting_skipped` is true, and `utilities.detected` has a null
+value instead of a measured count. Re-analyse an existing scan to apply this check.
 
 For sparsely labelled floors, analysis can recover a single step between two stable levels when
 both sides of the trench support the observed heights. The recovered points are labelled as floor
 and inform the profile and sections. `geometry.floor_coverage` counts observed stations only.
 Depth near the transition is approximate at the profile's sampling resolution.
+
+`analysis.geometry.profile.floor_observed` contains one boolean per profile station. A true value
+means floor points contributed to the station before interpolation. A false value marks missing
+direct floor support even if the profile contains an estimated elevation. The field is omitted for
+older stored analyses. When the footprint QA fails, the stations and their locations are approximate.
+
+GeoJSON includes the pipe fitting state and the inlier count and fit residual of each utility.
+DXF exports with a failed footprint check include a review note on the `QA` layer.
 
 ### Export names
 

@@ -113,8 +113,8 @@ def read_cloud(path: str | Path, *, crs: str | None = None, up_axis: UpAxis = "a
 def read_labels(path: str | Path) -> NDArray[np.uint8] | None:
     """Per-point labels stored in a file, aligned with the points of :func:`read_cloud`.
 
-    Reads the ``label``/``classification`` column of text and PLY files and the
-    classification of LAS files (mapped to labels with :data:`ASPRS_TO_LABEL`).
+    Reads the ``label``/``classification`` column of text and PLY files and the PLY ``class``
+    field. LAS classification is mapped to labels with :data:`ASPRS_TO_LABEL`.
 
     Returns:
         ``(N,)`` uint8 labels, or ``None`` when the file stores none (LAS files

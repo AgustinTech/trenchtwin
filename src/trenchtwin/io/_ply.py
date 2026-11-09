@@ -15,7 +15,7 @@ Vertex properties, matched case-insensitively:
 * intensity — ``intensity`` or ``scalar_intensity``;
 * colour — ``red``/``green``/``blue``, ``r``/``g``/``b`` or ``diffuse_red``/...;
   8-bit, 16-bit or normalised floats, converted to 8 bit;
-* label — ``label``, ``classification``, ``scalar_label`` or ``scalar_classification``.
+* label — ``label``, ``classification``, ``scalar_label``, ``scalar_classification`` or ``class``.
 
 A ``comment crs EPSG:25830`` header line gives the CRS.
 
@@ -83,7 +83,7 @@ _ROLE_NAMES: dict[str, tuple[str, ...]] = {
     "red": ("red", "r", "diffuse_red"),
     "green": ("green", "g", "diffuse_green"),
     "blue": ("blue", "b", "diffuse_blue"),
-    "label": ("label", "classification", "scalar_label", "scalar_classification"),
+    "label": ("label", "classification", "scalar_label", "scalar_classification", "class"),
 }
 _COLOR_ROLES = ("red", "green", "blue")
 #: PLY type names used by the writer, by NumPy type code.

@@ -4,6 +4,7 @@ Usage:
     python -m trenchtwin.bench
     python -m trenchtwin.bench --markdown docs/BENCHMARK.md
     python -m trenchtwin.bench --json out/bench.json
+    python -m trenchtwin.bench --opentrench scan.ply --repeats 5
 """
 
 from __future__ import annotations
@@ -319,11 +320,71 @@ def run_benchmark() -> list[SceneResult]:
     return results
 
 
+def _run_opentrench(path: Path, repeats: int) -> dict[str, str | int | float | bool | None]:
+    from trenchtwin.core import analyze
+    from trenchtwin.io import read_cloud, read_labels
+    from trenchtwin.model import Label
+
+    cloud = read_cloud(path)
+    reference = read_labels(path)
+    if reference is None or len(reference) != len(cloud) or np.any(reference > 4):
+        raise ValueError(f"{path.name}: expected OpenTrench3D point classes (0–4).")
+
+    # Classes are kept outside the input to analyze(). Class 4 is unscored.
+    observed_times = []
+    result = analyze(cloud)
+    observed_times.append(result.timings_ms["total"])
+    for _ in range(repeats - 1):
+        result = analyze(cloud)
+        observed_times.append(result.timings_ms["total"])
+    utility = np.isin(reference, (0, 1, 3))
+    predicted = result.labels == Label.UTILITY
+    true_positive = int(np.count_nonzero(utility & predicted))
+    false_positive = int(np.count_nonzero((reference == 2) & predicted))
+    reference_count = int(np.count_nonzero(utility))
+    scored = true_positive + false_positive
+    return {
+        "scan": path.name,
+        "points": len(cloud),
+        "reference_utility_points": reference_count,
+        "true_positive_points": true_positive,
+        "false_positive_points": false_positive,
+        "point_precision": true_positive / scored if scored else None,
+        "point_recall": true_positive / reference_count if reference_count else None,
+        "fitted_runs": len(result.utilities),
+        "pipe_fitting_skipped": result.pipe_fitting_skipped,
+        "qa": result.status.value,
+        "repeats": repeats,
+        "analysis_ms_p50": round(float(np.median(observed_times)), 2),
+        "analysis_ms_p95": round(float(np.percentile(observed_times, 95)), 2),
+    }
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="TrenchTwin accuracy benchmark")
     parser.add_argument("--markdown", metavar="PATH", help="Write markdown results to PATH")
     parser.add_argument("--json", metavar="PATH", help="Write JSON results to PATH")
+    parser.add_argument("--opentrench", metavar="PLY", action="append", type=Path)
+    parser.add_argument(
+        "--repeats", type=int, default=1, help="Runs per labelled OpenTrench3D scan"
+    )
     args = parser.parse_args(argv)
+
+    if args.opentrench:
+        if args.markdown or args.repeats < 1:
+            parser.error("--opentrench takes a positive repeat count and JSON output only")
+        payload = json.dumps(
+            [_run_opentrench(path, args.repeats) for path in args.opentrench], indent=2
+        )
+        if args.json:
+            p = Path(args.json)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(payload + "\n", encoding="utf-8")
+        else:
+            print(payload)
+        return
+    if args.repeats != 1:
+        parser.error("--repeats requires --opentrench")
 
     print("Running TrenchTwin benchmark…")
     results = run_benchmark()

@@ -82,6 +82,16 @@ def analysis_to_dict(analysis: Analysis, *, include_labels: bool = False) -> dic
         )
 
     prof = g.profile
+    profile_out = {
+        "stations": _v(prof.stations),
+        "ground_z": _v(prof.ground_z),
+        "floor_z": _v(prof.floor_z),
+        "depth": _v(prof.depth),
+        "width_top": _v(prof.width_top),
+        "width_bottom": _v(prof.width_bottom),
+    }
+    if prof.floor_observed is not None:
+        profile_out["floor_observed"] = prof.floor_observed.tolist()
     utilities_out = []
     for u in analysis.utilities:
         utilities_out.append(
@@ -157,14 +167,7 @@ def analysis_to_dict(analysis: Analysis, *, include_labels: bool = False) -> dic
             "centerline_local": _v2(g.centerline),
             "outline": world(g.outline),
             "outline_local": _v2(g.outline),
-            "profile": {
-                "stations": _v(prof.stations),
-                "ground_z": _v(prof.ground_z),
-                "floor_z": _v(prof.floor_z),
-                "depth": _v(prof.depth),
-                "width_top": _v(prof.width_top),
-                "width_bottom": _v(prof.width_bottom),
-            },
+            "profile": profile_out,
             "sections": sections_out,
         },
         "utilities": utilities_out,
@@ -220,6 +223,7 @@ def analysis_from_dict(data: dict[str, Any]) -> Analysis:
     gd = data["geometry"]
     gp_d = gd["ground_plane"]
     prof_d = gd["profile"]
+    floor_observed = prof_d.get("floor_observed")
     profile = LongProfile(
         stations=np.array(prof_d["stations"]),
         ground_z=np.array(prof_d["ground_z"]),
@@ -227,6 +231,7 @@ def analysis_from_dict(data: dict[str, Any]) -> Analysis:
         depth=np.array(prof_d["depth"]),
         width_top=np.array(prof_d["width_top"]),
         width_bottom=np.array(prof_d["width_bottom"]),
+        floor_observed=None if floor_observed is None else np.asarray(floor_observed, dtype=bool),
     )
     sections = []
     for s in gd.get("sections", []):
@@ -356,6 +361,11 @@ def to_geojson(analysis: Analysis) -> dict[str, Any]:
 
     g = analysis.geometry
     features: list[dict[str, Any]] = []
+    pipe_fitting = "complete"
+    if analysis.pipe_fitting_skipped:
+        pipe_fitting = "skipped"
+    elif any(check.id == "utilities.partial" for check in analysis.qa):
+        pipe_fitting = "partial"
 
     # Trench outline polygon
     outline_coords = to_wgs84(g.outline)
@@ -401,6 +411,8 @@ def to_geojson(analysis: Analysis) -> dict[str, Any]:
                     "crossing_angle_deg": round(u.crossing_angle_deg, 1),
                     "visible_length_m": round(u.visible_length, 2),
                     "confidence": round(u.confidence, 3),
+                    "fit_inliers": u.inliers,
+                    "fit_rmse_m": u.rmse,
                 },
             }
         )
@@ -451,6 +463,7 @@ def to_geojson(analysis: Analysis) -> dict[str, Any]:
             "volume_m3": float(g.volume),
             "qa_status": _status_str(analysis.status),
             "n_utilities": len(analysis.utilities),
+            "pipe_fitting": pipe_fitting,
             "crs": crs,
             # True: coordinates are WGS84 longitude/latitude (RFC 7946). False: they
             # are the cloud's own coordinates (no CRS, or no pyproj to convert them).
@@ -463,6 +476,12 @@ def to_geojson(analysis: Analysis) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # DXF (R2000 via ezdxf, R12 fallback)
 # ---------------------------------------------------------------------------
+
+_DXF_FOOTPRINT_NOTE = "APPROXIMATE FOOTPRINT - REVIEW BEFORE USE"
+
+
+def _has_footprint_failure(analysis: Analysis) -> bool:
+    return any(q.id == "geometry.footprint" and q.status == Status.FAIL for q in analysis.qa)
 
 
 def to_dxf(analysis: Analysis) -> str:
@@ -513,6 +532,13 @@ def _to_dxf_ezdxf(analysis: Analysis) -> str:
             dxfattribs={"layer": "UTILITIES"},
         )
 
+    if _has_footprint_failure(analysis):
+        doc.layers.add("QA")
+        msp.add_text(
+            _DXF_FOOTPRINT_NOTE,
+            dxfattribs={"layer": "QA", "insert": tuple(outline_world[0]), "height": 0.15},
+        )
+
     buf = io.StringIO()
     doc.write(buf)
     return buf.getvalue()
@@ -523,6 +549,10 @@ def _to_dxf_raw(analysis: Analysis) -> str:
     lines: list[str] = []
     offset = np.asarray(analysis.cloud.offset)
     g = analysis.geometry
+    approximate = _has_footprint_failure(analysis)
+    layers = ["OUTLINE", "CENTERLINE", "UTILITIES"]
+    if approximate:
+        layers.append("QA")
 
     def ln(code: int, value: object) -> None:
         lines.append(f"{code:3d}\n{value}")
@@ -535,8 +565,8 @@ def _to_dxf_raw(analysis: Analysis) -> str:
     ln(2, "TABLES")
     ln(0, "TABLE")
     ln(2, "LAYER")
-    ln(70, 3)
-    for lyr in ("OUTLINE", "CENTERLINE", "UTILITIES"):
+    ln(70, len(layers))
+    for lyr in layers:
         ln(0, "LAYER")
         ln(2, lyr)
         ln(70, 0)
@@ -582,6 +612,14 @@ def _to_dxf_raw(analysis: Analysis) -> str:
         ln(20, f"{ap[1]:.4f}")
         ln(30, f"{ap[2]:.4f}")
         ln(40, f"{u.radius:.4f}")
+
+    if approximate:
+        ln(0, "TEXT")
+        ln(8, "QA")
+        for code, coord in zip((10, 20, 30), outline_w[0], strict=True):
+            ln(code, f"{coord:.4f}")
+        ln(40, 0.15)
+        ln(1, _DXF_FOOTPRINT_NOTE)
 
     ln(0, "ENDSEC")
     ln(0, "EOF")

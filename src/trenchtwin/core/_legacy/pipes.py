@@ -78,6 +78,7 @@ class _Limits:
     tol: float  # inlier band of a refined circle
     half_width: float  # of the trench
     length: float  # of the trench
+    strict_support: bool = False
 
 
 # --------------------------------------------------------------------------------------
@@ -343,6 +344,22 @@ def _coverage_ok(q: np.ndarray, u: np.ndarray, x: np.ndarray, length: float) -> 
     return int((np.bincount(ub, minlength=_U_BINS) > 0).sum()) >= _MIN_U_BIN_FRACTION * _U_BINS
 
 
+def _station_support_ok(q: np.ndarray, u: np.ndarray, x: np.ndarray) -> bool:
+    """Require a crown and flanks along the fit, not a circle assembled across stations."""
+    if float(np.sqrt(np.mean(_residuals(x, q, u) ** 2))) > 0.017:
+        return False
+    angles = np.arctan2(q[:, 1] - x[1] - x[4] * u, q[:, 0] - x[0] - x[3] * u)
+    lo, hi = float(u.min()), float(u.max())
+    stations = np.linspace(lo, hi, _U_BINS + 1)
+    crown = (angles > math.pi / 3) & (angles < 2 * math.pi / 3)
+    counts = np.histogram(u[crown], bins=stations)[0]
+    if np.count_nonzero(counts >= max(3, int(crown.sum() * 0.025))) < 5:
+        return False
+    sectors = np.linspace(0, math.pi, 7)
+    arc_counts = np.histogram2d(u, angles, bins=(stations, sectors))[0]
+    return np.count_nonzero(np.count_nonzero(arc_counts >= 3, axis=1) >= 3) >= 4
+
+
 def _best_cylinder(
     q: np.ndarray, u: np.ndarray, rng: np.random.Generator, lim: _Limits
 ) -> tuple[np.ndarray, np.ndarray] | None:
@@ -369,6 +386,7 @@ def _best_cylinder(
             and abs(x[0]) <= lim.half_width + 0.05
             and x[1] - r >= -max(0.05, 4.0 * lim.sigma)
             and _coverage_ok(q[inl], u[inl], x, lim.length)
+            and (not lim.strict_support or _station_support_ok(q[inl], u[inl], x))
         )
         if not plausible:
             continue
@@ -430,6 +448,8 @@ def detect_pipes(
     radius_range: tuple[float, float] = (0.02, 0.3),
     max_pipes: int = 6,
     seed: int = 0,
+    *,
+    strict_support: bool = False,
 ) -> list[Pipe]:
     """Find the straight pipes lying in a detected trench.
 
@@ -445,6 +465,7 @@ def detect_pipes(
         radius_range: ``(min, max)`` pipe radius in metres; a fitted radius may exceed it by 10 %.
         max_pipes: stop after this many pipes (the ones with the most points are found first).
         seed: seed of the RANSAC sampling (the result is deterministic).
+        strict_support: require crown and flank observations at multiple stations.
 
     Returns:
         A list of :class:`Pipe` sorted by lateral offset (``v`` of the axis midpoint, with the
@@ -500,6 +521,7 @@ def detect_pipes(
         tol=max(2.5 * sigma_c, 0.006),
         half_width=0.5 * float(trench.width),
         length=u_range[1] - u_range[0],
+        strict_support=strict_support,
     )
     tol_remove = max(3.5 * sigma_c, 0.01)
 

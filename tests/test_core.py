@@ -108,8 +108,7 @@ def test_curved_trench_warns_when_a_straight_axis_cannot_follow_both_walls(
     assert checks.get("geometry.straight_axis") == (Status.WARN if warned else None)
 
 
-@pytest.mark.parametrize("yaw", [0.0, 38.0, 91.0])
-def test_elbow_without_pipes_does_not_export_wall_cylinders(yaw):
+def _elbow_cloud(yaw: float, *, has_pipes: bool = False) -> PointCloud:
     rng = np.random.default_rng(4)
     xy = rng.uniform([-4, -2], [2, 4], (32_000, 2))
     x, y = xy.T
@@ -124,17 +123,49 @@ def test_elbow_without_pipes_does_not_export_wall_cylinders(yaw):
         wall_xy = start + rng.random((n, 1)) * (end - start)
         walls.append(np.column_stack((wall_xy, rng.uniform(-1.2, 0, n))))
     xyz = np.vstack((surfaces, *walls))
+    if has_pipes:
+        count, radius = 2000, 0.07
+        theta = rng.uniform(0.0, np.pi, count)
+        first = np.column_stack(
+            (
+                rng.uniform(-2.8, -0.4, count),
+                -0.14 + radius * np.cos(theta),
+                -1.2 + radius + radius * np.sin(theta),
+            )
+        )
+        second_y = rng.uniform(0.6, 2.85, count)
+        theta = rng.uniform(0.0, np.pi, count)
+        second = np.column_stack(
+            (0.02 + radius * np.cos(theta), second_y, -1.2 + radius + radius * np.sin(theta))
+        )
+        xyz = np.vstack((xyz, first, second))
     xyz += rng.normal(0, 0.006, xyz.shape)
     angle = np.deg2rad(yaw)
     c, s = np.cos(angle), np.sin(angle)
     xyz[:, :2] = xyz[:, :2] @ np.array([[c, s], [-s, c]]) + [14, 7]
+    return PointCloud(xyz[rng.permutation(len(xyz))])
 
-    result = analyze(PointCloud(xyz[rng.permutation(len(xyz))]))
+
+@pytest.mark.parametrize("yaw", [0.0, 38.0, 91.0])
+def test_elbow_without_pipes_does_not_export_wall_cylinders(yaw):
+    result = analyze(_elbow_cloud(yaw))
     checks = {check.id: check for check in result.qa}
     assert result.utilities == []
     assert Label.UTILITY not in result.labels
     assert checks["geometry.footprint"].status == Status.FAIL
     assert checks["utilities.detected"].value is None
+
+
+@pytest.mark.parametrize("yaw", [38.0, 91.0])
+def test_elbow_recovers_separate_supported_pipe_runs(yaw):
+    result = analyze(_elbow_cloud(yaw, has_pipes=True))
+    assert [pipe.diameter_mm for pipe in result.utilities] == pytest.approx([140, 140], abs=8)
+    first, second = result.utilities
+    assert abs(first.direction @ second.direction) < 0.15
+    checks = {check.id: check.status for check in result.qa}
+    assert checks["geometry.footprint"] == Status.FAIL
+    assert checks["utilities.partial"] == Status.WARN
+    assert not result.pipe_fitting_skipped
 
 
 @pytest.mark.parametrize(

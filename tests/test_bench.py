@@ -5,9 +5,12 @@ from __future__ import annotations
 import dataclasses
 import json
 
+import numpy as np
 import pytest
 
 from trenchtwin import bench
+from trenchtwin.io import write_cloud
+from trenchtwin.synthetic import LABEL_PIPE_BASE, generate_trench_labeled
 
 SMALL_SCENE = {
     "name": "tiny",
@@ -153,3 +156,22 @@ def test_full_benchmark_all_scenes_pass() -> None:
     results = bench.run_benchmark()
     assert len(results) == len(bench.SCENES)
     assert all(r.passed for r in results)
+
+
+def test_opentrench_benchmark_reads_native_class_column(tmp_path) -> None:
+    cloud, labels, _ = generate_trench_labeled(length=5, density=800, seed=14)
+    path = tmp_path / "labelled.ply"
+    classes = np.where(labels >= LABEL_PIPE_BASE, 0, 2).astype(np.uint8)
+    write_cloud(cloud, path, labels=classes)
+    path.write_bytes(
+        path.read_bytes().replace(b"property uchar label\n", b"property uchar class\n", 1)
+    )
+    out = tmp_path / "result.json"
+
+    bench.main(["--opentrench", str(path), "--json", str(out)])
+
+    [row] = json.loads(out.read_text())
+    assert row["reference_utility_points"] == int(np.count_nonzero(classes == 0))
+    assert row["true_positive_points"] > 0
+    assert 0 < row["point_recall"] <= 1
+    assert row["pipe_fitting_skipped"] is False

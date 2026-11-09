@@ -245,6 +245,8 @@ class LongProfile:
     depth: FloatArray
     width_top: FloatArray
     width_bottom: FloatArray
+    #: Per-station support before interpolation. None for older saved profiles.
+    floor_observed: NDArray[np.bool_] | None = None
 
 
 @dataclass(slots=True)
