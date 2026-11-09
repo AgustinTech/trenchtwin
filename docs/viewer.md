@@ -20,6 +20,7 @@ conditional responses with ETags.
 | Measure | Choose **Measure** or press `M`, then pick two points on the cloud. |
 | Cross-section | The section panel includes a mini plan, station controls, top and bottom width, depth and pipe cuts. The section plane is shown in 3D. |
 | Analysis and QA | Choose **Section** for the station slider or select the quality badge to jump to the checks. The inspector shows geometry, pipe cover, scan coverage and individual checks. Provisional `±` values are estimates based on the scan and fit. |
+| Floor evidence | The section panel distinguishes observed floor from stations that need review or recapture. **Next gap** opens the next section with missing floor support. Re-analyse older scans to obtain the evidence map. |
 | Exports | **Export** opens the downloads for the selected scan. See [api.md](api.md#export-names) for the formats. |
 
 The viewer uses a side inspector at 900 px and wider and a bottom sheet at narrower widths.
@@ -51,14 +52,26 @@ check. Both are smartphone photogrammetry samples under CC BY-NC 4.0.
 
 | Scan | Points read | Quick preview | Automated analysis |
 |---|---:|---:|---|
-| `Area_1_Site_2_part_3.ply` | 4,364,985 | 1,000,000 | The straight footprint fails QA and pipe fitting is skipped. Floor coverage remains below the QA target. |
-| `Area_3_Site_02.ply` | 1,207,592 | 1,000,000 | Two cover checks failed. One fitted cylinder had a 1.426 m diameter. |
+| `Area_1_Site_2_part_3.ply` | 4,364,985 | 1,000,000 | Two locally supported pipe runs. The global straight footprint still fails QA. |
+| `Area_3_Site_02.ply` | 1,207,592 | 1,000,000 | The legacy straight fit still reports two runs and fails QA. |
 
 On `Area_1_Site_2_part_3.ply`, the previous straight fit (`5e31fdf`) labelled 58,053
 points as utilities. Comparing the output labels in input order to the PLY `class` field
 shows that 35,748 of those points are annotated as excavation (class 2).
-These annotations evaluate point classes. Metric accuracy still requires independent
-reference measurements. The local presentation keeps `Area_1_Site_2_part_3.ply`
+
+Run the point-class evaluation on the original labelled PLY files:
+
+```bash
+python -m trenchtwin.bench --opentrench Area_1_Site_2_part_3.ply \
+  --opentrench Area_3_Site_02.ply --repeats 7 --json out/opentrench.json
+```
+
+On the first scan, used to develop the elbow fit, 260,011 of 260,691 utility-labelled output
+points match the reference utility classes (99.74% point precision, 23.51% point recall). On the
+second scan, held out from the elbow fit, the straight path is unchanged (12.76% point precision,
+4.25% point recall). This evaluation compares point classes and reports the fraction recovered.
+Surveyed diameter, cover and position still require independent reference measurements. The local
+presentation keeps `Area_1_Site_2_part_3.ply`
 as **Utility trench**. Its **Full detail** view uses all 4,364,985 points. The
 reconstructed demonstration surface has 269,829 vertices and 524,256 triangles.
 

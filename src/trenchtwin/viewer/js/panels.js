@@ -5,7 +5,8 @@
 // the sheet and tells the panels whether the Section group is on screen.
 import { fmtM, isNum, pipeFittingSkipped, profileAt, stationRange } from './core.js';
 import {
-  TRENCH_FOOTNOTE, checkRows, defaultStation, offsetWords, pipeAnnouncement, pipeFacts, pipeRow, sectionSummary,
+  TRENCH_FOOTNOTE, checkRows, defaultStation, floorAlignmentNeedsReview, floorEvidence, floorEvidenceAt, nextFloorGap,
+  offsetWords, pipeAnnouncement, pipeFacts, pipeRow, sectionSummary,
   sectionValues, sliceFootnote, stepStation, trenchRows,
 } from './facts.js';
 import { Spring, reducedMotion } from './motion.js';
@@ -29,6 +30,7 @@ export const EXPORTS = [
 ];
 
 const STATUS_ICON = { pass: 'check', warn: 'warn', fail: 'fail' };
+const FLOOR_STATUS = { observed: 'Floor observed', review: 'Review alignment', recapture: 'Recapture floor' };
 /** Stations the user left each scan at (this page load). */
 const remembered = new Map();
 
@@ -73,7 +75,7 @@ function figures(list) {
 export function createPanels(ctx, slots) {
   const S = {
     meta: null, analysis: null, model: null, prepared: null,
-    station: NaN, target: NaN, range: [0, 1], active: false, drawPending: 0, names: new Map(),
+    station: NaN, target: NaN, range: [0, 1], active: false, drawPending: 0, names: new Map(), floorEvidence: [],
   };
   const spring = new Spring(0, 'snappy');
   spring.onChange((s) => apply(s));
@@ -95,8 +97,15 @@ export function createPanels(ctx, slots) {
         h('div', { class: 'sv-value' }, sec.values[i].value, sec.values[i].pm)),
       extra);
     sec.foot = h('p', { class: 'footnote section-foot' });
+    sec.evidenceTrack = h('div', { class: 'floor-evidence-track', 'aria-hidden': 'true' });
+    sec.evidenceStatus = h('span', { id: 'floor-evidence-status', class: 'floor-evidence-status' });
+    sec.evidenceNote = h('p', { class: 'floor-evidence-note' });
+    sec.evidenceJump = h('button', { type: 'button', class: 'btn-text floor-evidence-jump', text: 'Next gap', onclick: goToFloorGap });
+    sec.evidence = h('div', { class: 'floor-evidence', role: 'group', 'aria-label': 'Floor evidence', hidden: true },
+      h('div', { class: 'floor-evidence-heading', text: 'Floor evidence' }), sec.evidenceTrack,
+      h('div', { class: 'floor-evidence-controls' }, sec.evidenceStatus, sec.evidenceJump), sec.evidenceNote);
     sec.group = h('div', { class: 'group section-group' },
-      sec.planEl, sec.figure,
+      sec.planEl, sec.evidence, sec.figure,
       h('div', { class: 'section-values' },
         cell(0, 'Station', h('div', { class: 'stepper' }, sec.prev, sec.next)),
         cell(1, 'Depth'), cell(2, 'Top width'), cell(3, 'Bottom width')));
@@ -114,6 +123,35 @@ export function createPanels(ctx, slots) {
     sec.view = new SectionView(sec.canvas);
     wireProbe();
     setTheme();
+  }
+
+  function goToFloorGap() {
+    const target = nextFloorGap(S.floorEvidence, S.target);
+    if (!isNum(target)) return;
+    setStation(target, { animate: true });
+    ctx.announce?.(`Floor evidence gap at ${fmtM(target, 2)}.`);
+  }
+
+  function renderFloorEvidence() {
+    const evidence = S.floorEvidence;
+    if (!sec.evidence) return;
+    sec.evidence.hidden = !evidence.length;
+    if (!evidence.length) {
+      sec.plan.knob.removeAttribute('aria-describedby');
+      return;
+    }
+    sec.plan.knob.setAttribute('aria-describedby', sec.evidenceStatus.id);
+    const segments = document.createDocumentFragment();
+    for (const { from, to, status } of evidence) {
+      const span = h('span', { 'data-status': status });
+      span.style.flexGrow = String(to - from);
+      segments.append(span);
+    }
+    sec.evidenceTrack.replaceChildren(segments);
+    sec.evidenceJump.hidden = !evidence.some((run) => run.status === 'recapture');
+    sec.evidenceNote.textContent = floorAlignmentNeedsReview(S.analysis)
+      ? 'Station positions are approximate. Check the trench alignment.'
+      : 'Floor visibility at sampled profile stations.';
   }
 
   function wireProbe() {
@@ -160,6 +198,11 @@ export function createPanels(ctx, slots) {
     const s = Math.min(S.range[1], Math.max(S.range[0], raw));
     S.station = s;
     sec.plan?.setStation(s, isNum(S.target) ? S.target : s);
+    const floorStatus = floorEvidenceAt(S.floorEvidence, s);
+    if (floorStatus && sec.evidenceStatus && sec.evidenceStatus.dataset.status !== floorStatus) {
+      sec.evidenceStatus.dataset.status = floorStatus;
+      sec.evidenceStatus.textContent = FLOOR_STATUS[floorStatus];
+    }
     if (sec.values) {
       const vals = sectionValues(profileAt(S.model, s), S.analysis);
       vals.forEach((v, i) => {
@@ -309,6 +352,7 @@ export function createPanels(ctx, slots) {
     S.analysis = analysis || null;
     S.model = model || null;
     S.prepared = null;
+    S.floorEvidence = floorEvidence(S.analysis);
     S.names = new Map();
     if (S.analysis) {
       renderTrench();
@@ -321,6 +365,7 @@ export function createPanels(ctx, slots) {
     if (!S.model) { show(slots.section, false); return; }
     for (const p of S.model.pipes) S.names.set(p.id, pipeRow(p, S.model, S.analysis).name);
     buildSection();
+    renderFloorEvidence();
     show(slots.section, true);
     S.range = stationRange(S.model);
     sec.plan.setData(S.model, null);
@@ -342,6 +387,7 @@ export function createPanels(ctx, slots) {
     spring.stop();
     if (S.active) ctx.scene?.setSectionStation(null);
     S.meta = S.analysis = S.model = S.prepared = null;
+    S.floorEvidence = [];
     S.station = S.target = NaN;
     S.active = false;
     for (const k of ['section', 'trench', 'pipes', 'checks', 'notes', 'exportGroup']) show(slots[k], false);

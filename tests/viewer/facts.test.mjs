@@ -6,7 +6,9 @@ import { readFileSync } from 'node:fs';
 
 import { trenchModel } from '../../src/trenchtwin/viewer/js/core.js';
 import {
-  checkConcernsPipe, checkRows, defaultStation, directionWords, keyStep, offsetWords, pipeAnnouncement,
+  checkConcernsPipe, checkRows, defaultStation, directionWords, floorAlignmentNeedsReview,
+  floorEvidence, floorEvidenceAt, keyStep, nextFloorGap,
+  offsetWords, pipeAnnouncement,
   pipeClearance, pipeFacts, pipeRow, planTransform, sectionSummary, sectionValues, sliceFootnote,
   stationValueText, stepStation, trenchRows,
 } from '../../src/trenchtwin/viewer/js/facts.js';
@@ -183,6 +185,37 @@ test('checks distinguish skipped pipe fitting from a completed search', () => {
     value: null, limit: 'informational', message: 'Pipe fitting was skipped.' }] });
   assert.equal(c.rows[0].title, 'Pipe fitting');
   assert.equal(c.rows[0].sub, 'Pipe fitting was skipped.');
+});
+
+test('floor evidence marks gaps from observations even when the profile has an interpolated height', () => {
+  const analysis = { geometry: { profile: {
+    stations: [0, 1, 3, 4, 6], floor_z: [-1.1, -1.1, -1.15, -1.2, -1.2],
+    floor_observed: [true, false, false, true, false],
+  } } };
+  const evidence = floorEvidence(analysis);
+  assert.deepEqual(evidence, [
+    { from: 0, to: 0.5, status: 'observed' },
+    { from: 0.5, to: 3.5, status: 'recapture' },
+    { from: 3.5, to: 5, status: 'observed' },
+    { from: 5, to: 6, status: 'recapture' },
+  ]);
+  assert.equal(floorEvidenceAt(evidence, 3.5), 'observed');
+  assert.equal(floorEvidenceAt(evidence, 6), 'recapture');
+  assert.equal(floorEvidenceAt(evidence, NaN), null);
+  assert.equal(nextFloorGap(evidence, 3), 5.5);
+  assert.equal(nextFloorGap(evidence, 6), 2);
+  assert.equal(nextFloorGap([], 0), null);
+});
+
+test('floor evidence reserves review for approximate alignment and leaves old scans unclassified', () => {
+  const profile = { stations: [0, 1, 2], floor_observed: [true, false, true] };
+  const analysis = { geometry: { profile }, qa: [{ id: 'geometry.footprint', status: 'fail' }] };
+  assert.deepEqual(floorEvidence(analysis).map((run) => run.status), ['review', 'recapture', 'review']);
+  assert.equal(floorAlignmentNeedsReview({ qa: [{ id: 'geometry.straight_axis', status: 'warn' }] }), true);
+  assert.equal(floorAlignmentNeedsReview({ qa: [{ id: 'geometry.straight_axis', status: 'pass' }] }), false);
+  assert.deepEqual(floorEvidence({ geometry: { profile: { stations: [0, 1, 2] } } }), []);
+  assert.deepEqual(floorEvidence({ geometry: { profile: { ...profile, floor_observed: [true, true] } } }), []);
+  assert.deepEqual(floorEvidence({ geometry: { profile: { ...profile, stations: [0, 2, 1] } } }), []);
 });
 
 test('trench rows carry ± exactly on measured figures', () => {

@@ -43,6 +43,24 @@
 /* ── section group ───────────────────────────────────────────────────────── */
 .section-group { padding: 0; overflow: hidden; }
 
+.floor-evidence { padding: 6px 16px 10px; box-shadow: inset 0 .5px 0 var(--separator); }
+.floor-evidence-heading, .floor-evidence-note { font-size: 12px; line-height: 16px; color: var(--text-2); }
+.floor-evidence-heading { font-weight: 600; }
+.floor-evidence-track { display: flex; height: 5px; margin: 6px 6px 0; border-radius: 3px; overflow: hidden; }
+.floor-evidence-track span { flex: 1 1 0; }
+.floor-evidence-track [data-status="observed"] { background: var(--pass); }
+.floor-evidence-track [data-status="review"] { background: var(--warn); }
+.floor-evidence-track [data-status="recapture"] {
+  background: repeating-linear-gradient(135deg, var(--fail) 0 2px, var(--fail-bg) 2px 4px);
+}
+.floor-evidence-controls { display: flex; min-height: 36px; align-items: center; justify-content: space-between; gap: 8px; }
+.floor-evidence-status { font-size: 13px; line-height: 18px; font-weight: 600; }
+.floor-evidence-status[data-status="observed"] { color: var(--pass); }
+.floor-evidence-status[data-status="review"] { color: var(--warn); }
+.floor-evidence-status[data-status="recapture"] { color: var(--fail); }
+.floor-evidence-jump { min-height: 44px; }
+.floor-evidence-note { margin: 0; }
+
 /* Mini plan: canvas drawing, DOM handle moved by transform only. */
 .plan {
   position: relative; height: 72px; touch-action: pan-y; cursor: pointer;

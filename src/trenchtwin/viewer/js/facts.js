@@ -334,6 +334,44 @@ export function stationValueText(station, range) {
   return `${fmtM(station, 2)} of ${fmtM(range[1], 2)}`.replace(/\u00A0/g, ' ');
 }
 
+export function floorAlignmentNeedsReview(analysis) {
+  const checks = Array.isArray(analysis?.qa) ? analysis.qa : [];
+  return checks.some((c) => (c?.id === 'geometry.footprint' || c?.id === 'geometry.straight_axis')
+    && (c.status === 'warn' || c.status === 'fail'));
+}
+
+/** Contiguous ranges for the nearest sampled station's floor evidence. */
+export function floorEvidence(analysis) {
+  const { stations, floor_observed: observed } = analysis?.geometry?.profile || {};
+  if (!Array.isArray(stations) || stations.length < 2 || !Array.isArray(observed)
+      || observed.length !== stations.length || !observed.every((v) => typeof v === 'boolean')
+      || !stations.every((s, i) => isNum(s) && (i === 0 || s > stations[i - 1]))) return [];
+
+  const approximate = floorAlignmentNeedsReview(analysis);
+  const runs = [];
+  for (let i = 0; i < stations.length; i++) {
+    const status = observed[i] ? (approximate ? 'review' : 'observed') : 'recapture';
+    const from = i === 0 ? stations[i] : (stations[i - 1] + stations[i]) / 2;
+    const to = i === stations.length - 1 ? stations[i] : (stations[i] + stations[i + 1]) / 2;
+    const last = runs.at(-1);
+    if (last?.status === status) last.to = to;
+    else runs.push({ from, to, status });
+  }
+  return runs;
+}
+
+export function floorEvidenceAt(runs, station) {
+  if (!isNum(station)) return null;
+  return (runs.find((run) => station < run.to) ?? runs.at(-1))?.status ?? null;
+}
+
+/** Centre of the next gap in station order, wrapping at the trench end. */
+export function nextFloorGap(runs, station) {
+  const gaps = runs.filter((run) => run.status === 'recapture');
+  const gap = gaps.find((run) => run.from > station) ?? gaps[0];
+  return gap ? (gap.from + gap.to) / 2 : null;
+}
+
 /**
  * The four section values with ±: Station (a chosen position, no ±), Depth,
  * Top width, Bottom width at that station.
