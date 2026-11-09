@@ -1,0 +1,78 @@
+# OpenTrench3D comparison
+
+We use the public [OpenTrench3D v8 dataset](https://www.kaggle.com/datasets/hestogpony/opentrench3d)
+under CC BY-NC 4.0. These are smartphone photogrammetry captures. The evaluation measures utility
+point segmentation. Pipe diameters, cover and positions need independent survey measurements.
+
+The [authors' paper](https://openaccess.thecvf.com/content/CVPR2024W/USM/papers/Hansen_OpenTrench3D_A_Photogrammetric_3D_Point_Cloud_Dataset_for_Semantic_Segmentation_CVPRW_2024_paper.pdf)
+reports 76.5% four-class mIoU for PointVector across the five water-area folds. TrenchTwin outputs a
+single utility class, so this comparison combines reference classes 0, 1 and 3 as utility, uses
+class 2 as excavation, and excludes reference class 4. It reports utility IoU (intersection divided
+by union) rather than averaging per-class IoUs. A direct head-to-head with PointVector requires its
+predictions on the same vertices. The [official repository](https://github.com/SimonBuusJensen/OpenTrench3D)
+provides the dataset and published results. No trench-trained weights were found there.
+
+## Split
+
+Only `Heating_Area_1/Area_1_Site_2_part_3.ply` and `Water_Area_3/Area_3_Site_02.ply` were used to
+train the CPU baseline. Both had already informed the TrenchTwin detector. The three test scans
+were selected before scoring, taking the first site and part by numeric filename order from each
+area below with a 75 MB limit per file. These are three sites, sampled one capture per site.
+
+The entries below are relative to `OpenTrench3D/OpenTrench3D/` in the Kaggle archive.
+
+| Test PLY | SHA-256 |
+|---|---|
+| `Heating_Area_2/Area_2_Site_1_part_1.ply` | `cd8c3ae0348b4e52e81818e0ac842bc3c40722c1232c6442c21e81baf180ddb5` |
+| `Water_Area_4/Area_4_Site_01.ply` | `8480db5f74dee5e5cb7f8e9a18edf050d3cbd20b09cf2b7fbf1f75416f426903` |
+| `Water_Area_5/Area_5_Site_01.ply` | `bc22c90c11c7c22d99143c91504b47c7a80df92db9ad05d44687f613825fdb18` |
+
+## Results
+
+| Test capture | Utility points | TrenchTwin precision / recall / IoU | CPU baseline precision / recall / IoU |
+|---|---:|---|---|
+| Heating Area 2 | 223,885 | — / 0.00% / 0.00% | 27.86% / 67.96% / 24.63% |
+| Water Area 4 | 125,683 | 99.90% / 11.71% / 11.71% | 25.53% / 50.30% / 20.39% |
+| Water Area 5 | 128,943 | — / 0.00% / 0.00% | 29.48% / 69.67% / 26.13% |
+| Pooled counts | 478,511 | 99.90% / 3.08% / 3.08% | 27.78% / 63.78% / 24.00% |
+
+TrenchTwin recovered one run in Water Area 4, skipped fitting in Heating Area 2 and found no
+supported run in Water Area 5. Dashes denote undefined precision with zero positive predictions.
+TrenchTwin matched 14,717 utility points with 14 false positives. The CPU baseline matched 305,206
+utility points with 793,308 false positives. The CPU baseline stays in the research script. It
+produces candidate points and has no cylinder fitting or geometry export.
+
+On the ARM64 Mac, TrenchTwin's median analysis times were 161, 120 and 90 ms over nine runs
+per scan. The CPU baseline took 0.43–0.64 s per scan for one run of feature extraction and inference.
+The timings exclude reading and writing PLY files.
+
+## Reproduce
+
+Place the five PLYs in a local `out/opentrench/` directory with the filenames used below. Preserve
+separation by area for future experiments. The CPU baseline uses RGB, two neighbourhood sizes and
+ExtraTrees on 2 cm voxels. It uses labels only during training and scoring, and maps the predictions
+back onto the original vertices before writing a separate PLY. Its only extra dependencies are for
+this script.
+
+```bash
+data=out/opentrench
+deps=out/opentrench-deps
+uv pip install --python .venv/bin/python --target "$deps" 'scikit-learn==1.7.2'
+PYTHONPATH="$PWD/$deps:$PWD/src" .venv/bin/python scripts/opentrench_baseline.py \
+  --train "$data/Area_1_Site_2_part_3.ply" "$data/Area_3_Site_02.ply" \
+  --test "$data/Area_2_Site_1_part_1.ply" "$data/Area_4_Site_01.ply" "$data/Area_5_Site_01.ply" \
+  --out "$data/predictions"
+
+.venv/bin/python -m trenchtwin.bench --repeats 9 --json "$data/comparison.json" \
+  --opentrench "$data/Area_2_Site_1_part_1.ply" \
+  --opentrench-predictions "$data/predictions/pred_Area_2_Site_1_part_1.ply" \
+  --opentrench "$data/Area_4_Site_01.ply" \
+  --opentrench-predictions "$data/predictions/pred_Area_4_Site_01.ply" \
+  --opentrench "$data/Area_5_Site_01.ply" \
+  --opentrench-predictions "$data/predictions/pred_Area_5_Site_01.ply"
+```
+
+Omit `--opentrench-predictions` to score only TrenchTwin. To score another model, pass one
+prediction PLY per reference in the same argument order. The PLY must contain the reference's
+exact vertex coordinates in their original order and the model's predictions encoded with the
+OpenTrench3D class IDs. TrenchTwin export labels use a different set of IDs.

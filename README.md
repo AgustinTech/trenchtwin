@@ -63,6 +63,8 @@ python -m trenchtwin.bench --markdown docs/BENCHMARK.md
 ```
 
 See [docs/BENCHMARK.md](docs/BENCHMARK.md) for current numbers on synthetic scenes.
+The [OpenTrench3D comparison](docs/OPENTRENCH3D.md) evaluates utility labels on annotated
+photogrammetry scans and includes a reproducible CPU segmentation baseline.
 
 The geometry uses a straight trench axis. A QA warning flags bends when both walls provide enough
 evidence. For a supported elbow, the engine can fit visible pipes on individual straight runs and

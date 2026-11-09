@@ -10,6 +10,7 @@ import pytest
 
 from trenchtwin import bench
 from trenchtwin.io import write_cloud
+from trenchtwin.model import PointCloud
 from trenchtwin.synthetic import LABEL_PIPE_BASE, generate_trench_labeled
 
 SMALL_SCENE = {
@@ -174,4 +175,37 @@ def test_opentrench_benchmark_reads_native_class_column(tmp_path) -> None:
     assert row["reference_utility_points"] == int(np.count_nonzero(classes == 0))
     assert row["true_positive_points"] > 0
     assert 0 < row["point_recall"] <= 1
+    assert row["point_iou"] == pytest.approx(
+        row["true_positive_points"]
+        / (row["reference_utility_points"] + row["false_positive_points"])
+    )
     assert row["pipe_fitting_skipped"] is False
+
+
+def test_opentrench_scores_external_predictions_on_the_same_points(tmp_path, capsys) -> None:
+    cloud, _, _ = generate_trench_labeled(length=5, density=400, seed=14)
+    reference = tmp_path / "reference.ply"
+    prediction = tmp_path / "prediction.ply"
+    classes = np.full(len(cloud), 2, dtype=np.uint8)
+    classes[:5] = [0, 1, 3, 4, 2]
+    write_cloud(cloud, reference, labels=classes)
+    predicted = np.full(len(cloud), 2, dtype=np.uint8)
+    predicted[:5] = [1, 2, 0, 1, 3]
+    write_cloud(cloud, prediction, labels=predicted)
+
+    args = ["--opentrench", str(reference), "--opentrench-predictions", str(prediction)]
+    bench.main(args)
+
+    [row] = json.loads(capsys.readouterr().out)
+    external = row["external_predictions"]
+    assert external["true_positive_points"] == 2
+    assert external["false_positive_points"] == 1
+    assert external["false_negative_points"] == 1
+    assert external["point_iou"] == pytest.approx(0.5)
+    assert external["scored_points"] == len(cloud) - 1
+
+    write_cloud(PointCloud.from_world(cloud.world[::-1]), prediction, labels=predicted[::-1])
+    with pytest.raises(SystemExit) as exc:
+        bench.main(args)
+    assert exc.value.code == 2
+    assert "same vertex coordinates in the same order" in capsys.readouterr().err
