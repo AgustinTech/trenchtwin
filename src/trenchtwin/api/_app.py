@@ -2,35 +2,42 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import json
 import math
+import os
 import re
 import struct
-from collections.abc import Mapping
-from concurrent.futures import ThreadPoolExecutor
+from collections.abc import Iterator, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import BoundedSemaphore, RLock
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.types import Scope
 
 from trenchtwin import __version__
 from trenchtwin.api import _store as store
+from trenchtwin.api._upload import UploadProblem, scan_form
 from trenchtwin.config import AnalysisConfig
 from trenchtwin.io import READ_SUFFIXES
 from trenchtwin.model import Status
 
 if TYPE_CHECKING:
     from trenchtwin.georef import GeorefFit
+    from trenchtwin.model import PointCloud
 
 _EXECUTOR = ThreadPoolExecutor(max_workers=4)
+_JOB_SLOTS = BoundedSemaphore(max(1, int(os.environ.get("TRENCHTWIN_MAX_PENDING_JOBS", "4"))))
+_JOB_LOCK = RLock()
+_RUNNING_IDS: set[str] = set()
 
 
 class _ViewerFiles(StaticFiles):
@@ -56,12 +63,14 @@ def _err(code: str, msg: str, status: int = 400) -> HTTPException:
 
 
 def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
-    from trenchtwin.core import analyze
+    from trenchtwin.core import AnalysisError, analyze
     from trenchtwin.export import analysis_to_dict
 
     meta = store.load_meta(scan_id)
     if not meta:
         return
+    result = None
+    analysis_dict = None
     try:
         cloud = store.load_cloud_npz(scan_id)
         if cloud is None:
@@ -71,9 +80,7 @@ def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
             from trenchtwin.georef import GeorefFit, attach_georef
 
             result = attach_georef(result, GeorefFit.from_dict(meta["georef"]))
-        store.save_labels(scan_id, result.labels)
         analysis_dict = analysis_to_dict(result, include_labels=False)
-        store.save_analysis_json(scan_id, analysis_dict)
         g = result.geometry
         qa_counts = {status.value: 0 for status in Status}
         for check in result.qa:
@@ -98,14 +105,75 @@ def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
                 },
             }
         )
-    except Exception as exc:
+    except AnalysisError as exc:
         meta.update({"status": "failed", "error": str(exc), "metrics": None, "qa_status": None})
-    store.save_meta(scan_id, meta)
+    except Exception:
+        meta.update(
+            {"status": "failed", "error": "Analysis failed.", "metrics": None, "qa_status": None}
+        )
+
+    with _JOB_LOCK:
+        if not store.scan_dir(scan_id).is_dir():
+            return  # a delete during the fit must not recreate the scan
+        if result is not None and analysis_dict is not None and meta["status"] == "done":
+            try:
+                store.save_labels(scan_id, result.labels)
+                store.save_analysis_json(scan_id, analysis_dict)
+            except OSError:
+                meta.update(
+                    {
+                        "status": "failed",
+                        "error": "Could not store analysis.",
+                        "metrics": None,
+                        "qa_status": None,
+                    }
+                )
+        store.save_meta(scan_id, meta)
 
 
-async def _analyze_async(scan_id: str, config: AnalysisConfig) -> None:
-    loop = asyncio.get_event_loop()
-    await loop.run_in_executor(_EXECUTOR, _run_analysis, scan_id, config)
+@contextlib.contextmanager
+def _analysis_slot() -> Iterator[BoundedSemaphore]:
+    slots = _JOB_SLOTS
+    if not slots.acquire(blocking=False):
+        raise _err("analysis_busy", "The analysis queue is full. Retry shortly.", 429)
+    try:
+        yield slots
+    except BaseException:
+        slots.release()
+        raise
+
+
+def _submit_analysis(scan_id: str, config: AnalysisConfig, slots: BoundedSemaphore) -> None:
+    """Hand the reserved slot to a worker, even if the HTTP client disconnects."""
+
+    def release(_: Future[None]) -> None:
+        with _JOB_LOCK:
+            _RUNNING_IDS.discard(scan_id)
+            slots.release()
+
+    with _JOB_LOCK:
+        _RUNNING_IDS.add(scan_id)
+        try:
+            task = _EXECUTOR.submit(_run_analysis, scan_id, config)
+        except BaseException:
+            _RUNNING_IDS.discard(scan_id)
+            raise
+        task.add_done_callback(release)
+
+
+def _new_scan_meta(scan_id: str, name: str, filename: str | None, cloud: PointCloud) -> dict:
+    return {
+        "id": scan_id,
+        "name": name,
+        "filename": filename,
+        "created_at": datetime.now(UTC).isoformat(),
+        "status": "processing",
+        "error": None,
+        "n_points": len(cloud),
+        "crs": cloud.crs,
+        "qa_status": None,
+        "metrics": None,
+    }
 
 
 #: Form fields of ``POST /api/scans`` that set the control-point tolerances (metres).
@@ -272,116 +340,94 @@ def create_app() -> FastAPI:
     # ── scans ────────────────────────────────────────────────────────────────
 
     @app.post("/api/scans", status_code=202)
-    async def upload_scan(
-        background_tasks: BackgroundTasks,
-        request: Request,
-    ) -> dict:
+    async def upload_scan(request: Request) -> dict:
         from trenchtwin.io import read_cloud
 
-        form = await request.form()
-        file = form.get("file")
-        if not isinstance(file, StarletteUploadFile):
-            raise _err("bad_request", "Field 'file' is required.", 400)
-        suffix = Path(file.filename or "").suffix.lower()
-        if suffix not in READ_SUFFIXES:
+        try:
+            with _analysis_slot() as slots:
+                store.check_capacity()
+                async with scan_form(request, store.max_upload_bytes()) as form:
+                    file = form.get("file")
+                    if not isinstance(file, StarletteUploadFile):
+                        raise _err("bad_request", "Field 'file' is required.", 400)
+                    config_str = str(form.get("config") or "")
+                    try:
+                        config = AnalysisConfig.from_dict(
+                            json.loads(config_str) if config_str else None
+                        )
+                    except (ValueError, TypeError) as exc:
+                        raise _err("invalid_config", str(exc), 400) from exc
+
+                    crs = str(form.get("crs") or "") or None
+                    name = str(form.get("name") or file.filename or "")
+                    tolerances = {
+                        k: form[k] for k in _TOLERANCE_FIELDS if str(form.get(k) or "").strip()
+                    }
+                    georef_fit = await _control_points_fit(
+                        form.get("control_points"), crs, tolerances
+                    )
+                    suffix = Path(file.filename or "").suffix.lower()
+
+                    def stage_upload() -> dict:
+                        with store.staged_scan() as (scan_id, directory):
+                            source_path = store.save_source(directory, file.file, suffix)
+                            try:
+                                cloud = read_cloud(source_path, crs=crs)
+                            except Exception:
+                                raise _err(
+                                    "unreadable_cloud", "Could not read the uploaded file.", 422
+                                ) from None
+                            if georef_fit is not None:
+                                from trenchtwin.georef import georeference_cloud
+
+                                cloud = georeference_cloud(cloud, georef_fit)
+                            meta = _new_scan_meta(scan_id, name or scan_id, file.filename, cloud)
+                            if georef_fit is not None:
+                                meta["georef"] = georef_fit.to_dict()
+                            store.save_cloud_npz(scan_id, cloud, directory=directory)
+                            store.save_meta(scan_id, meta, directory=directory)
+                        return meta
+
+                    meta = await run_in_threadpool(stage_upload)
+                _submit_analysis(meta["id"], config, slots)
+                return meta
+        except UploadProblem as exc:
+            raise _err(exc.code, exc.message, exc.status) from None
+        except store.ScanCapacityError:
             raise _err(
-                "unsupported_format",
-                f"Format '{suffix}' is not supported. Use one of: {', '.join(READ_SUFFIXES)}.",
-                415,
-            )
-
-        max_bytes = store.max_upload_bytes()
-        chunks: list[bytes] = []
-        total = 0
-        while True:
-            chunk = await file.read(65536)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > max_bytes:
-                raise _err("upload_too_large", f"Upload exceeds {store._MAX_MB} MB.", 413)
-            chunks.append(chunk)
-        data = b"".join(chunks)
-        crs_str = str(form.get("crs") or "") or None
-        tolerances = {k: form[k] for k in _TOLERANCE_FIELDS if str(form.get(k) or "").strip()}
-        georef_fit = await _control_points_fit(form.get("control_points"), crs_str, tolerances)
-
-        scan_id = store.new_id()
-        store.scan_dir(scan_id).mkdir(parents=True, exist_ok=True)
-        source_path = store.save_source(scan_id, data, suffix)
-
-        name = str(form.get("name") or file.filename or scan_id)
-        config_str = str(form.get("config") or "") or None
-
-        try:
-            cloud = read_cloud(source_path, crs=crs_str)
-        except Exception:
-            raise _err("unreadable_cloud", "Could not read the uploaded file.", 422) from None
-
-        if georef_fit is not None:  # into map coordinates; the file's own CRS no longer applies
-            from trenchtwin.georef import georeference_cloud
-
-            cloud = georeference_cloud(cloud, georef_fit)
-
-        store.save_cloud_npz(scan_id, cloud)
-
-        try:
-            config = AnalysisConfig.from_dict(json.loads(config_str) if config_str else None)
-        except (ValueError, TypeError) as exc:
-            raise _err("invalid_config", str(exc), 400) from exc
-
-        meta: dict[str, Any] = {
-            "id": scan_id,
-            "name": name,
-            "filename": file.filename,
-            "created_at": datetime.now(UTC).isoformat(),
-            "status": "queued",
-            "error": None,
-            "n_points": len(cloud),
-            "crs": cloud.crs,
-            "qa_status": None,
-            "metrics": None,
-        }
-        if georef_fit is not None:
-            meta["georef"] = georef_fit.to_dict()
-        store.save_meta(scan_id, meta)
-        meta["status"] = "processing"
-        store.save_meta(scan_id, meta)
-
-        background_tasks.add_task(_analyze_async, scan_id, config)
-        return meta
+                "scan_capacity", "The scan store is full. Delete a scan first.", 429
+            ) from None
 
     @app.post("/api/scans/demo", status_code=202)
-    async def demo_scan(body: dict, background_tasks: BackgroundTasks) -> dict:
+    async def demo_scan(body: dict) -> dict:
         from trenchtwin.synthetic import default_scene, generate_trench
 
         scenario = str(body.get("scenario", "basic"))
         name = str(body.get("name") or f"Demo ({scenario})")
-        if scenario == "basic":
-            cloud, _ = default_scene()
-        elif scenario == "empty":
-            cloud, _ = generate_trench(length=8.0, pipes=[], seed=5)
-        else:
+        if scenario not in ("basic", "empty"):
             raise _err("bad_request", f"Unknown scenario '{scenario}'.", 400)
 
-        scan_id = store.new_id()
-        store.scan_dir(scan_id).mkdir(parents=True, exist_ok=True)
-        store.save_cloud_npz(scan_id, cloud)
-        meta: dict[str, Any] = {
-            "id": scan_id,
-            "name": name,
-            "filename": f"{scenario}.synthetic",
-            "created_at": datetime.now(UTC).isoformat(),
-            "status": "processing",
-            "error": None,
-            "n_points": len(cloud),
-            "crs": cloud.crs,
-            "qa_status": None,
-            "metrics": None,
-        }
-        store.save_meta(scan_id, meta)
-        background_tasks.add_task(_analyze_async, scan_id, AnalysisConfig())
-        return meta
+        def stage_demo() -> dict:
+            with store.staged_scan() as (scan_id, directory):
+                if scenario == "basic":
+                    cloud, _ = default_scene()
+                else:
+                    cloud, _ = generate_trench(length=8.0, pipes=[], seed=5)
+                meta = _new_scan_meta(scan_id, name, f"{scenario}.synthetic", cloud)
+                store.save_cloud_npz(scan_id, cloud, directory=directory)
+                store.save_meta(scan_id, meta, directory=directory)
+            return meta
+
+        try:
+            with _analysis_slot() as slots:
+                store.check_capacity()
+                meta = await run_in_threadpool(stage_demo)
+                _submit_analysis(meta["id"], AnalysisConfig(), slots)
+                return meta
+        except store.ScanCapacityError:
+            raise _err(
+                "scan_capacity", "The scan store is full. Delete a scan first.", 429
+            ) from None
 
     @app.get("/api/scans")
     async def list_scans() -> list:
@@ -411,27 +457,34 @@ def create_app() -> FastAPI:
         raise _err("surface_not_found", "No surface is available for this scan.", 404)
 
     @app.delete("/api/scans/{scan_id}", status_code=204)
-    async def delete_scan(scan_id: str) -> None:
+    def delete_scan(scan_id: str) -> None:
         if not store.valid_id(scan_id):
             raise _err("scan_not_found", f"Scan '{scan_id}' does not exist.", 404)
-        if not store.delete_scan(scan_id):
-            raise _err("scan_not_found", f"Scan '{scan_id}' does not exist.", 404)
+        with _JOB_LOCK:
+            if not store.delete_scan(scan_id):
+                raise _err("scan_not_found", f"Scan '{scan_id}' does not exist.", 404)
 
     @app.post("/api/scans/{scan_id}/analyze", status_code=202)
-    async def reanalyze(scan_id: str, body: dict, background_tasks: BackgroundTasks) -> dict:
+    def reanalyze(scan_id: str, body: dict) -> dict:
         if not store.valid_id(scan_id):
             raise _err("scan_not_found", f"Scan '{scan_id}' does not exist.", 404)
-        meta = store.load_meta(scan_id)
-        if not meta:
-            raise _err("scan_not_found", f"Scan '{scan_id}' does not exist.", 404)
-        try:
-            config = AnalysisConfig.from_dict(body or None)
-        except (ValueError, TypeError) as exc:
-            raise _err("invalid_config", str(exc), 400) from exc
-        meta.update({"status": "processing", "error": None, "qa_status": None, "metrics": None})
-        store.save_meta(scan_id, meta)
-        background_tasks.add_task(_analyze_async, scan_id, config)
-        return meta
+        with _JOB_LOCK:
+            meta = store.load_meta(scan_id)
+            if not meta:
+                raise _err("scan_not_found", f"Scan '{scan_id}' does not exist.", 404)
+            if scan_id in _RUNNING_IDS:
+                raise _err("scan_busy", "This scan is already being analyzed.", 409)
+            try:
+                config = AnalysisConfig.from_dict(body or None)
+            except (ValueError, TypeError) as exc:
+                raise _err("invalid_config", str(exc), 400) from exc
+            with _analysis_slot() as slots:
+                meta.update(
+                    {"status": "processing", "error": None, "qa_status": None, "metrics": None}
+                )
+                store.save_meta(scan_id, meta)
+                _submit_analysis(scan_id, config, slots)
+            return meta
 
     @app.get("/api/scans/{scan_id}/points")
     async def get_points(

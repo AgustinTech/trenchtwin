@@ -7,15 +7,21 @@ import os
 import re
 import secrets
 import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from tempfile import TemporaryDirectory
+from threading import Lock
+from typing import Any, BinaryIO
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
 
 _ID_RE = re.compile(r"^[0-9a-f]{10}$")
 _DATA_DIR = Path(os.environ.get("TRENCHTWIN_DATA_DIR", "./data"))
 _MAX_MB = int(os.environ.get("TRENCHTWIN_MAX_UPLOAD_MB", "2048"))
-_ALLOWED_SUFFIXES = {".xyz", ".txt", ".csv", ".pts", ".ply", ".las", ".laz"}
+_MAX_SCANS = max(1, int(os.environ.get("TRENCHTWIN_MAX_SCANS", "128")))
+_PUBLISH_LOCK = Lock()
 
 
 def set_data_dir(path: str | Path) -> None:
@@ -46,6 +52,29 @@ def scan_dir(scan_id: str) -> Path:
     return _scans_dir() / scan_id
 
 
+class ScanCapacityError(Exception):
+    """The scan store cannot admit another scan without deletion."""
+
+
+def check_capacity() -> None:
+    """Reject additions at capacity, including before reading a new upload."""
+    count = sum(path.is_dir() and valid_id(path.name) for path in _scans_dir().iterdir())
+    if count >= _MAX_SCANS:
+        raise ScanCapacityError
+
+
+@contextmanager
+def staged_scan() -> Iterator[tuple[str, Path]]:
+    """Publish a new scan atomically, or discard the staging directory."""
+    scan_id = new_id()
+    with TemporaryDirectory(prefix=".incoming-", dir=_scans_dir()) as temp:
+        directory = Path(temp)
+        yield scan_id, directory
+        with _PUBLISH_LOCK:
+            check_capacity()
+            directory.rename(scan_dir(scan_id))
+
+
 MAX_SURFACE_BYTES = 64 * 1024 * 1024
 
 
@@ -72,8 +101,8 @@ def _atomic_write(path: Path, data: bytes | str) -> None:
     tmp.rename(path)
 
 
-def save_meta(scan_id: str, meta: dict[str, Any]) -> None:
-    _atomic_write(scan_dir(scan_id) / "meta.json", json.dumps(meta, indent=2))
+def save_meta(scan_id: str, meta: dict[str, Any], *, directory: Path | None = None) -> None:
+    _atomic_write((directory or scan_dir(scan_id)) / "meta.json", json.dumps(meta, indent=2))
 
 
 def load_meta(scan_id: str) -> dict[str, Any] | None:
@@ -86,15 +115,18 @@ def load_meta(scan_id: str) -> dict[str, Any] | None:
         return None
 
 
-def save_source(scan_id: str, data: bytes, suffix: str) -> Path:
-    p = scan_dir(scan_id) / f"source{suffix}"
-    _atomic_write(p, data)
+def save_source(directory: Path, source: BinaryIO, suffix: str) -> Path:
+    """Copy the spool to the staging directory with bounded memory."""
+    p = directory / f"source{suffix}"
+    with p.open("wb") as out:
+        shutil.copyfileobj(source, out, length=1024 * 1024)
     return p
 
 
-def save_cloud_npz(scan_id: str, cloud: Any) -> None:
-    p = scan_dir(scan_id) / "cloud.npz"
-    tmp = scan_dir(scan_id) / "cloud.npz.tmp"
+def save_cloud_npz(scan_id: str, cloud: Any, *, directory: Path | None = None) -> None:
+    directory = directory or scan_dir(scan_id)
+    p = directory / "cloud.npz"
+    tmp = directory / "cloud.npz.tmp"
     kw: dict[str, Any] = {"xyz": cloud.xyz, "offset": cloud.offset}
     if cloud.intensity is not None:
         kw["intensity"] = cloud.intensity
@@ -102,8 +134,11 @@ def save_cloud_npz(scan_id: str, cloud: Any) -> None:
         kw["rgb"] = cloud.rgb
     if cloud.crs:
         kw["crs"] = np.array([cloud.crs])
-    with open(tmp, "wb") as f:
-        np.savez_compressed(f, **kw)
+    # Standard NPZ layout with fast, lossless ZIP compression.
+    with ZipFile(tmp, "w", compression=ZIP_DEFLATED, compresslevel=1) as archive:
+        for name, array in kw.items():
+            with archive.open(f"{name}.npy", "w", force_zip64=True) as member:
+                np.save(member, array, allow_pickle=False)
     tmp.rename(p)
 
 
@@ -160,7 +195,7 @@ def list_scans() -> list[dict[str, Any]]:
     sd = _scans_dir()
     metas = []
     for d in sorted(sd.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
-        if not d.is_dir():
+        if not valid_id(d.name) or not d.is_dir():
             continue
         meta = load_meta(d.name)
         if meta:

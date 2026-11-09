@@ -13,16 +13,18 @@ Errors use one shape with a human-readable message that the viewer shows verbati
 | ---- | --------------- |
 | 400 | `invalid_config`, `invalid_crs`, `bad_request` |
 | 404 | `scan_not_found`, `export_not_found` |
-| 409 | `scan_not_ready` (export/points requested before analysis finished) |
+| 409 | `scan_not_ready` (export/points requested before analysis finished), `scan_busy` (analysis already in progress) |
 | 413 | `upload_too_large`, `invalid_control_points` (control-point file over 64 KB) |
 | 415 | `unsupported_format` |
 | 422 | `analysis_failed` (from `AnalysisError`), `unreadable_cloud` (from `CloudFormatError`), `invalid_control_points` (control points that cannot be parsed or fitted, or a tolerance that is not a positive number or comes without control points; the message names the row and column or the geometric problem) |
+| 429 | `analysis_busy` (job capacity reached), `scan_capacity` (scan store full) |
 
 ## Scan lifecycle
 
-`status` is one of `queued` → `processing` → `done` | `failed`. Uploads return immediately
-(`202`) and the analysis runs in a background worker; clients poll `GET /api/scans/{id}` (the
-viewer polls every 500 ms) until `done` or `failed` (`error` holds the message).
+`status` is `processing` → `done` | `failed`. Older metadata can also contain `queued`. Uploads
+return `202` after validation and atomic storage of the source and point cache. The analysis runs
+in a background worker. Clients poll `GET /api/scans/{id}` (the viewer polls every 500 ms) until
+`done` or `failed` (`error` holds the message).
 
 ### Scan summary object
 
@@ -146,4 +148,12 @@ When decimating, the server picks a deterministic, spatially uniform subset.
 
 Scans persist on disk under `TRENCHTWIN_DATA_DIR` (default `./data`):
 `scans/<id>/meta.json`, `cloud.npz`, `labels.npy`, `analysis.json`, `source.<ext>`.
-Writes are atomic (temp file + rename). `TRENCHTWIN_MAX_UPLOAD_MB` (default 2048) caps uploads.
+The file limit `TRENCHTWIN_MAX_UPLOAD_MB` (default 2048 MiB) is enforced during multipart
+reception. The request also has a bounded allowance for its envelope and metadata. The API closes
+upload spools and discards the staging directory when validation fails. The NPZ cache uses
+lossless ZIP compression, and existing caches can still be read.
+
+Use one API process per data directory. `TRENCHTWIN_MAX_PENDING_JOBS` (default 4) bounds admitted
+uploads and analyses. `TRENCHTWIN_MAX_SCANS` (default 128) bounds stored scans without automatic
+eviction. A busy job pool or full store returns `429`. Retry busy jobs later and remove a stored
+scan to free capacity. A restart can interrupt an analysis. Re-submit it with `POST /api/scans/{id}/analyze`.

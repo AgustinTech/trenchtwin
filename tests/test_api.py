@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import struct
@@ -173,13 +174,45 @@ def test_upload_size_limit_enforced(client: TestClient, monkeypatch: pytest.Monk
     assert client.get("/api/scans").json() == []
 
 
-def test_upload_unreadable_cloud_422(client: TestClient) -> None:
+def test_chunked_upload_stops_reading_at_the_file_limit(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store, "_MAX_MB", 1)
+    first = b'--boundary\r\nContent-Disposition: form-data; name="file"; filename="big.xyz"\r\n\r\n'
+    first += b"0 1 2\n" * 180_000
+    chunks = [first, b"\r\n--boundary--\r\n"]
+    reads = 0
+    messages = []
+
+    async def receive():
+        nonlocal reads
+        body = chunks[reads]
+        reads += 1
+        return {"type": "http.request", "body": body, "more_body": reads < len(chunks)}
+
+    async def send(message):
+        messages.append(message)
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/scans",
+        "query_string": b"",
+        "headers": [(b"content-type", b"multipart/form-data; boundary=boundary")],
+    }
+    asyncio.run(client.app(scope, receive, send))
+    assert messages[0]["status"] == 413
+    assert reads == 1
+
+
+def test_upload_unreadable_cloud_422(client: TestClient, tmp_path) -> None:
     r = client.post(
         "/api/scans",
         files={"file": ("garbage.xyz", b"this is not a point cloud\n\x00\x01", "text/plain")},
     )
     assert r.status_code == 422
     assert r.json()["detail"]["error"]["code"] == "unreadable_cloud"
+    assert list((tmp_path / "scans").glob("*")) == []
 
 
 def test_upload_unsupported_format_415(client: TestClient) -> None:
@@ -232,7 +265,7 @@ def test_upload_duplicate_names_create_distinct_scans(client: TestClient) -> Non
     assert names.count("Dup") == 2
 
 
-def test_upload_invalid_config_rejected_400(client: TestClient) -> None:
+def test_upload_invalid_config_rejected_400(client: TestClient, tmp_path) -> None:
     r = client.post(
         "/api/scans",
         files={"file": ("a.xyz", _xyz_bytes(10), "text/plain")},
@@ -240,6 +273,58 @@ def test_upload_invalid_config_rejected_400(client: TestClient) -> None:
     )
     assert r.status_code == 400
     assert r.json()["detail"]["error"]["code"] == "invalid_config"
+    assert list((tmp_path / "scans").glob("*")) == []
+
+
+def test_pending_capacity_rejects_new_jobs_and_duplicate_reanalysis(client, monkeypatch) -> None:
+    from threading import BoundedSemaphore, Event
+
+    from trenchtwin.api import _app
+
+    ready, release = Event(), Event()
+    run = _app._run_analysis
+
+    def pause_job(scan_id, config):
+        ready.set()
+        if release.wait(5):
+            run(scan_id, config)
+
+    monkeypatch.setattr(_app, "_JOB_SLOTS", BoundedSemaphore(1))
+    monkeypatch.setattr(_app, "_run_analysis", pause_job)
+    first = client.post("/api/scans/demo", json={"scenario": "basic"})
+    assert first.status_code == 202
+    scan_id = first.json()["id"]
+    try:
+        assert ready.wait(5)
+        busy = client.post("/api/scans/demo", json={"scenario": "basic"})
+        assert busy.status_code == 429
+        assert busy.json()["detail"]["error"]["code"] == "analysis_busy"
+        duplicate = client.post(f"/api/scans/{scan_id}/analyze", json={})
+        assert duplicate.status_code == 409
+        assert duplicate.json()["detail"]["error"]["code"] == "scan_busy"
+    finally:
+        release.set()
+
+    for _ in range(100):
+        detail = client.get(f"/api/scans/{scan_id}").json()
+        if detail["status"] in ("done", "failed"):
+            break
+        time.sleep(0.05)
+    assert detail["status"] == "done"
+
+
+def test_scan_capacity_rejects_a_new_scan_without_evicting(
+    client: TestClient, tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(store, "_MAX_SCANS", 1, raising=False)
+    first = client.post("/api/scans/demo", json={"scenario": "empty"})
+    assert first.status_code == 202
+    scan_id = first.json()["id"]
+
+    second = client.post("/api/scans", files={"file": ("a.xyz", _xyz_bytes(10))})
+    assert second.status_code == 429
+    assert second.json()["detail"]["error"]["code"] == "scan_capacity"
+    assert list((tmp_path / "scans").iterdir()) == [tmp_path / "scans" / scan_id]
 
 
 # ---------------------------------------------------------------------------
