@@ -9,6 +9,7 @@ from trenchtwin.core._pipeline import _voxel_downsample
 from trenchtwin.model import Label, PointCloud, Status
 from trenchtwin.synthetic import (
     LABEL_FLOOR,
+    LABEL_PIPE_BASE,
     LABEL_WALL,
     TILT_AZIMUTH_DEG,
     generate_trench,
@@ -84,6 +85,50 @@ def test_empty_trench_does_not_certify_utility_completeness():
     assert not result.utilities
     check = next(q for q in result.qa if q.id == "utilities.detected")
     assert check.status == Status.WARN
+
+
+def test_straight_pipe_labels_stop_at_the_observed_run():
+    cloud, reference, truth = generate_trench_labeled(
+        length=6.0, density=1800, yaw_deg=42, noise_std=0.003, seed=31
+    )
+    station = (cloud.xyz - truth["centre"]) @ truth["axis"]
+    pipe_points = reference == LABEL_PIPE_BASE
+    keep = ~pipe_points | (np.abs(station) < 1.25)
+
+    result = analyze(PointCloud(xyz=cloud.xyz[keep]))
+
+    assert len(result.utilities) == 1
+    assert result.utilities[0].visible_length == pytest.approx(2.5, abs=0.1)
+    utility_points = result.labels == Label.UTILITY
+    assert not utility_points[np.abs(station[keep]) > 1.4].any()
+    assert utility_points[pipe_points[keep]].mean() > 0.85
+
+
+def test_straight_pipe_fit_rejects_rough_earth_berm():
+    cloud, truth = generate_trench(
+        length=6.0,
+        width=1.2,
+        depth=1.4,
+        yaw_deg=38,
+        density=1800,
+        noise_std=0.028,
+        seed=2,
+        pipes=[],
+    )
+    rng = np.random.default_rng(505)
+    station = rng.uniform(-2.7, 2.7, 3000)
+    lateral = rng.uniform(-0.30, 0.30, len(station))
+    offset = 0.08 * np.sin(2.4 * station)
+    height = 0.40 * np.exp(-(((lateral - offset) / 0.20) ** 2)) + 0.10 * np.sin(3.7 * station)
+    height += rng.normal(0, 0.028, len(station))
+    berm = truth["centre"] + np.outer(station, truth["axis"]) + np.outer(lateral, truth["lateral"])
+    berm[:, 2] += height - truth["depth"]
+
+    result = analyze(PointCloud(xyz=np.vstack([cloud.xyz, berm])))
+
+    assert not result.pipe_fitting_skipped
+    assert not result.utilities
+    assert Label.UTILITY not in result.labels
 
 
 @pytest.mark.parametrize(

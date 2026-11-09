@@ -22,8 +22,8 @@ Pipeline (:func:`detect_pipes`):
    hypotheses. Each is refined by iterated gated least squares of the geometric circle, which also
    fits a small direction drift ``(d v / d u, d w / d u)`` of the axis (limited to a few degrees),
    and kept only when it is plausible: enough inliers, radius and position in range, an arc seen
-   without gaps (a circle bridging two neighbouring pipes has a gap) and inliers spread along the
-   axis. The best
+   without gaps (a circle bridging two neighbouring pipes has a gap), inliers spread along the
+   axis, and low radial RMS error. The best
    refined hypothesis wins, its points (a few sigmas wide band) are removed, and the search repeats
    until nothing credible is left.
 5. **Extent**: start and end are the extreme inlier positions along the axis; an end that falls
@@ -56,6 +56,8 @@ _FIT_EVAL = 2500  # points used by the refinement of one hypothesis (more are su
 _MAX_DRIFT_RAD = math.radians(5.0)  # largest pipe/axis misalignment that is fitted
 _MIN_SPAN_FRACTION = 0.25  # a pipe must cover this fraction of the trench length
 _SIGMA_MAX = 0.03  # m, the scan noise the tolerances can follow (they scale with sigma up to here)
+_MAX_RMS_ERROR_M = 0.020
+_STRICT_MAX_RMS_ERROR_M = 0.017
 _ANGLE_BINS = 12
 _MIN_ANGLE_BINS = 4  # >= 45..60 degrees of arc seen
 _MAX_ARC_GAPS = 1  # empty stretches (>= 2 bins) allowed in the angular histogram: the unseen half
@@ -346,8 +348,6 @@ def _coverage_ok(q: np.ndarray, u: np.ndarray, x: np.ndarray, length: float) -> 
 
 def _station_support_ok(q: np.ndarray, u: np.ndarray, x: np.ndarray) -> bool:
     """Require a crown and flanks along the fit, not a circle assembled across stations."""
-    if float(np.sqrt(np.mean(_residuals(x, q, u) ** 2))) > 0.017:
-        return False
     angles = np.arctan2(q[:, 1] - x[1] - x[4] * u, q[:, 0] - x[0] - x[3] * u)
     lo, hi = float(u.min()), float(u.max())
     stations = np.linspace(lo, hi, _U_BINS + 1)
@@ -368,6 +368,7 @@ def _best_cylinder(
     Returns ``(params, inlier mask over q)`` or ``None`` when no hypothesis is credible.
     """
     r_bounds = (0.5 * lim.r_lo, 2.0 * lim.r_hi)
+    max_mean_square = (_STRICT_MAX_RMS_ERROR_M if lim.strict_support else _MAX_RMS_ERROR_M) ** 2
     if len(q) > _FIT_EVAL:
         fit_idx = rng.choice(len(q), _FIT_EVAL, replace=False)
     else:
@@ -378,19 +379,22 @@ def _best_cylinder(
         if x is None:
             continue
         # the subsample found the shape; the final inlier set uses every point
-        inl = np.abs(_residuals(x, q, u)) < lim.tol
+        residuals = _residuals(x, q, u)
+        inl = np.abs(residuals) < lim.tol
         r = float(x[2])
         plausible = (
             int(inl.sum()) >= lim.min_inliers
             and (1.0 - _RADIUS_SLACK) * lim.r_lo <= r <= (1.0 + _RADIUS_SLACK) * lim.r_hi
             and abs(x[0]) <= lim.half_width + 0.05
             and x[1] - r >= -max(0.05, 4.0 * lim.sigma)
+            # A noisy floor may widen the search, but cannot justify a poor surface fit.
+            and np.mean(residuals[inl] ** 2) <= max_mean_square
             and _coverage_ok(q[inl], u[inl], x, lim.length)
             and (not lim.strict_support or _station_support_ok(q[inl], u[inl], x))
         )
         if not plausible:
             continue
-        score = _msac(_residuals(x, q, u), lim.tol_score)
+        score = _msac(residuals, lim.tol_score)
         if best is None or score > best[0]:
             best = (score, x)
     if best is None:

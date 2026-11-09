@@ -144,6 +144,12 @@ then          uint8    intensity[N]     if flags bit1 (normalised 0..255)
 Response headers also carry `X-Point-Count` (N) and `X-Total-Points` (points in the scan).
 When decimating, the server picks a deterministic, spatially uniform subset.
 
+New analyses label points as utilities only near the fitted cylindrical surface and within the
+estimated extent of each run. That label can also apply to input points omitted from the fitting
+sample. Straight fits with radial RMS error above 20 mm are discarded. This is a fit-quality
+threshold. Detection completeness and surveyed accuracy require independent checks. Stored scans
+keep their existing labels until reanalysed.
+
 ## Storage
 
 Scans persist on disk under `TRENCHTWIN_DATA_DIR` (default `./data`):

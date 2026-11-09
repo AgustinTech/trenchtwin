@@ -53,7 +53,7 @@ check. Both are smartphone photogrammetry samples under CC BY-NC 4.0.
 | Scan | Points read | Quick preview | Automated analysis |
 |---|---:|---:|---|
 | `Area_1_Site_2_part_3.ply` | 4,364,985 | 1,000,000 | Two locally supported pipe runs. The global straight footprint still fails QA. |
-| `Area_3_Site_02.ply` | 1,207,592 | 1,000,000 | The legacy straight fit still reports two runs and fails QA. |
+| `Area_3_Site_02.ply` | 1,207,592 | 1,000,000 | One fitted straight run. The analysis still fails QA. |
 
 On `Area_1_Site_2_part_3.ply`, the previous straight fit (`5e31fdf`) labelled 58,053
 points as utilities. Comparing the output labels in input order to the PLY `class` field
@@ -66,12 +66,16 @@ python -m trenchtwin.bench --opentrench Area_1_Site_2_part_3.ply \
   --opentrench Area_3_Site_02.ply --repeats 7 --json out/opentrench.json
 ```
 
-On the first scan, used to develop the elbow fit, 260,011 of 260,691 utility-labelled output
-points match the reference utility classes (99.74% point precision, 23.51% point recall). On the
-second scan, held out from the elbow fit, the straight path is unchanged (12.76% point precision,
-4.25% point recall). This evaluation compares point classes and reports the fraction recovered.
-Surveyed diameter, cover and position still require independent reference measurements. The local
-presentation keeps `Area_1_Site_2_part_3.ply`
+| Scan and method (default seed) | True positives | False positives | Point precision | Point recall |
+|---|---:|---:|---:|---:|
+| `Area_1_Site_2_part_3.ply`, local elbow fit | 260,011 | 680 | 99.74% | 23.51% |
+| `Area_3_Site_02.ply`, previous straight fit (`3ac2c2b`) | 5,144 | 35,161 | 12.76% | 4.25% |
+| `Area_3_Site_02.ply`, bounded straight fit | 14,550 | 2 | 99.99% | 12.03% |
+
+The first scan informed the elbow fit and the second informed the straight-fit revision. A new
+site is needed for an independent evaluation. These scores compare point classes. Surveyed diameter,
+cover and position still require independent reference measurements. The local presentation keeps
+`Area_1_Site_2_part_3.ply`
 as **Utility trench**. Its **Full detail** view uses all 4,364,985 points. The
 reconstructed demonstration surface has 269,829 vertices and 524,256 triangles.
 
