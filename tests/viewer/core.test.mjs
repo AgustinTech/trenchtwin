@@ -501,6 +501,8 @@ test('QA badge and card facts for every status', () => {
   assert.equal(f.badge.text, '1 warning');
   assert.equal(cardFacts(done({ pass: 1, warn: 0, fail: 0 }, { utilities: 1 })).footnote, '6 Nov 2026 · 1 pipe');
   assert.equal(cardFacts(done({ pass: 1, warn: 0, fail: 0 }, { utilities: 0 })).footnote, '6 Nov 2026 · No pipes');
+  assert.equal(cardFacts(done({ pass: 1, warn: 1, fail: 1 }, { utilities: 0, pipe_fitting_skipped: true })).footnote,
+    '6 Nov 2026 · Pipe fitting skipped');
   const busy = cardFacts({ status: 'processing', name: 'Up', created_at: '2026-11-06T12:00:00', metrics: null });
   assert.deepEqual(busy.chips, []);
   assert.equal(busy.footnote, '6 Nov 2026');

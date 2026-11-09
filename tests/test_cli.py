@@ -147,6 +147,18 @@ def test_report_empty_utilities(sample_analysis) -> None:
     assert "No utilities detected." in html
 
 
+def test_report_distinguishes_skipped_pipe_fitting(sample_analysis) -> None:
+    sample_analysis.utilities = []
+    sample_analysis.qa = [
+        QACheck(
+            "utilities.detected", "Utility detection", Status.WARN, None, "", "", "Unsupported."
+        )
+    ]
+    html = render_html(sample_analysis)
+    assert "Pipe fitting was skipped." in html
+    assert "No utilities detected." not in html
+
+
 def test_report_no_qa_checks(sample_analysis) -> None:
     sample_analysis.qa = []
     html = render_html(sample_analysis)

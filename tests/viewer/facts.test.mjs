@@ -178,6 +178,13 @@ test('checks: worst first, a word for every status, plain titles without ids', (
   assert.equal(plain(cov.rows[0].sub), 'Limit ≥ 90 %');
 });
 
+test('checks distinguish skipped pipe fitting from a completed search', () => {
+  const c = checkRows({ qa: [{ id: 'utilities.detected', title: 'Utility detection', status: 'warn',
+    value: null, limit: 'informational', message: 'Pipe fitting was skipped.' }] });
+  assert.equal(c.rows[0].title, 'Pipe fitting');
+  assert.equal(c.rows[0].sub, 'Pipe fitting was skipped.');
+});
+
 test('trench rows carry ± exactly on measured figures', () => {
   const a = analysisAt();
   const rows = trenchRows({ n_points: 225994, crs: null }, a, trenchModel(a));

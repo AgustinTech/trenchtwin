@@ -81,7 +81,10 @@ def _cmd_demo(args: argparse.Namespace) -> None:
     print(f"  Length:     {result.geometry.length:.2f} m")
     print(f"  Depth:      {result.geometry.depth_mean:.2f} m (mean)")
     print(f"  Width:      {result.geometry.width_bottom:.2f} m (bottom)")
-    print(f"  Utilities:  {len(result.utilities)}")
+    utility_summary = (
+        "fitting skipped" if result.pipe_fitting_skipped else str(len(result.utilities))
+    )
+    print(f"  Utilities:  {utility_summary}")
     for u in result.utilities:
         print(f"    {u.id}: {u.diameter_mm:.0f} mm, cover {u.cover:.2f} m")
     print(f"  Volume:     {result.geometry.volume:.2f} m³")

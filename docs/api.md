@@ -39,7 +39,7 @@ viewer polls every 500 ms) until `done` or `failed` (`error` holds the message).
   "qa_status": "warn",
   "metrics": {
     "length_m": 20.0, "depth_mean_m": 1.5, "depth_max_m": 1.64, "width_top_m": 1.2,
-    "width_bottom_m": 1.2, "volume_m3": 36.0, "utilities": 2,
+    "width_bottom_m": 1.2, "volume_m3": 36.0, "utilities": 2, "pipe_fitting_skipped": false,
     "qa_counts": { "pass": 11, "warn": 1, "fail": 0 }
   }
 }
@@ -55,6 +55,7 @@ figures of the analysis so a scan list can show them without loading every analy
 | `width_top_m`, `width_bottom_m` | Mean width at the top and at the floor (`geometry.width_top`, `geometry.width_bottom`) |
 | `volume_m3` | Excavated volume (`geometry.volume`) |
 | `utilities` | Number of detected pipes |
+| `pipe_fitting_skipped` | Boolean indicating that footprint evidence prevented a pipe search. A zero count in that case means the search was skipped. Optional in previously saved scans. |
 | `qa_counts` | Number of QA checks per status (`pass`, `warn`, `fail`); they add up to `len(analysis.qa)` |
 
 Scans analysed by an older version lack `depth_max_m`, `width_top_m` and `qa_counts` until they
@@ -91,6 +92,11 @@ QA warning reports shared lateral deviation of both walls from their respective 
 emitted when the deviation exceeds 0.10 m at two or more sampled interior stations with usable
 wall evidence. Its absence does not certify straightness, especially if either wall is occluded.
 When present, treat the dimensions and fitted utilities as approximate.
+
+Stronger conflicts with the straight footprint produce a `geometry.footprint` failure and skip
+pipe fitting. The point cloud and approximate geometry remain available for inspection. In that
+case, `utilities` is empty, `metrics.pipe_fitting_skipped` is true, and `utilities.detected` has a
+null value instead of a measured count. Re-analyse an existing scan to apply this check.
 
 For sparsely labelled floors, analysis can recover a single step between two stable levels when
 both sides of the trench support the observed heights. The recovered points are labelled as floor

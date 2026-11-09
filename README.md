@@ -65,8 +65,9 @@ python -m trenchtwin.bench --markdown docs/BENCHMARK.md
 See [docs/BENCHMARK.md](docs/BENCHMARK.md) for current numbers on synthetic scenes.
 
 The analysis uses a straight trench axis. A QA warning flags bends when both walls provide enough
-evidence. Dimensions and pipe fits for curved trenches are approximate. Accuracy against independent
-field measurements has yet to be established.
+evidence. Stronger conflicts with the fitted footprint fail QA and skip pipe fitting. Dimensions
+for curved trenches are approximate. Accuracy against independent field measurements has yet to be
+established.
 
 ## Requirements
 

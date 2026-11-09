@@ -51,6 +51,7 @@ def test_rotated_trench_is_measured_without_truth_input(yaw):
     assert result.labels.dtype == np.uint8
     assert set(np.unique(result.labels)) <= set(Label)
     assert np.count_nonzero(result.labels == Label.UTILITY) > 100
+    assert all(check.id != "geometry.footprint" for check in result.qa)
     np.testing.assert_array_equal(cloud.xyz, before)
 
 
@@ -105,6 +106,35 @@ def test_curved_trench_warns_when_a_straight_axis_cannot_follow_both_walls(
 
     checks = {check.id: check.status for check in analyze(cloud).qa}
     assert checks.get("geometry.straight_axis") == (Status.WARN if warned else None)
+
+
+@pytest.mark.parametrize("yaw", [0.0, 38.0, 91.0])
+def test_elbow_without_pipes_does_not_export_wall_cylinders(yaw):
+    rng = np.random.default_rng(4)
+    xy = rng.uniform([-4, -2], [2, 4], (32_000, 2))
+    x, y = xy.T
+    across = (x >= -3) & (x <= 0.5) & (np.abs(y) <= 0.5)
+    along = (np.abs(x) <= 0.5) & (y > 0.5) & (y <= 3)
+    surfaces = np.column_stack((xy, np.where(across | along, -1.2, 0.0)))
+
+    outline = np.array([[-3, -0.5], [0.5, -0.5], [0.5, 3], [-0.5, 3], [-0.5, 0.5], [-3, 0.5]])
+    walls = []
+    for start, end in zip(outline, np.roll(outline, -1, axis=0), strict=True):
+        n = int(1000 * np.linalg.norm(end - start))
+        wall_xy = start + rng.random((n, 1)) * (end - start)
+        walls.append(np.column_stack((wall_xy, rng.uniform(-1.2, 0, n))))
+    xyz = np.vstack((surfaces, *walls))
+    xyz += rng.normal(0, 0.006, xyz.shape)
+    angle = np.deg2rad(yaw)
+    c, s = np.cos(angle), np.sin(angle)
+    xyz[:, :2] = xyz[:, :2] @ np.array([[c, s], [-s, c]]) + [14, 7]
+
+    result = analyze(PointCloud(xyz[rng.permutation(len(xyz))]))
+    checks = {check.id: check for check in result.qa}
+    assert result.utilities == []
+    assert Label.UTILITY not in result.labels
+    assert checks["geometry.footprint"].status == Status.FAIL
+    assert checks["utilities.detected"].value is None
 
 
 @pytest.mark.parametrize(

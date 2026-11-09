@@ -51,10 +51,13 @@ check. Both are smartphone photogrammetry samples under CC BY-NC 4.0.
 
 | Scan | Points read | Quick preview | Automated analysis |
 |---|---:|---:|---|
-| `Area_1_Site_2_part_3.ply` | 4,364,985 | 1,000,000 | Six checks failed on a trench with bends. |
+| `Area_1_Site_2_part_3.ply` | 4,364,985 | 1,000,000 | The straight footprint fails QA and pipe fitting is skipped. Floor coverage remains below the QA target. |
 | `Area_3_Site_02.ply` | 1,207,592 | 1,000,000 | Two cover checks failed. One fitted cylinder had a 1.426 m diameter. |
 
-These checks exercise ingestion and rendering. Metric accuracy still requires independent
+On `Area_1_Site_2_part_3.ply`, the previous straight fit (`5e31fdf`) labelled 58,053
+points as utilities. Comparing the output labels in input order to the PLY `class` field
+shows that 35,748 of those points are annotated as excavation (class 2).
+These annotations evaluate point classes. Metric accuracy still requires independent
 reference measurements. The local presentation keeps `Area_1_Site_2_part_3.ply`
 as **Utility trench**. Its **Full detail** view uses all 4,364,985 points. The
 reconstructed demonstration surface has 269,829 vertices and 524,256 triangles.

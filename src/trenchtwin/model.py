@@ -363,6 +363,11 @@ class Analysis:
     georef: GeorefFit | None = None
 
     @property
+    def pipe_fitting_skipped(self) -> bool:
+        """Whether geometry evidence prevented the pipe search from running."""
+        return any(check.id == "utilities.detected" and check.value is None for check in self.qa)
+
+    @property
     def status(self) -> Status:
         """Worst QA status (PASS when there are no checks)."""
         if not self.qa:

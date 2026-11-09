@@ -3,7 +3,7 @@
 // Facts and words come from facts.js (pure, unit tested); this file only
 // builds DOM and wires input. It never touches sheet geometry: the app moves
 // the sheet and tells the panels whether the Section group is on screen.
-import { fmtM, isNum, profileAt, stationRange } from './core.js';
+import { fmtM, isNum, pipeFittingSkipped, profileAt, stationRange } from './core.js';
 import {
   TRENCH_FOOTNOTE, checkRows, defaultStation, offsetWords, pipeAnnouncement, pipeFacts, pipeRow, sectionSummary,
   sectionValues, sliceFootnote, stepStation, trenchRows,
@@ -221,6 +221,7 @@ export function createPanels(ctx, slots) {
   function renderPipes() {
     if (!slots.pipes) return;
     const pipes = S.model ? S.model.pipes : [];
+    const empty = pipeFittingSkipped(S.analysis) ? 'Pipe fitting skipped. See Checks.' : 'No pipes found.';
     const list = pipes.length
       ? pipes.map((p) => {
         const r = pipeRow(p, S.model, S.analysis);
@@ -229,7 +230,7 @@ export function createPanels(ctx, slots) {
           h('span', { class: 'row-text' }, h('span', { class: 'row-label', text: r.name }), h('span', { class: 'row-sub', text: r.sub })),
           icon('chevronRight', 13, { stroke: 2.5 }));
       })
-      : [h('div', { class: 'row' }, h('span', { class: 'row-label row-empty', text: 'No pipes found.' }))];
+      : [h('div', { class: 'row' }, h('span', { class: 'row-label row-empty', text: empty }))];
     slots.pipes.replaceChildren(title('Pipes', 'h-pipes'), h('div', { class: 'group' }, list));
     slots.pipes.setAttribute('aria-labelledby', 'h-pipes');
     show(slots.pipes, true);

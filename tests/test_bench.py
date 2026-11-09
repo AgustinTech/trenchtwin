@@ -57,6 +57,25 @@ def test_run_scene_fails_when_pipes_are_missed(monkeypatch: pytest.MonkeyPatch) 
     assert r.passed is False
 
 
+def test_empty_scene_fails_when_pipe_search_was_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    import trenchtwin.core as core
+
+    real_analyze = core.analyze
+
+    def skip_pipe_search(cloud, config):
+        result = real_analyze(cloud, config)
+        result.qa = [
+            dataclasses.replace(check, value=None) if check.id == "utilities.detected" else check
+            for check in result.qa
+        ]
+        return result
+
+    monkeypatch.setattr(core, "analyze", skip_pipe_search)
+    result = bench._run_scene({**SMALL_SCENE, "pipes": []})
+    assert result.pipes_expected == result.pipes_detected == 0
+    assert result.passed is False
+
+
 def test_run_scene_fails_when_a_pipe_is_duplicated(monkeypatch: pytest.MonkeyPatch) -> None:
     import trenchtwin.core as core
 

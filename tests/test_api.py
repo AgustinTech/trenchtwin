@@ -275,6 +275,7 @@ def test_done_summary_has_card_metrics(client: TestClient) -> None:
     assert metrics["depth_max_m"] == pytest.approx(geometry["depth_max"])
     assert metrics["width_top_m"] == pytest.approx(geometry["width_top"])
     assert metrics["depth_max_m"] >= metrics["depth_mean_m"]
+    assert metrics["pipe_fitting_skipped"] is False
     counts = metrics["qa_counts"]
     assert set(counts) == {"pass", "warn", "fail"}
     assert sum(counts.values()) == len(meta["analysis"]["qa"])

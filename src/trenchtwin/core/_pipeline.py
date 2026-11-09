@@ -629,6 +629,33 @@ def _make_outline(frame: TrenchFrame, length: float, width: float, ground: Plane
 # ---------------------------------------------------------------------------
 
 
+def _footprint_conflict(
+    suv: np.ndarray, depth_below: np.ndarray, length: float, width: float, depth: float
+) -> str | None:
+    """Detect strong evidence against a single straight trench footprint."""
+    deep = (depth_below > max(0.15, 0.35 * depth)) & (np.abs(suv[:, 0]) < 0.56 * length)
+    u, v = suv[deep, :2].T
+    if len(v) < 90:
+        return None
+    outside = np.abs(v) > width / 2 + max(0.10, 0.10 * width)
+    if float(outside.mean()) > 0.35:
+        return "A large portion of the below-ground points falls outside the fitted trench."
+
+    # A diagonal across an elbow can enclose most points. Its middle still departs
+    # in the same lateral direction from both end slabs.
+    end_a = v[(u > -0.44 * length) & (u < -0.26 * length)]
+    middle = v[np.abs(u) < 0.09 * length]
+    end_b = v[(u > 0.26 * length) & (u < 0.44 * length)]
+    if min(len(end_a), len(middle), len(end_b)) < 30:
+        return None
+    mid_v = float(np.median(middle))
+    shift_a = mid_v - float(np.median(end_a))
+    shift_b = mid_v - float(np.median(end_b))
+    if shift_a * shift_b > 0 and min(abs(shift_a), abs(shift_b)) > max(0.15, 0.30 * width):
+        return "The below-ground footprint bends away from the fitted straight axis."
+    return None
+
+
 def _detect_utilities(
     xyz: np.ndarray,
     suv: np.ndarray,
@@ -733,7 +760,11 @@ def _detect_utilities(
 
 
 def _run_qa(
-    geom: TrenchGeometry, utilities: list[Utility], cs: CloudSummary, cfg: QAConfig
+    geom: TrenchGeometry,
+    utilities: list[Utility],
+    cs: CloudSummary,
+    cfg: QAConfig,
+    utilities_skipped: bool,
 ) -> list[QACheck]:
     checks: list[QACheck] = []
 
@@ -863,7 +894,17 @@ def _run_qa(
             "OK",
         )
 
-    if not utilities:
+    if utilities_skipped:
+        add(
+            "utilities.detected",
+            "Utility detection",
+            None,
+            "informational",
+            "",
+            Status.WARN,
+            "Pipe fitting was skipped because the scan did not support a single straight trench.",
+        )
+    elif not utilities:
         add(
             "utilities.detected",
             "Utilities detected",
@@ -1014,9 +1055,24 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     # floor, and leaving them labelled FLOOR biases the per-station floor medians
     # (and hence depth and volume) upward by the lower pipe arc inside the floor
     # window.
-    utilities, labels_sub = _detect_utilities(
-        xyz, suv, labels_sub, frame, length, width, floor_z, ground_z_centre, ground, config, rng
+    footprint_conflict = _footprint_conflict(
+        suv, depth_below, length, width, ground_z_centre - floor_z
     )
+    utilities: list[Utility] = []
+    if footprint_conflict is None:
+        utilities, labels_sub = _detect_utilities(
+            xyz,
+            suv,
+            labels_sub,
+            frame,
+            length,
+            width,
+            floor_z,
+            ground_z_centre,
+            ground,
+            config,
+            rng,
+        )
     t1 = _tick("utilities", t1)
 
     # Geometry
@@ -1037,7 +1093,19 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     cloud_summary = _cloud_summary(cloud, n_used)
     t1 = _tick("cloud_summary", t1)
 
-    qa = _run_qa(geom, utilities, cloud_summary, config.qa)
+    qa = _run_qa(geom, utilities, cloud_summary, config.qa, footprint_conflict is not None)
+    if footprint_conflict is not None:
+        qa.append(
+            QACheck(
+                "geometry.footprint",
+                "Trench footprint",
+                Status.FAIL,
+                None,
+                "Single straight trench",
+                "",
+                footprint_conflict + " Treat the geometry and dimensions as approximate.",
+            )
+        )
     if wall_bow > _STRAIGHT_AXIS_TOL_M:
         qa.append(
             QACheck(

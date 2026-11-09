@@ -467,7 +467,7 @@ export function qaSummary(checks) {
       id: String(c.id ?? `check-${i}`),
       title: String(c.title ?? c.id ?? 'Check'),
       status: c.status in QA_RANK ? c.status : 'warn',
-      value: num(c.value),
+      value: c.value === null ? null : num(c.value),
       unit: typeof c.unit === 'string' ? c.unit : '',
       limit: typeof c.limit === 'string' ? c.limit : '',
       message: typeof c.message === 'string' ? c.message : '',
@@ -786,6 +786,10 @@ export function qaBadge(summary, analysis = null) {
   return { status: 'busy', text: 'Queued' };
 }
 
+export function pipeFittingSkipped(analysis) {
+  return Array.isArray(analysis?.qa) && analysis.qa.some((c) => c?.id === 'utilities.detected' && c.value === null);
+}
+
 /** What a scan card shows: name, "6 Nov 2026 · 2 pipes", up to three chips, the QA badge. */
 export function cardFacts(summary, analysis = null) {
   const m = summary?.metrics || {};
@@ -793,7 +797,8 @@ export function cardFacts(summary, analysis = null) {
   const done = summary?.status === 'done';
   const nPipes = Number.isInteger(m.utilities) ? m.utilities : Array.isArray(analysis?.utilities) ? analysis.utilities.length : null;
   const parts = [fmtDate(summary?.created_at)];
-  if (done && nPipes !== null) parts.push(nPipes === 0 ? 'No pipes' : plural(nPipes, 'pipe', 'pipes'));
+  if (done && (m.pipe_fitting_skipped || pipeFittingSkipped(analysis))) parts.push('Pipe fitting skipped');
+  else if (done && nPipes !== null) parts.push(nPipes === 0 ? 'No pipes' : plural(nPipes, 'pipe', 'pipes'));
   const pm = (key) => uncertaintyOf(analysis, key)?.m ?? null;
   const chips = done ? [
     fmtChip(num(m.length_m ?? g.length), pm('length'), 'long'),

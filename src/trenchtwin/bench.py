@@ -218,6 +218,7 @@ def _run_scene(scene: dict) -> SceneResult:
         and depth_err <= TOL_DEPTH_M
         and width_err <= TOL_WIDTH_M
         and volume_err_pct <= TOL_VOLUME_PCT
+        and not result.pipe_fitting_skipped
         and n_detected == n_expected
         and (pipe_pos_err is None or pipe_pos_err <= TOL_PIPE_POS_M)
         and (pipe_diameter_err is None or pipe_diameter_err <= TOL_PIPE_DIAMETER_MM)
@@ -286,9 +287,9 @@ def _markdown_table(results: list[SceneResult]) -> str:
         f"width ≤ {TOL_WIDTH_M} m, volume ≤ {TOL_VOLUME_PCT} %, "
         f"pipe position ≤ {TOL_PIPE_POS_M} m, pipe diameter ≤ {TOL_PIPE_DIAMETER_MM} mm.",
         "",
-        "A scene must report exactly the expected number of pipes. Position and diameter "
-        "columns show the worst error among one-to-one matches. Time measures analysis only, "
-        "starting from an in-memory point cloud.",
+        "A scene must complete the pipe search and report exactly the expected number of pipes. "
+        "Position and diameter columns show the worst error among one-to-one matches. "
+        "Time measures analysis only, starting from an in-memory point cloud.",
         "",
         "| Scene | L err (m) | D err (m) | W err (m) | Vol err (%) | Pipes | Pos err (m) "
         "| Diam err (mm) | Time (ms) | Pass |",

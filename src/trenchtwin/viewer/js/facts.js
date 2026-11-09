@@ -245,13 +245,13 @@ function checkTitle(c, names) {
   }
   const cover = /^utility\.(.+)\.cover$/.exec(c.id);
   if (cover && names.has(cover[1])) return `${names.get(cover[1])} cover`;
-  if (c.id === 'utilities.detected') return 'Pipes found';
+  if (c.id === 'utilities.detected') return c.value === null ? 'Pipe fitting' : 'Pipes found';
   return renamePipes(c.title, names);
 }
 
 function checkMessage(c, names) {
   if (!c.message || c.message === 'OK') return '';
-  if (c.id === 'utilities.detected') {
+  if (c.id === 'utilities.detected' && c.value !== null) {
     return c.status === 'pass' ? '' : 'None found. Check that the trench is empty, or scan more densely.';
   }
   return renamePipes(c.message, names);

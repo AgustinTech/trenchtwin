@@ -93,6 +93,7 @@ def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
                     "width_bottom_m": float(g.width_bottom),
                     "volume_m3": float(g.volume),
                     "utilities": len(result.utilities),
+                    "pipe_fitting_skipped": result.pipe_fitting_skipped,
                     "qa_counts": qa_counts,
                 },
             }

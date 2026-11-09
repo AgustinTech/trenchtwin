@@ -248,9 +248,10 @@ def _build_qa_table(qa: list[QACheck]) -> str:
     )
 
 
-def _build_utilities_table(utilities: list[Utility]) -> str:
+def _build_utilities_table(utilities: list[Utility], skipped: bool) -> str:
     if not utilities:
-        return "<p style='color:#8E8E93;font-style:italic;'>No utilities detected.</p>"
+        text = "Pipe fitting was skipped." if skipped else "No utilities detected."
+        return f"<p style='color:#8E8E93;font-style:italic;'>{text}</p>"
     rows = ""
     for u in utilities:
         rows += (
@@ -542,7 +543,9 @@ def render_html(
     summary_section += _build_georef_section(analysis)
     qa_section = _section("Quality Assurance", "QA Checks", _build_qa_table(analysis.qa))
     utilities_section = _section(
-        "Subsurface", "Detected Utilities", _build_utilities_table(analysis.utilities)
+        "Subsurface",
+        "Detected Utilities",
+        _build_utilities_table(analysis.utilities, analysis.pipe_fitting_skipped),
     )
     profile_section = _section(
         "Longitudinal Profile",
