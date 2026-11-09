@@ -353,8 +353,37 @@ def _opentrench_scores(
     }
 
 
+def _guided_scores(
+    xyz: NDArray[np.float64],
+    hints: NDArray[np.bool_],
+    reference: NDArray[np.uint8],
+    predicted: NDArray[np.bool_],
+    fitted_runs: int,
+) -> dict[str, int | float | bool | None]:
+    from trenchtwin.core._guided import recover_guided_pipe
+
+    attempted = fitted_runs == 0
+    recovered_runs = 0
+    elapsed_ms = None
+    if attempted:
+        started = time.perf_counter()
+        recovered = recover_guided_pipe(xyz, hints)
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
+        if recovered is not None:
+            _, indices = recovered
+            predicted = predicted.copy()
+            predicted[indices] = True
+            recovered_runs = 1
+    return {
+        **_opentrench_scores(reference, predicted),
+        "attempted": attempted,
+        "recovered_runs": recovered_runs,
+        "search_ms": elapsed_ms,
+    }
+
+
 def _run_opentrench(
-    path: Path, repeats: int, prediction_path: Path | None = None
+    path: Path, repeats: int, prediction_path: Path | None = None, *, guided: bool = False
 ) -> dict[str, object]:
     from trenchtwin.core import analyze
     from trenchtwin.io import read_cloud
@@ -363,6 +392,7 @@ def _run_opentrench(
     cloud = read_cloud(path)
     reference = _opentrench_classes(path, len(cloud))
     comparison: dict[str, object] = {}
+    hints = None
     if prediction_path is not None:
         if prediction_path.suffix.lower() != ".ply" or prediction_path.samefile(path):
             raise ValueError("Predictions must be a separate PLY file with OpenTrench3D classes.")
@@ -375,9 +405,10 @@ def _run_opentrench(
                 f"{prediction_path.name}: expected the same vertex coordinates in the same order."
             )
         classes = _opentrench_classes(prediction_path, len(cloud))
+        hints = np.isin(classes, _OPENTRENCH_UTILITY_CLASSES)
         comparison["external_predictions"] = {
             "file": prediction_path.name,
-            **_opentrench_scores(reference, np.isin(classes, _OPENTRENCH_UTILITY_CLASSES)),
+            **_opentrench_scores(reference, hints),
         }
 
     # Classes are kept outside the input to analyze(). Class 4 is unscored.
@@ -387,10 +418,15 @@ def _run_opentrench(
     for _ in range(repeats - 1):
         result = analyze(cloud)
         observed_times.append(result.timings_ms["total"])
+    predicted = result.labels == Label.UTILITY
+    if guided and hints is not None:
+        comparison["guided_fallback"] = _guided_scores(
+            cloud.xyz, hints, reference, predicted, len(result.utilities)
+        )
     return {
         "scan": path.name,
         "points": len(cloud),
-        **_opentrench_scores(reference, result.labels == Label.UTILITY),
+        **_opentrench_scores(reference, predicted),
         "fitted_runs": len(result.utilities),
         "pipe_fitting_skipped": result.pipe_fitting_skipped,
         "qa": result.status.value,
@@ -414,9 +450,16 @@ def main(argv: list[str] | None = None) -> None:
         help="External predicted classes, one PLY per reference in the same order",
     )
     parser.add_argument(
+        "--opentrench-guided",
+        action="store_true",
+        help="Evaluate the experimental geometry check of predicted pipe points",
+    )
+    parser.add_argument(
         "--repeats", type=int, default=1, help="Runs per labelled OpenTrench3D scan"
     )
     args = parser.parse_args(argv)
+    if args.opentrench_guided and not args.opentrench_predictions:
+        parser.error("--opentrench-guided requires --opentrench-predictions")
 
     if args.opentrench:
         if args.markdown or args.repeats < 1:
@@ -426,7 +469,7 @@ def main(argv: list[str] | None = None) -> None:
             parser.error("--opentrench-predictions requires one PLY per reference scan")
         try:
             rows = [
-                _run_opentrench(path, args.repeats, prediction)
+                _run_opentrench(path, args.repeats, prediction, guided=args.opentrench_guided)
                 for path, prediction in zip(args.opentrench, predictions, strict=True)
             ]
         except (OSError, ValueError) as exc:

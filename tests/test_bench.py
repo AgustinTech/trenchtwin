@@ -193,7 +193,13 @@ def test_opentrench_scores_external_predictions_on_the_same_points(tmp_path, cap
     predicted[:5] = [1, 2, 0, 1, 3]
     write_cloud(cloud, prediction, labels=predicted)
 
-    args = ["--opentrench", str(reference), "--opentrench-predictions", str(prediction)]
+    args = [
+        "--opentrench",
+        str(reference),
+        "--opentrench-predictions",
+        str(prediction),
+        "--opentrench-guided",
+    ]
     bench.main(args)
 
     [row] = json.loads(capsys.readouterr().out)
@@ -203,6 +209,9 @@ def test_opentrench_scores_external_predictions_on_the_same_points(tmp_path, cap
     assert external["false_negative_points"] == 1
     assert external["point_iou"] == pytest.approx(0.5)
     assert external["scored_points"] == len(cloud) - 1
+    assert row["fitted_runs"] == 1
+    assert not row["guided_fallback"]["attempted"]
+    assert row["guided_fallback"]["point_iou"] == row["point_iou"]
 
     write_cloud(PointCloud.from_world(cloud.world[::-1]), prediction, labels=predicted[::-1])
     with pytest.raises(SystemExit) as exc:

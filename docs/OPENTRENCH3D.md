@@ -76,3 +76,35 @@ Omit `--opentrench-predictions` to score only TrenchTwin. To score another model
 prediction PLY per reference in the same argument order. The PLY must contain the reference's
 exact vertex coordinates in their original order and the model's predictions encoded with the
 OpenTrench3D class IDs. TrenchTwin export labels use a different set of IDs.
+
+## Experimental geometry check
+
+Add `--opentrench-guided` to the comparison command to evaluate a fallback on scans where the
+standard analysis reports zero pipes. It tests 18 horizontal directions on the predicted points
+below the rim. On an unmasked 2 cm sample, the fitted cylinder must have few interior points,
+surface normals close to radial, and a crown and both flanks supported together in at least five
+of eight longitudinal intervals. The benchmark keeps at most one candidate. This option reports
+point metrics in `guided_fallback`. The REST API and engineering exports use the standard analysis.
+
+| Capture | Outcome | Added true / false positive points | Guided search |
+|---|---|---:|---:|
+| Heating Area 2 (development) | No proposed cylinder | 0 / 0 | 0.68 s |
+| Water Area 4 (development) | Existing fit retained | 0 / 0 | — |
+| Water Area 5 (development) | One candidate accepted | 17,313 / 615 | 0.50 s |
+| Water Area 2 (held out) | No proposed cylinder | 0 / 0 | 0.44 s |
+
+The added points in Water Area 5 have 96.57% precision and recover 13.43% of the annotated utility
+points in that scan. Timings are single searches on an ARM64 Mac and exclude the model's feature
+extraction, inference and PLY I/O. Rotating that same cloud and keeping the hints aligned gave a
+candidate at 0°, 43° and 91° and abstention at 17°. Recovery depends on scan orientation.
+
+Water Area 2 was selected before scoring as the first numbered file below 75 MB in that area.
+Its archive entry is `Water_Area_2/Area_2_Site_01.ply` under the same prefix as above. Its SHA-256
+is `3fb03dcbcb18ae14a50a426824d6e268c7808b13117f64ac687a53a1aba3a9ed`. Use the same two training PLYs
+with this scan as `--test`, then pass its reference and prediction PLYs to the benchmark with
+`--opentrench-guided`. The classifier correctly proposed 61,402 of its 84,432 utility points.
+All of those passed the rim cut, but the cylinder search supplied no candidate for verification.
+The rules were frozen before this evaluation. A post-test PCA on the annotated main-utility
+points found that their dominant spatial direction is 71° above horizontal. This describes the
+distribution of that class across the scan and motivates testing local axes in 3D on an
+additional untouched site.
