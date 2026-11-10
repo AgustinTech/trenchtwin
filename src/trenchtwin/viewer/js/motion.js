@@ -10,10 +10,10 @@ import { cssLinear, springCurve, springParams, springStep } from './core.js';
 export const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 export const TOKENS = Object.freeze({
-  snappy: Object.freeze({ duration: 0.35, bounce: 0.1 }),
-  smooth: Object.freeze({ duration: 0.5, bounce: 0 }),
+  snappy: Object.freeze({ duration: 0.30, bounce: 0.04 }),
+  smooth: Object.freeze({ duration: 0.44, bounce: 0 }),
   camera: Object.freeze({ duration: 0.6, bounce: 0 }),
-  press: Object.freeze({ duration: 0.2, bounce: 0, scale: 0.97 }),
+  press: Object.freeze({ duration: 0.14, bounce: 0, scale: 0.985 }),
   stagger: 0.04,
   staggerMax: 5,
   fade: 0.15,

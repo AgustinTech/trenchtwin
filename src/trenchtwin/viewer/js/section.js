@@ -42,7 +42,7 @@ export class SectionView {
     const v = (name, fallback) => styles.getPropertyValue(name).trim() || fallback;
     this.colors = {
       text: v('--text', '#1D1D1F'), text2: v('--text-2', '#6C6C70'), grid: v('--separator', 'rgba(60,60,67,.29)'),
-      trench: v('--accent', '#FF9500'), tagBg: v('--surface', '#FFFFFF'),
+      trench: v('--measurement', '#FF9500'), tagBg: v('--surface', '#FFFFFF'),
     };
     this.draw();
   }

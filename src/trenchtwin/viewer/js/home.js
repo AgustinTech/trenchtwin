@@ -63,8 +63,8 @@ function placeAt(el, r) {
 }
 
 /**
- * The card's thumbnail grows into the full-screen 3D area: clip-path inset with
- * corner radius 12 → 0 and the image's cover transform, both on `smooth`.
+ * The card's thumbnail grows into the full-screen 3D area with its corner
+ * radius and the image's cover transform easing together.
  * The layer stays up (as the loading state) until releaseLayer().
  */
 export async function expandFromCard({ card, url, to }) {
@@ -91,13 +91,13 @@ export async function expandFromCard({ card, url, to }) {
   const shown = { w: 16 * sA, h: 10 * sA };
   const s = coverScale(shown.w, shown.h, card.w, card.h);
   const t = coverTransform(to, to, card, s);
-  const a = springTo(L, [{ clipPath: insetClip(card, vw, vh, 12) }, { clipPath: insetClip(to, vw, vh, 0) }], { token: 'smooth' });
+  const a = springTo(L, [{ clipPath: insetClip(card, vw, vh, card.radius) }, { clipPath: insetClip(to, vw, vh, 0) }], { token: 'smooth' });
   const b = springTo(el, [{ transform: `translate(${t.x}px, ${t.y}px) scale(${s})` }, { transform: 'translate(0px, 0px) scale(1)' }], { token: 'smooth' });
   await track(Promise.all([a.finished, b.finished]));
 }
 
 /**
- * The current 3D frame shrinks back into the card: clip 0 → 12 radius, cover
+ * The current 3D frame shrinks back into the card: rounded clip, cover
  * transform, and from 60 % of the way the card's own thumbnail fades in.
  */
 export async function collapseToCard({ frame, area, card, url }) {
@@ -122,7 +122,7 @@ export async function collapseToCard({ frame, area, card, url }) {
   const t = coverTransform(full, area, card, s);
   const moving = kids[0];
   const anims = [
-    springTo(L, [{ clipPath: insetClip(area, vw, vh, 0) }, { clipPath: insetClip(card, vw, vh, 12) }], { token: 'smooth' }),
+    springTo(L, [{ clipPath: insetClip(area, vw, vh, 0) }, { clipPath: insetClip(card, vw, vh, card.radius) }], { token: 'smooth' }),
     springTo(moving, [{ transform: 'translate(0px, 0px) scale(1)' }, { transform: `translate(${t.x}px, ${t.y}px) scale(${s})` }], { token: 'smooth' }),
   ];
   if (thumb) anims.push(springTo(thumb, [{ opacity: 0, offset: 0 }, { opacity: 0, offset: 0.6 }, { opacity: 1 }], { token: 'smooth' }));
@@ -158,11 +158,13 @@ export function createHome(opts) {
   const featureLink = $('feature-link');
   const featureName = $('feature-name');
   const featurePoints = $('feature-points');
+  const featureStatus = $('feature-status');
   const S = {
     scans: [], cards: new Map(), analyses: new Map(), loaded: false, pollTimer: 0, error: null,
     urls: new Map(), queue: [], running: null, paused: false, waiters: [], visible: new Set(), failed: new Set(),
   };
-  const featuredScan = () => S.scans.find((scan) => scan.status === 'done');
+  const featuredScan = () => S.scans.find((scan) => scan.status === 'done' && !scan.filename?.toLowerCase().endsWith('.synthetic'))
+    || S.scans.find((scan) => scan.status === 'done');
   featureImage.addEventListener('load', () => featureImage.classList.add('loaded'));
 
   scroller.addEventListener('scroll', () => {
@@ -195,6 +197,8 @@ export function createHome(opts) {
     featureName.textContent = summary?.name || 'Scan preview';
     featurePoints.hidden = !summary?.n_points;
     featurePoints.textContent = summary?.n_points ? `${fmtInt(summary.n_points)} points` : '';
+    featureStatus.hidden = !summary;
+    if (summary) featureStatus.replaceChildren(badge(cardFacts(summary, S.analyses.get(summary.id)).badge));
     if (!summary) { featureLink.removeAttribute('href'); delete featureLink.dataset.id; return; }
     featureLink.href = `#${summary.id}`;
     featureLink.dataset.id = summary.id;
@@ -259,28 +263,31 @@ export function createHome(opts) {
   }
 
   function render({ enter = true } = {}) {
-    const ids = new Set(S.scans.map((s) => s.id));
+    const featured = featuredScan();
+    const others = S.scans.filter((s) => s.id !== featured?.id);
+    const ids = new Set(others.map((s) => s.id));
     for (const [id, item] of S.cards) {
       if (!ids.has(id)) { io?.unobserve(item.el); item.el.remove(); S.cards.delete(id); }
     }
     const fresh = [];
-    S.scans.forEach((s, i) => {
+    others.forEach((s, i) => {
       const isNew = !S.cards.has(s.id);
       const item = cardFor(s);
       if (grid.children[i] !== item.el) grid.insertBefore(item.el, grid.children[i] || null);
       if (isNew && S.loaded && enter) fresh.push(item.el);
     });
     for (const el of fresh) springTo(el, [{ opacity: 0, transform: 'translate3d(0, 8px, 0)' }, { opacity: 1, transform: 'translate3d(0, 0, 0)' }], { token: 'snappy' });
-    renderState();
+    renderState(others.length);
     renderFeature();
     S.loaded = true;
-    for (const s of S.scans) if (s.status === 'done') wantThumb(s);
+    if (featured) wantThumb(featured);
+    for (const s of others) if (s.status === 'done') wantThumb(s);
     kick();
   }
 
-  function renderState() {
-    library.hidden = !S.scans.length || (S.scans.length === 1 && !!featuredScan());
-    count.textContent = `${S.scans.length} ${S.scans.length === 1 ? 'scan' : 'scans'}`;
+  function renderState(librarySize = 0) {
+    library.hidden = librarySize === 0;
+    count.textContent = `${librarySize} ${librarySize === 1 ? 'scan' : 'scans'}`;
     if (S.error && !S.scans.length) {
       stateEl.replaceChildren(
         h('p', { text: S.error }),
@@ -328,7 +335,9 @@ export function createHome(opts) {
   }
 
   function pickNext() {
-    const i = S.queue.findIndex((j) => S.visible.has(j.summary.id));
+    const featured = featuredScan()?.id;
+    const first = S.queue.findIndex((j) => j.summary.id === featured);
+    const i = first >= 0 ? first : S.queue.findIndex((j) => S.visible.has(j.summary.id));
     return S.queue.splice(i >= 0 ? i : 0, 1)[0];
   }
 
@@ -411,19 +420,21 @@ export function createHome(opts) {
     upsert,
     get scans() { return S.scans; },
     summary: (id) => S.scans.find((s) => s.id === id) || null,
-    card: (id) => library.hidden && featureLink.dataset.id === id ? featureLink : S.cards.get(id)?.link || null,
+    card: (id) => featureLink.dataset.id === id ? featureLink : S.cards.get(id)?.link || null,
     /** Viewport rect of a card's thumbnail, scrolled into view first (null when it is not listed). */
     thumbRect(id) {
-      if ((library.hidden || document.activeElement === featureLink) && featureLink.dataset.id === id) {
+      if (featureLink.dataset.id === id) {
         const r = featureImage.hidden ? { width: 0 } : featurePreview.getBoundingClientRect();
-        return r.width > 0 ? { x: r.left, y: r.top, w: r.width, h: r.height } : null;
+        const radius = parseFloat(getComputedStyle(featurePreview.parentElement).borderTopLeftRadius);
+        return r.width > 0 ? { x: r.left, y: r.top, w: r.width, h: r.height, radius } : null;
       }
       const item = S.cards.get(id);
       if (!item || library.hidden) return null;
       const r0 = item.thumb.getBoundingClientRect();
       if (r0.top < bar.offsetHeight || r0.bottom > window.innerHeight) item.el.scrollIntoView({ block: 'center', behavior: 'instant' });
       const r = item.thumb.getBoundingClientRect();
-      return r.width > 0 ? { x: r.left, y: r.top, w: r.width, h: r.height } : null;
+      const radius = parseFloat(getComputedStyle(item.link).borderTopLeftRadius);
+      return r.width > 0 ? { x: r.left, y: r.top, w: r.width, h: r.height, radius } : null;
     },
     thumbUrl(id) {
       const s = S.scans.find((x) => x.id === id);

@@ -105,9 +105,7 @@ function resolvedTheme() {
 function syncViewerAppearance() {
   const lightChrome = S.view === 'home' || !S.prepared || S.capture;
   document.body.classList.toggle('light-chrome', lightChrome);
-  const color = S.view === 'home' ? '#F8F8FA'
-    : lightChrome ? '#EEF0EF'
-      : resolvedTheme() === 'dark' ? '#000000' : '#F2F2F7';
+  const color = lightChrome || resolvedTheme() === 'light' ? '#F5F5F7' : '#000000';
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta.content !== color) meta.content = color;
 }

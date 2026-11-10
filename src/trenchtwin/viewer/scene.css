@@ -106,7 +106,7 @@
   left: -14px;
   top: -14px;
   border-radius: 50%;
-  border: 2px solid var(--accent, #FF9500);
+  border: 2px solid var(--measurement, #FF9500);
   box-shadow: 0 0 0 1px var(--surface, #fff);
 }
 #crosshair::after {
@@ -115,7 +115,7 @@
   left: -2px;
   top: -2px;
   border-radius: 50%;
-  background: var(--accent-edge, #C2410C);
+  background: var(--measurement-edge, #C2410C);
 }
 
 /* Mouse cursors: a pipe can be clicked; measuring is precise; aiming hides it. */

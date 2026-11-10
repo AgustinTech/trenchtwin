@@ -35,10 +35,10 @@ const DIM_SPRING_S = 0.5; // motion token `smooth`
 
 /** Scene palettes; bg matches the --scene-bg token. Class colours come from core.LABELS. */
 const PALETTES = {
-  light: { bg: '#EDEEF1', line: '#1D1D1F', grid: '#000000', gridAlpha: 0.06, accent: '#FF9500', unlit: '#B9B4AE', none: '#8E8E93' },
+  light: { bg: '#F5F5F7', line: '#1D1D1F', grid: '#000000', gridAlpha: 0.06, accent: '#FF9500', unlit: '#B9B4AE', none: '#8E8E93' },
   dark: { bg: '#0E0E10', line: '#F5F5F7', grid: '#FFFFFF', gridAlpha: 0.07, accent: '#FF9F0A', unlit: '#57534F', none: '#8E8E93' },
 };
-const CAPTURE_BG = '#EEF0EF';
+const CAPTURE_BG = PALETTES.light.bg;
 
 const labelInfo = (label) => (core.LABELS || [])[label] || { name: 'Points', hex: '#8E8E93' };
 const isQuiet = (label) => labelInfo(label).quiet ?? (label === 0 || label === 5);
@@ -314,11 +314,11 @@ class ScanContent {
           float edge = 1. - smoothstep(.001, .003 + fwidth(along), abs(delta));
           float tail = smoothstep(-.18, -.045, delta) * (1. - smoothstep(-.045, .015, delta));
           vec3 original = diffuseColor.rgb;
-          vec3 ghost = mix(vec3(.87, .91, .90), original, .49);
-          vec3 trace = vec3(.19, .48, .43);
+          vec3 ghost = mix(vec3(.88, .92, .98), original, .66);
+          vec3 trace = vec3(.10, .38, .78);
           vec3 scanning = mix(original, ghost, ahead);
-          scanning = mix(scanning, trace, grid * (.19 * ahead + .36 * halo));
-          scanning = mix(scanning, vec3(.80, .99, .94), .24 * halo + .51 * edge + .14 * tail);
+          scanning = mix(scanning, trace, grid * (.12 * ahead + .24 * halo));
+          scanning = mix(scanning, vec3(.79, .90, 1.), .16 * halo + .40 * edge + .08 * tail);
           diffuseColor.rgb = mix(original, scanning, uSurfaceSweep.y);
         }
       `);
@@ -1471,7 +1471,8 @@ export class TrenchScene {
     const dir = homeDirection(axis, width / height, prepared.rgb ? { elevationDeg: CAPTURE_ELEVATION_DEG } : undefined);
     const pts = content.fitPoints();
     const target = fitTarget(pts, dir);
-    const dist = fitDistance(pts, dir, t * (width / height), t, target) * (prepared.rgb ? CAPTURE_MARGIN : 1.04);
+    // The thumbnail can use more of its frame because no chrome overlaps it.
+    const dist = fitDistance(pts, dir, t * (width / height), t, target) * (prepared.rgb ? 1.08 : 1.04);
     const radius = Math.max(prepared.fit?.radius || 5, 0.25);
     cam.near = Math.max(radius / 2000, 0.002);
     cam.far = dist + radius * 6;

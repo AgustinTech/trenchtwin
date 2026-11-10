@@ -4,10 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#F8F8FA">
+<meta name="theme-color" content="#F5F5F7">
 <meta name="description" content="TrenchTwin: measured 3D twins of utility trenches.">
 <title>TrenchTwin</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 26'%3E%3Crect width='26' height='26' rx='6' fill='%23F2F2F7'/%3E%3Cpath d='M4 8h5v11h8V8h5' fill='none' stroke='%231D1D1F' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='13' cy='15' r='2.2' fill='%23FF9500'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 26'%3E%3Crect width='26' height='26' rx='6' fill='%231D1D1F'/%3E%3Cpath d='M4 8h5v11h8V8h5' fill='none' stroke='%23F5F5F7' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='13' cy='15' r='2.2' fill='%232997FF'/%3E%3C/svg%3E">
 <script>
   // Appearance before first paint: a saved Light/Dark choice, else follow the system.
   (function () {
@@ -17,24 +17,24 @@
     if (t === 'light' || t === 'dark') root.dataset.theme = t;
   })();
 </script>
-<link rel="stylesheet" href="./styles.css?v=capture">
-<link rel="stylesheet" href="./scene.css?v=capture">
+<link rel="stylesheet" href="./styles.css?v=studio">
+<link rel="stylesheet" href="./scene.css?v=studio">
 <link rel="stylesheet" href="./panels.css">
 <script type="importmap">
 {
   "imports": {
     "three": "./vendor/three/three.module.min.js",
     "three/addons/": "./vendor/three/addons/",
-    "./js/core.js": "./js/core.js?v=capture",
-    "./js/home.js": "./js/home.js?v=capture",
-    "./js/motion.js": "./js/motion.js?v=capture",
-    "./js/scene.js": "./js/scene.js?v=capture",
-    "./js/sheet.js": "./js/sheet.js?v=capture",
+    "./js/core.js": "./js/core.js?v=studio",
+    "./js/home.js": "./js/home.js?v=studio",
+    "./js/motion.js": "./js/motion.js?v=studio",
+    "./js/scene.js": "./js/scene.js?v=studio",
+    "./js/sheet.js": "./js/sheet.js?v=studio",
     "./js/ui.js": "./js/ui.js?v=capture"
   }
 }
 </script>
-<script type="module" src="./js/app.js?v=capture"></script>
+<script type="module" src="./js/app.js?v=studio"></script>
 </head>
 <body class="light-chrome">
 
@@ -47,8 +47,8 @@
     <div class="welcome">
       <div class="welcome-copy">
         <p class="eyebrow">Field inspection</p>
-        <h1>See what’s in the trench.</h1>
-        <p class="welcome-description">Explore the original scan, then inspect sections, check clearances and export the geometry.</p>
+        <h1>Inspect what’s below.</h1>
+        <p class="welcome-description">Explore the scan in 3D, check clearances and export the geometry.</p>
         <div class="welcome-actions">
           <a class="btn-filled auto" id="feature-link" hidden>Open in 3D <span aria-hidden="true">↗</span></a>
           <button type="button" class="btn-filled auto" id="btn-home-demo" hidden>Explore synthetic demo</button>
@@ -61,8 +61,11 @@
           <img id="feature-image" alt="" width="960" height="600" hidden>
         </div>
         <figcaption>
-          <span id="feature-name">Scan preview</span>
-          <span id="feature-points" class="eyebrow" hidden></span>
+          <span class="feature-caption">
+            <span id="feature-name">Scan preview</span>
+            <span id="feature-points" hidden></span>
+          </span>
+          <span id="feature-status" hidden></span>
         </figcaption>
       </figure>
     </div>
@@ -161,7 +164,7 @@
 <dialog id="import-sheet" class="modal-sheet" aria-labelledby="import-title">
   <div class="modal-inner">
     <div class="modal-head">
-      <h2 id="import-title" class="title">Import scan</h2>
+      <h2 id="import-title" class="title" tabindex="-1" autofocus>Import scan</h2>
       <button type="button" class="icon-btn modal-close" aria-label="Close"></button>
     </div>
     <div id="import-body"></div>
@@ -171,7 +174,7 @@
 <dialog id="export-sheet" class="modal-sheet" aria-labelledby="export-title">
   <div class="modal-inner">
     <div class="modal-head">
-      <h2 id="export-title" class="title">Export</h2>
+      <h2 id="export-title" class="title" tabindex="-1" autofocus>Export</h2>
       <button type="button" class="icon-btn modal-close" aria-label="Close"></button>
     </div>
     <div id="export-rows"></div>
@@ -181,7 +184,7 @@
 <dialog id="help-dialog" class="modal-sheet" aria-labelledby="help-title">
   <div class="modal-inner">
     <div class="modal-head">
-      <h2 id="help-title" class="title">Keyboard shortcuts</h2>
+      <h2 id="help-title" class="title" tabindex="-1" autofocus>Keyboard shortcuts</h2>
       <button type="button" class="icon-btn modal-close" aria-label="Close"></button>
     </div>
     <dl class="group keys">

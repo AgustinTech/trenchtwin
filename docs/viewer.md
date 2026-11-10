@@ -4,8 +4,9 @@
 <http://127.0.0.1:8000>). It is static HTML, CSS and ES modules in
 `src/trenchtwin/viewer/`, with three.js vendored under `viewer/vendor/`: no CDN, no build
 step, and it works offline. Scan data comes from the API described in
-[api.md](api.md). The home page features the latest completed scan using a preview
-rendered from its point cloud. If it is the only scan, it has a single entry point.
+[api.md](api.md). The home page features the latest completed imported scan, with a
+completed synthetic demo as the fallback. It shows a point-cloud preview and an
+**Open in 3D** link. The scan library lists the remaining captures.
 The server asks browsers to revalidate viewer assets on reload and supports
 conditional responses with ETags.
 
@@ -25,8 +26,9 @@ conditional responses with ETags.
 
 The viewer uses a side inspector at 900 px and wider and a bottom sheet at narrower widths.
 The home page, scan loading, and RGB presentation share a light palette across the viewer
-and dialogs. The analysis inspector follows the system until you choose a theme. Open
-**View options** for keyboard shortcuts.
+and dialogs. Blue marks interface actions, while point classes and QA keep their own colours.
+On phones the inspection tools share a toolbar above the 3D view. The analysis inspector follows
+the system until you choose a theme. Open **View options** for keyboard shortcuts.
 
 ## Build a surface
 

@@ -553,6 +553,7 @@ export function modalSheet(dialog, { onClose } = {}) {
       opener = from instanceof HTMLElement ? from : null;
       dialog.classList.remove('closing');
       dialog.showModal();
+      dialog.querySelector('[autofocus]')?.focus({ preventScroll: true });
       springTo(dialog, keyframes(), { token: 'snappy' });
     },
     async close() {
