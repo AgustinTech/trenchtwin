@@ -7,6 +7,7 @@ import {
   LABELS, SCAN_ID_RE, apiErrorMessage, fmtInt, headerFigures, isNum, legendItems, parsePointBuffer, parseRoute,
   prepareCloud, qaBadge, routeHash, trenchModel,
 } from './core.js';
+import { createCapture } from './capture.js';
 import { collapseToCard, createHome, createImport, expandFromCard, releaseLayer } from './home.js';
 import { MeasureTool } from './measure.js';
 import { active as motionActive, fade, installCssEasings, reducedMotion, springTo, stagger } from './motion.js';
@@ -93,6 +94,13 @@ const importer = createImport({
 });
 const exportSheet = modalSheet($('export-sheet'));
 const helpSheet = modalSheet($('help-dialog'));
+const captureSheet = createCapture($('capture-sheet'), {
+  featuredScan: () => $('feature-link').dataset.id,
+  onPreview(id) {
+    S.fresh = id;
+    navigate({ scanId: id });
+  },
+});
 
 // ── appearance ──────────────────────────────────────────────────────────────
 
@@ -1067,6 +1075,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 $('btn-import').addEventListener('click', (e) => importer.open(e.currentTarget));
+$('btn-capture').addEventListener('click', (e) => captureSheet.open(e.currentTarget));
 $('btn-home-demo').addEventListener('click', async (e) => {
   const demo = home.scans.find((s) => s.filename === 'basic.synthetic' && s.status !== 'failed');
   if (demo) { navigate({ scanId: demo.id }); return; }

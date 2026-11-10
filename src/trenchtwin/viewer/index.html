@@ -20,6 +20,7 @@
 <link rel="stylesheet" href="./styles.css?v=studio">
 <link rel="stylesheet" href="./scene.css?v=studio">
 <link rel="stylesheet" href="./panels.css">
+<link rel="stylesheet" href="./capture.css">
 <script type="importmap">
 {
   "imports": {
@@ -28,20 +29,23 @@
     "./js/core.js": "./js/core.js?v=studio",
     "./js/home.js": "./js/home.js?v=studio",
     "./js/motion.js": "./js/motion.js?v=studio",
-    "./js/scene.js": "./js/scene.js?v=studio",
+    "./js/scene.js": "./js/scene.js?v=field",
     "./js/sheet.js": "./js/sheet.js?v=studio",
     "./js/ui.js": "./js/ui.js?v=capture"
   }
 }
 </script>
-<script type="module" src="./js/app.js?v=studio"></script>
+<script type="module" src="./js/app.js?v=field"></script>
 </head>
 <body class="light-chrome">
 
 <div id="home">
   <header id="home-bar">
     <div class="wordmark"><span class="brand-mark" aria-hidden="true"></span>TrenchTwin</div>
-    <button type="button" class="btn-text" id="btn-import" aria-haspopup="dialog" aria-keyshortcuts="U">Import scan</button>
+    <div class="home-actions">
+      <button type="button" class="btn-text" id="btn-capture" aria-haspopup="dialog">Capture</button>
+      <button type="button" class="btn-text" id="btn-import" aria-haspopup="dialog" aria-keyshortcuts="U">Import scan</button>
+    </div>
   </header>
   <main id="home-scroll">
     <div class="welcome">
@@ -168,6 +172,36 @@
       <button type="button" class="icon-btn modal-close" aria-label="Close"></button>
     </div>
     <div id="import-body"></div>
+  </div>
+</dialog>
+
+<dialog id="capture-sheet" class="modal-sheet capture-sheet" aria-labelledby="capture-title">
+  <div class="modal-inner">
+    <div class="modal-head">
+      <h2 id="capture-title" class="title" tabindex="-1" autofocus>Site video</h2>
+      <button type="button" class="icon-btn modal-close" aria-label="Close"></button>
+    </div>
+    <div class="capture-intro">
+      <p class="eyebrow">Field capture</p>
+      <p>Record a walkthrough and save it on this device.</p>
+    </div>
+    <div class="capture-viewport" hidden>
+      <video id="capture-video" aria-label="Site video preview" playsinline muted preload="metadata"></video>
+      <div class="capture-guides" aria-hidden="true">
+        <div class="capture-frame"><i></i><i></i><i></i><i></i></div>
+        <div class="capture-lines"></div>
+      </div>
+      <span class="capture-clock" aria-hidden="true" hidden><i></i><span id="capture-elapsed">0:00</span></span>
+    </div>
+    <p class="capture-status" id="capture-status" role="status"></p>
+    <div class="capture-actions">
+      <button type="button" class="btn-filled" id="capture-primary">Open camera</button>
+      <a class="btn-filled" id="capture-save" download hidden>Save video</a>
+      <button type="button" class="btn-text" id="capture-again" hidden>Record again</button>
+      <button type="button" class="btn-text" id="capture-preview" hidden>Preview 3D scan lines</button>
+    </div>
+    <input id="capture-file" type="file" accept="video/*" capture="environment" hidden>
+    <p class="capture-footnote">Video only. Import a point cloud for 3D analysis.</p>
   </div>
 </dialog>
 

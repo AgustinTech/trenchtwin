@@ -307,18 +307,20 @@ class ScanContent {
           float station = dot(vSurfacePosition.xy, uSurfaceFrame.xy) - uSurfaceFrame.z;
           float along = station / uSurfaceFrame.w;
           float delta = along - uSurfaceSweep.x;
-          float ahead = smoothstep(-.065, .055, delta);
-          float grid = max(scanLine(station, .28), .55 * scanLine(vSurfacePosition.z, .28));
-          float falloff = delta / .049;
-          float halo = exp(-falloff * falloff);
-          float edge = 1. - smoothstep(.001, .003 + fwidth(along), abs(delta));
-          float tail = smoothstep(-.18, -.045, delta) * (1. - smoothstep(-.045, .015, delta));
+          float distanceToFront = abs(delta);
+          float pixel = clamp(fwidth(along), .00025, .012);
+          float beam = 1. - smoothstep(.002 + .45 * pixel, .002 + 1.7 * pixel, distanceToFront);
+          float core = 1. - smoothstep(.001, .001 + .8 * pixel, distanceToFront);
+          float halo = 1. - smoothstep(.005, .046, distanceToFront);
+          // The guides follow the surface and only persist near the passing front.
+          float lateral = dot(vSurfacePosition.xy, vec2(-uSurfaceFrame.y, uSurfaceFrame.x));
+          float guides = max(scanLine(station, .24), .70 * scanLine(lateral + .45 * vSurfacePosition.z, .24));
+          float trail = smoothstep(-.22, -.055, delta) * (1. - smoothstep(.008, .05, delta));
           vec3 original = diffuseColor.rgb;
-          vec3 ghost = mix(vec3(.88, .92, .98), original, .66);
-          vec3 trace = vec3(.10, .38, .78);
-          vec3 scanning = mix(original, ghost, ahead);
-          scanning = mix(scanning, trace, grid * (.12 * ahead + .24 * halo));
-          scanning = mix(scanning, vec3(.79, .90, 1.), .16 * halo + .40 * edge + .08 * tail);
+          vec3 trace = vec3(.07, .44, .89);
+          vec3 scanning = mix(original, trace, .10 * halo + .40 * guides * trail);
+          scanning = mix(scanning, trace, .70 * beam);
+          scanning = mix(scanning, vec3(.84, .95, 1.), .82 * core);
           diffuseColor.rgb = mix(original, scanning, uSurfaceSweep.y);
         }
       `);

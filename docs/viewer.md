@@ -15,6 +15,7 @@ conditional responses with ETags.
 | Feature | How |
 |---|---|
 | Scan list | Open a scan card to enter its 3D view. The URL fragment `#<scan id>` opens the same scan on the same server. |
+| Site video | Choose **Capture** to record up to one minute with live framing guides, then review and save the video on your device. Live camera access requires HTTPS or loopback. On the HTTP Wi‑Fi preview you can open the device picker or choose **Preview 3D scan lines** to see the animated example. |
 | Import | Choose **Import scan**, use the file picker or drop a supported point cloud. The viewer checks the server's upload limits and shows progress. The empty home page and the import dialog offer the synthetic demo. |
 | Surface | If a reconstructed mesh is available, **Surface** opens by default. The first opening in a session plays a brief scan preview with lines on the mesh and a progress line under **Skip scan**. **Replay scan** restarts it. Dragging, zooming or choosing **Skip scan** fades out the lines while the camera remains responsive. The preview is skipped with reduced motion. **Measure** temporarily switches to the sampled source points. |
 | Point cloud | **Points** shows the original colours. For a subsampled capture, **Full detail** loads up to five million points for inspection with the camera at rest. Orbiting and point picking use the quick preview. **Analysis** shows the engineering overlays and enables independent controls for colour, point classes, fitted pipes, the outline and the grid. |
@@ -29,6 +30,10 @@ The home page, scan loading, and RGB presentation share a light palette across t
 and dialogs. Blue marks interface actions, while point classes and QA keep their own colours.
 On phones the inspection tools share a toolbar above the 3D view. The analysis inspector follows
 the system until you choose a theme. Open **View options** for keyboard shortcuts.
+
+Site videos stay in the browser and have a 64 MiB limit. Capture releases the camera on
+stop or close. The framing guides are visual aids. To run 3D analysis, import a point-cloud
+file using the separate **Import scan** action.
 
 ## Build a surface
 
