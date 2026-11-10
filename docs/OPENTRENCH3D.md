@@ -77,14 +77,12 @@ prediction PLY per reference in the same argument order. The PLY must contain th
 exact vertex coordinates in their original order and the model's predictions encoded with the
 OpenTrench3D class IDs. TrenchTwin export labels use a different set of IDs.
 
-## Experimental geometry check
+## First guided experiment
 
-Add `--opentrench-guided` to the comparison command to evaluate a fallback on scans where the
-standard analysis reports zero pipes. It tests 18 horizontal directions on the predicted points
-below the rim. On an unmasked 2 cm sample, the fitted cylinder must have few interior points,
-surface normals close to radial, and a crown and both flanks supported together in at least five
-of eight longitudinal intervals. The benchmark keeps at most one candidate. This option reports
-point metrics in `guided_fallback`. The REST API and engineering exports use the standard analysis.
+At commit `234baa1`, `--opentrench-guided` tested 18 horizontal directions on predicted points
+below the rim when standard analysis reported zero pipes. On an unmasked 2 cm sample, a fitted
+cylinder needed few interior points, radial normals, and a crown and both flanks supported
+together in at least five of eight longitudinal intervals. The benchmark kept at most one candidate.
 
 | Capture | Outcome | Added true / false positive points | Guided search |
 |---|---|---:|---:|
@@ -108,3 +106,46 @@ The rules were frozen before this evaluation. A post-test PCA on the annotated m
 points found that their dominant spatial direction is 71° above horizontal. This describes the
 distribution of that class across the scan and motivates testing local axes in 3D on an
 additional untouched site.
+
+## Local 3D axes
+
+The current `--opentrench-guided` option estimates a cylinder axis from the surface normals in
+each local neighbourhood of predicted utility points. The normal directions also give an initial
+cross-section centre. The search refines each hypothesis on nearby original points and extends
+it across contiguous surface support. The final check uses an unmasked sample, requires three
+parts of the same arc in at least five of eight intervals, and compares the cylindrical fit with
+two planes on the same points. Two planes with less than half the cylinder's squared residual
+reject the candidate. This rule addresses the floor-wall and wall-wall corners observed in
+synthetic empty trenches. The benchmark keeps at most one candidate and reports `guided_fallback`.
+The REST API and engineering exports use the standard analysis.
+
+| Capture | Previous guided true / false positive points | Local 3D true / false positive points |
+|---|---:|---:|
+| Heating Area 2 | 0 / 0 | 39,097 / 112 |
+| Water Area 4 | 14,717 / 14 | 14,717 / 14 |
+| Water Area 5 | 17,313 / 615 | 17,871 / 305 |
+| Water Area 2 (previous holdout, now development) | 0 / 0 | 3,852 / 0 |
+| Water Area 1 (new holdout) | 0 / 0 | 17,153 / 23 |
+
+Water Area 1 was selected before scoring as the first numbered file below 75 MB in that area.
+Its archive entry is `Water_Area_1/Area_1_Site_01.ply` under the same prefix as above. SHA-256
+`e3efef2e8850c46f2e2f82e8e83b465d9fec9982ea9c873061e1907b14591988`. The rules were frozen before
+evaluating the held-out scan. Both variants used the same prediction PLY from the same CPU model.
+The local search recovered one run with 99.87% point precision and 13.65% point recall. The external
+classifier alone recovered 60.10% of the annotated utility points with 36.75% point precision.
+On the Mac, the respective guided searches took 0.68 s and 0.89 s in single runs, excluding model
+inference and file I/O. Water Area 4 had an existing standard fit, so both variants kept it.
+
+The local search recovered a candidate in Water Area 5 at 0°, 17°, 43° and 91° of yaw. Point
+precision ranged from 96.82% to 98.62% across those four rotations. The 62° and 90° elevation
+regressions use synthetic pipes with known axes. The real-scan scores are segmentation metrics.
+
+To reproduce the holdout, run the same training command above with `Area_1_Site_01.ply` as `--test`,
+then score the aligned PLY pair with the current CLI:
+
+```bash
+python -m trenchtwin.bench --opentrench-guided --repeats 7 \
+  --opentrench out/opentrench/Area_1_Site_01.ply \
+  --opentrench-predictions out/opentrench/predictions/pred_Area_1_Site_01.ply \
+  --json out/opentrench/axis3d-holdout.json
+```
