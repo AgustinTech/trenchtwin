@@ -77,29 +77,32 @@ struct LiveAPITests {
         #expect(created.status != .failed)
         #expect(fractions.last == 1)
 
-        var final = created
-        for try await scan in client.updates(scanID: created.id) { final = scan }
-        defer { Task { [client] in try? await client.delete(scanID: created.id) } }
+        // Swift has no async defer: run the checks, then always remove the scan.
+        let outcome = await Result(catching: { () async throws in
+            var final = created
+            for try await scan in client.updates(scanID: created.id) { final = scan }
+            #expect(final.status == .done, "\(final.error ?? "")")
+            let metrics = try #require(final.metrics)
+            #expect(abs(metrics.lengthM - 4) < 0.15, "length \(metrics.lengthM)")
+            #expect(abs((metrics.widthBottomM ?? 0) - 0.8) < 0.05, "width \(metrics.widthBottomM ?? -1)")
+            #expect(abs(metrics.depthMeanM - 1.2) < 0.05, "depth \(metrics.depthMeanM)")
 
-        #expect(final.status == .done, "\(final.error ?? "")")
-        let metrics = try #require(final.metrics)
-        #expect(abs(metrics.lengthM - 4) < 0.15, "length \(metrics.lengthM)")
-        #expect(abs((metrics.widthBottomM ?? 0) - 0.8) < 0.05, "width \(metrics.widthBottomM ?? -1)")
-        #expect(abs(metrics.depthMeanM - 1.2) < 0.05, "depth \(metrics.depthMeanM)")
+            let detail = try await client.scan(id: created.id)
+            #expect(detail.analysis?.qa.isEmpty == false)
 
-        let detail = try await client.scan(id: created.id)
-        #expect(detail.analysis?.qa.isEmpty == false)
+            let slice = try await client.section(scanID: created.id, station: 2)
+            #expect(abs(slice.depth - 1.2) < 0.05)
 
-        let slice = try await client.section(scanID: created.id, station: 2)
-        #expect(abs(slice.depth - 1.2) < 0.05)
+            let buffer = try await client.points(scanID: created.id, maxPoints: 5_000)
+            #expect(buffer.count == 5_000)
+            #expect(buffer.labels.contains(PointLabel.floor.rawValue))
 
-        let buffer = try await client.points(scanID: created.id, maxPoints: 5_000)
-        #expect(buffer.count == 5_000)
-        #expect(buffer.labels.contains(PointLabel.floor.rawValue))
-
-        let report = try await client.download(.report, scanID: created.id)
-        #expect(report.pathExtension == "html")
-        #expect(try Data(contentsOf: report).count > 1_000)
+            let report = try await client.download(.report, scanID: created.id)
+            #expect(report.pathExtension == "html")
+            #expect(try Data(contentsOf: report).count > 1_000)
+        })
+        try? await client.delete(scanID: created.id)
+        try outcome.get()
     }
 }
 
@@ -108,4 +111,10 @@ final class Fractions: @unchecked Sendable {
     private let lock = NSLock()
     func add(_ v: Double) { lock.withLock { values.append(v) } }
     var last: Double? { lock.withLock { values.last } }
+}
+
+extension Result where Failure == any Error {
+    init(catching body: () async throws -> Success) async {
+        do { self = .success(try await body()) } catch { self = .failure(error) }
+    }
 }

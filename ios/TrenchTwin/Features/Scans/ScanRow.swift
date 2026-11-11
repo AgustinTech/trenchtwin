@@ -1,0 +1,154 @@
+import SwiftUI
+import TrenchTwinKit
+
+extension Scan {
+    var sectionSpec: SectionShapeSpec {
+        guard let m = metrics else { return .placeholder }
+        return SectionShapeSpec(
+            widthTop: m.widthTopM ?? m.widthBottomM ?? 1, widthBottom: m.widthBottomM ?? m.widthTopM ?? 1,
+            depth: max(m.depthMeanM, 0.1))
+    }
+}
+
+/// One scan in the list: a to-scale cross-section, its name and the headline figures.
+struct ScanRow: View {
+    let scan: Scan
+
+    var body: some View {
+        HStack(spacing: Space.l) {
+            TrenchGlyph(
+                spec: scan.sectionSpec, pipes: scan.metrics?.utilities ?? 0,
+                isAnalysing: !scan.isFinished, tint: scan.status == .failed ? .secondary : .accentColor
+            )
+            .frame(width: 76, height: 64)
+            .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: Radius.inner, style: .continuous))
+            .clipShape(.rect(cornerRadius: Radius.inner, style: .continuous))
+
+            VStack(alignment: .leading, spacing: Space.xs) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(scan.name)
+                        .font(.headline)
+                        .lineLimit(1)
+                    Spacer(minLength: Space.s)
+                    Text(scan.createdAt, format: .relative(presentation: .named))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                detail
+            }
+        }
+        .card(padding: Space.m)
+        .contentShape(.rect(cornerRadius: Radius.card))
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private var detail: some View {
+        switch scan.status {
+        case .queued, .processing:
+            Label("Analysing…", systemImage: "waveform.path.ecg")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .symbolEffect(.variableColor.iterative, options: .repeating)
+        case .failed:
+            Label(scan.error ?? String(localized: "Analysis failed"), systemImage: "exclamationmark.circle")
+                .font(.subheadline)
+                .foregroundStyle(.red)
+                .lineLimit(2)
+        case .done:
+            if let m = scan.metrics {
+                HStack(spacing: Space.l) {
+                    InlineMetric(title: "Depth", value: Fmt.metresText(m.depthMeanM))
+                    InlineMetric(title: "Width", value: Fmt.metresText(m.widthBottomM ?? m.widthTopM ?? 0))
+                    InlineMetric(title: "Length", value: Fmt.metresText(m.lengthM))
+                }
+                .padding(.top, 2)
+            }
+            HStack(spacing: Space.s) {
+                if let counts = scan.metrics?.qaCounts {
+                    StatusBadge(status: counts.worst, label: counts.summary)
+                } else if let status = scan.qaStatus {
+                    StatusBadge(status: status)
+                }
+                if let m = scan.metrics, m.utilities > 0 {
+                    Label {
+                        Text("^[\(m.utilities) pipe](inflect: true)")
+                    } icon: {
+                        Image(systemName: "circle.circle")
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(PointLabel.utility.color)
+                }
+            }
+            .padding(.top, 2)
+        }
+    }
+}
+
+/// A cloud being sent to the server, with determinate progress.
+struct UploadRow: View {
+    let job: UploadJob
+    var onRetry: () -> Void
+    var onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: Space.l) {
+            ZStack {
+                switch job.phase {
+                case .uploading(let fraction):
+                    ProgressRing(fraction: fraction)
+                case .failed:
+                    Image(systemName: "exclamationmark.icloud.fill")
+                        .font(.title2)
+                        .foregroundStyle(.red)
+                }
+            }
+            .frame(width: 76, height: 64)
+            .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: Radius.inner, style: .continuous))
+
+            VStack(alignment: .leading, spacing: Space.xs) {
+                Text(job.name).font(.headline).lineLimit(1)
+                switch job.phase {
+                case .uploading(let fraction):
+                    Text("Uploading \(fraction.formatted(.percent.precision(.fractionLength(0))))")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                case .failed(let message):
+                    Text(message).font(.subheadline).foregroundStyle(.red).lineLimit(3)
+                    HStack {
+                        Button("Try Again", action: onRetry)
+                        Button("Remove", role: .destructive, action: onDismiss)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .card(padding: Space.m)
+        .accessibilityElement(children: .contain)
+    }
+}
+
+/// Determinate circular progress that springs to each new value.
+struct ProgressRing: View {
+    var fraction: Double
+    var lineWidth: CGFloat = 5
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(Color.accentColor.opacity(0.18), lineWidth: lineWidth)
+            Circle()
+                .trim(from: 0, to: max(0.02, fraction))
+                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: 36, height: 36)
+        .motion(Motion.smooth, value: fraction)
+        .accessibilityElement()
+        .accessibilityLabel("Upload progress")
+        .accessibilityValue(Text(fraction.formatted(.percent.precision(.fractionLength(0)))))
+    }
+}
