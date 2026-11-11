@@ -13,9 +13,11 @@ from scipy.spatial import cKDTree
 from trenchtwin.config import AnalysisConfig, QAConfig
 from trenchtwin.core._geometry import (
     FloorModel,
+    FloorStep,
     GroundModel,
     WallLine,
     classify,
+    find_floor_step,
     fit_end_walls,
     fit_floor,
     fit_walls,
@@ -325,6 +327,19 @@ class _FloorShape:
     cross: float = 0.0
     #: Middle of the floor between the walls (``v``), where the line is measured.
     v_mid: float = 0.0
+    #: A step of the floor along the trench, on top of the line and its relief.
+    step: FloorStep | None = None
+
+    def step_offset(self, u: np.ndarray) -> np.ndarray:
+        """Departure of the floor from its line at ``u`` due to the step (zeros without)."""
+        return np.zeros(len(u)) if self.step is None else self.step.offset(u)
+
+
+def _without_step(floor: FloorModel, shape: _FloorShape) -> FloorModel:
+    """The floor profile with the step taken out, for lines and relief fitted through it."""
+    if shape.step is None:
+        return floor
+    return replace(floor, h=floor.h - shape.step.offset(floor.u), step=None)
 
 
 def _refine_floor_line(
@@ -347,26 +362,38 @@ def _refine_floor_line(
     search follow a floor that undulates along the trench, the fall a floor that slopes
     across it (see :func:`_detect_utilities`).
     """
-    flat = _FloorShape(stations_u, np.zeros(len(stations_u)))
     o_z = float(det.frame.origin[2])
+    h0, slope = det.floor_z - o_z, det.floor_slope
+    step = find_floor_step(
+        suv, left, right, h0, slope, det.length, stations_u, half_window, det.noise
+    )
+    if step is not None:
+        h0, slope = step.h0, step.slope
+    flat = _FloorShape(stations_u, np.zeros(len(stations_u)), step=step)
     floor = fit_floor(
         suv,
         [],
         left,
         right,
-        det.floor_z - o_z,
-        det.floor_slope,
+        h0,
+        slope,
         det.length,
         stations_u,
         half_window,
         det.noise,
         _ground_relief(det),
+        step,
     )
+    floor = _without_step(floor, flat)
     line = _profile_line(floor, stations_u, det.length)
     if line is None:
-        return det, flat
+        if step is None:
+            return det, flat
+        return replace(det, floor_z=h0 + o_z, floor_slope=slope), flat
     a, b = line
-    shape = _FloorShape(stations_u, _floor_relief(floor, stations_u, a, b, det.noise))
+    if step is not None:
+        step = replace(step, h0=a, slope=b)
+    shape = _FloorShape(stations_u, _floor_relief(floor, stations_u, a, b, det.noise), step=step)
     cross = _floor_cross(floor, float(left.a - right.a), det.noise)
     if cross != 0.0 and floor.v_mid is not None:
         shape = replace(shape, cross=cross, v_mid=float(np.median(floor.v_mid)))
@@ -593,7 +620,13 @@ def _detect_utilities(
         (np.abs(suv[:, 0]) <= length / 2 - max(0.05, 3.0 * max(left.sigma, right.sigma)))
         & (suv[:, 1] < left.at(h) - inset_l)
         & (suv[:, 1] > right.at(h) + inset_r)
-        & (xyz[:, 2] > floor_z + shape.cross * (suv[:, 1] - shape.v_mid) - below_floor)
+        & (
+            xyz[:, 2]
+            > floor_z
+            + shape.step_offset(suv[:, 0])
+            + shape.cross * (suv[:, 1] - shape.v_mid)
+            - below_floor
+        )
         & (xyz[:, 2] < ground_z_centre - 0.02)
     )
     if in_trench.sum() < config.utility_min_points:
@@ -610,6 +643,7 @@ def _detect_utilities(
         floor_z
         + det.floor_slope * u_cl
         + np.interp(u_cl, shape.stations_u, shape.relief)
+        + shape.step_offset(u_cl)
         - shape.cross * shape.v_mid
     )
     fall = shape.cross * np.asarray(frame.v, dtype=np.float64)[:2]
@@ -744,6 +778,14 @@ def _measure_geometry(
         None,
     )
     volume = float(np.sum(0.5 * (area[1:] + area[:-1]) * np.diff(stations)))
+    if floor.step is not None:
+        # The stations sample a step between two of them as a slope: its drop is integrated
+        # over the trench exactly instead (vertical walls: depth times the bottom width).
+        fine = np.linspace(float(st_u[0]), float(st_u[-1]), 4001)
+        drop = float(np.trapezoid(floor.step.offset(fine), fine))
+        at_st = floor.step.offset(st_u)
+        depth_mean -= drop / (float(st_u[-1]) - float(st_u[0])) - float(np.mean(at_st))
+        volume -= float(np.mean(wb_arr)) * (drop - float(np.trapezoid(at_st, st_u)))
 
     # --- cross-sections ----------------------------------------------------------------------
     sec_interval = config.section_interval
@@ -1223,13 +1265,16 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
         half_window,
         det.noise,
         _ground_relief(det),
+        shape.step,
     )
     # The first profile does not know the pipes, and where they cover the floor of a narrow
     # trench it sees no relief from wall to wall. When the floor measured beside the pipes
     # undulates where the pipe search took it flat, the search runs again on that relief (a
     # pipe resting on the crests of a wavy floor was otherwise fitted down to its mean level).
     line0 = (floor_h0, det.floor_slope)
-    relief = _relief_beside_pipes(floor, stations_u, length, line0, det.noise, shape.relief)
+    relief = _relief_beside_pipes(
+        _without_step(floor, shape), stations_u, length, line0, det.noise, shape.relief
+    )
     redo = np.max(np.abs(relief - shape.relief)) > _RELIEF_REDO * det.noise
     if footprint_conflict is None and utilities and redo:
         shape = replace(shape, relief=relief)
@@ -1247,6 +1292,7 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
             half_window,
             det.noise,
             _ground_relief(det),
+            shape.step,
         )
     for util in utilities:
         if det.noise > _PIPE_NOISE_RATIO * util.radius:

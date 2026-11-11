@@ -38,6 +38,7 @@ def shaped_trench(
     floor_cross_slope: float = 0.0,
     floor_step: float = 0.0,
     floor_step_at: float = 0.0,
+    floor_ramp: float = 0.0,
     ground_relief: float = 0.0,
     curve_radius: float = 0.0,
     pipes: tuple[tuple[float, ...], ...] = (),
@@ -91,7 +92,8 @@ def shaped_trench(
     line of the bottom. ``warp`` adds scan noise correlated in space, as a phone scan has it: a
     smooth vertical displacement field of that sigma (m) with a correlation length of about
     ``warp_length`` (m), on top of the white ``noise``. ``floor_step`` drops the floor by that
-    much (m) beyond ``u = floor_step_at``, with a vertical face between the walls there.
+    much (m) beyond ``u = floor_step_at``, with a vertical face between the walls there; with
+    ``floor_ramp`` (m) the drop is a straight ramp of that length centred there instead.
     """
     rng = np.random.default_rng(seed)
     half_l = length / 2.0
@@ -104,7 +106,10 @@ def shaped_trench(
     def floor_z(u: np.ndarray | float) -> np.ndarray:
         ua = np.asarray(u)
         wave = floor_wave * np.sin(2.0 * math.pi * ua / floor_wavelength + wave_phase)
-        step = floor_step * (ua > floor_step_at)
+        if floor_ramp > 0:
+            step = floor_step * np.clip((ua - floor_step_at) / floor_ramp + 0.5, 0.0, 1.0)
+        else:
+            step = floor_step * (ua > floor_step_at)
         return np.asarray(-depth + floor_slope * ua + wave - step)
 
     def ground_z(u: np.ndarray, v: np.ndarray) -> np.ndarray:
@@ -145,7 +150,7 @@ def shaped_trench(
     zf = floor_z(u) + floor_cross_slope * v
     zf = zf + (rng.normal(0.0, floor_noise, n) if floor_noise > 0 else 0.0)
     parts.append(np.column_stack([u, v, zf])[~hidden])
-    if floor_step > 0:
+    if floor_step > 0 and floor_ramp <= 0:
         # the face of the step, between the walls (drawn only for a step: other scenes keep
         # their random stream)
         n = count(width * floor_step, visibility)

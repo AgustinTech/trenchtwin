@@ -36,9 +36,11 @@ from trenchtwin.model import Label, Plane, TrenchFrame
 
 __all__ = [
     "FloorModel",
+    "FloorStep",
     "GroundModel",
     "WallLine",
     "classify",
+    "find_floor_step",
     "fit_end_walls",
     "fit_floor",
     "fit_walls",
@@ -137,6 +139,13 @@ _FOOT_HALF_WINDOW = 0.5
 _MIN_FOOT_POINTS = 20
 #: Minimum wall points in a station window for a local width (else the global wall line).
 _MIN_LOCAL_WALL_POINTS = 8
+#: A step in the floor (see :func:`find_floor_step`): smallest change of level (m) modelled,
+#: longest drop along the axis (m, a steep ramp; longer is a slope), stations each level needs,
+#: and the half height (m) of the band about the detector's floor line it is searched in.
+_STEP_MIN = 0.10
+_STEP_RAMP_MAX = 1.0
+_STEP_PLATEAU = 4
+_STEP_BAND = 0.8
 
 
 def robust_line(x: np.ndarray, y: np.ndarray, iters: int = 4) -> tuple[float, float, float]:
@@ -244,6 +253,24 @@ class WallLine:
 
 
 @dataclass(frozen=True, slots=True)
+class FloorStep:
+    """A change of floor level along the trench: the floor ``h = h0 + slope u`` drops (or
+    rises) by ``jump`` between ``u0`` and ``u1`` (equal for a vertical face, apart for a ramp).
+    """
+
+    h0: float
+    slope: float
+    u0: float
+    u1: float
+    jump: float
+
+    def offset(self, u: np.ndarray | float) -> np.ndarray:
+        """Departure of the floor from its line ``h0 + slope u`` at ``u``."""
+        t = (np.asarray(u, dtype=np.float64) - self.u0) / max(self.u1 - self.u0, 1e-6)
+        return np.asarray(self.jump * np.clip(t, 0.0, 1.0))
+
+
+@dataclass(frozen=True, slots=True)
 class FloorModel:
     """Floor height along the axis, sampled at the profile stations."""
 
@@ -279,11 +306,17 @@ class FloorModel:
     #: Standard error (m) of the level at the stations seen from wall to wall (NaN
     #: elsewhere); ``None``: not measured.
     level_se: np.ndarray | None = None
+    #: A step of the floor between stations (:func:`find_floor_step`), kept sharp by :meth:`at`.
+    step: FloorStep | None = None
 
     def at(self, u: np.ndarray | float) -> np.ndarray:
         """Floor height at arbitrary ``u`` (linear between stations, constant beyond), in the
-        middle of the floor between the walls."""
-        return _interp_stations(u, self.u, self.h)
+        middle of the floor between the walls. A step is interpolated with its drop taken out
+        and put back where it is, so it is not smeared over the stations either side."""
+        if self.step is None:
+            return _interp_stations(u, self.u, self.h)
+        flat = _interp_stations(u, self.u, self.h - self.step.offset(self.u))
+        return np.asarray(flat + self.step.offset(u))
 
     def at_uv(self, u: np.ndarray, v: np.ndarray) -> np.ndarray:
         """Floor height at ``(u, v)``: :meth:`at` plus the fall across the trench."""
@@ -749,6 +782,7 @@ def fit_floor(
     half_window: float,
     ground_sigma: float,
     relief: float = 0.0,
+    step: FloorStep | None = None,
 ) -> FloorModel:
     """Floor height at each station from the floor points between the walls.
 
@@ -764,10 +798,17 @@ def fit_floor(
         ground_sigma: scan noise, scales the vertical search window.
         relief: spread (m) of the ground about its plane beyond the scan noise; the floor
             strips may scatter across the trench by as much (see :func:`_strip_centre`).
+        step: a step of the floor (:func:`find_floor_step`); the reference line, and with it
+            the search window, follows it, so neither level falls out of the window.
     """
     u, v, h = suv[:, 0], suv[:, 1], suv[:, 2]
     noise = max(ground_sigma, 1e-3)
-    hf = _floor_ref(u, floor_h0, floor_slope)
+
+    def ref(x: np.ndarray) -> np.ndarray:
+        line = _floor_ref(x, floor_h0, floor_slope)
+        return line if step is None else line + step.offset(x)
+
+    hf = ref(u)
     rel = h - hf
     inset_l = max(0.02, 3.0 * left.sigma)
     inset_r = max(0.02, 3.0 * right.sigma)
@@ -785,7 +826,7 @@ def fit_floor(
     n_st = len(stations_u)
     # Heights relative to the reference line: a floor falling along the axis does not smear a
     # station's layer over its window (8 % over a 0.35 m window is 2.8 cm).
-    ref_st = _floor_ref(stations_u, floor_h0, floor_slope)
+    ref_st = ref(stations_u)
     lowest = _station_layers(u[cand], rel[cand], stations_u, half_window, noise)
     # the floor level is measured in the middle between the walls: a floor falling across the
     # trench is as deep there as on average across its width
@@ -847,7 +888,7 @@ def fit_floor(
     measured = np.isfinite(h_st) & ~covered
     fallback = not np.isfinite(h_st).any()
     if fallback:
-        h_st = _floor_ref(stations_u, floor_h0, floor_slope)
+        h_st = ref(stations_u)
     elif not np.isfinite(h_st).all():
         h_st = _fill_gaps(stations_u, h_st, np.isfinite(h_st))
     # the fall across the trench where the station level came from it (0 elsewhere)
@@ -868,6 +909,7 @@ def fit_floor(
         cross=cross if has_cross else None,
         v_mid=v_mid if has_cross else None,
         level_se=np.where(wall_to_wall & measured, level_se, np.nan),
+        step=step,
     )
 
 
@@ -898,6 +940,126 @@ def _foot_on_one_side(
     after = _station_layers(u, h, stations_u + w, w, noise, _MIN_FOOT_POINTS, only)
     upper, lower = np.fmax(before, after), np.fmin(before, after)
     return np.asarray((np.abs(lowest - upper) <= gap) & (upper - lower > gap))
+
+
+def find_floor_step(
+    suv: np.ndarray,
+    left: WallLine,
+    right: WallLine,
+    floor_h0: float,
+    floor_slope: float,
+    length: float,
+    stations_u: np.ndarray,
+    half_window: float,
+    ground_sigma: float,
+) -> FloorStep | None:
+    """A step of the floor along the trench, or ``None`` when the floor has no clear one.
+
+    :func:`fit_floor` searches the floor in a band about the detector's straight floor line.
+    A step of 0.3 m or more leaves that line far from both levels next to it: the upper floor
+    there fell out of the band, the profile took the lower level up to a metre upstream (a
+    false "floor hidden" warning, depth 20-80 mm too deep) and the upper floor, standing above
+    the profile, was fitted as pipes.
+
+    Each station's level is the lowest dense layer between the walls within
+    :data:`_STEP_BAND` of the detector line, kept only where it is seen on both halves of the
+    floor (a pipe or a wall fragment is not). A step is two levels, each a straight line of
+    the same slope over at least :data:`_STEP_PLATEAU` stations, that differ by
+    :data:`_STEP_MIN` or more, with at most :data:`_STEP_RAMP_MAX` between them. The foot of
+    the walls must agree with both levels: a pipe ending in the middle of the trench raises
+    the lowest layer between the walls but not the wall foot. Where the drop starts and ends
+    is located on the floor points of each level next to it.
+    """
+    u, v, h = suv[:, 0], suv[:, 1], suv[:, 2]
+    noise = max(ground_sigma, 1e-3)
+    rel = h - _floor_ref(u, floor_h0, floor_slope)
+    inset_e = max(0.02, 3.0 * max(left.sigma, right.sigma))
+    band = (np.abs(u) < length / 2 - inset_e) & (np.abs(rel) < _STEP_BAND)
+    pts = (
+        band
+        & (v < left.at(h) - max(0.02, 3.0 * left.sigma))
+        & (v > right.at(h) + max(0.02, 3.0 * right.sigma))
+    )
+    if int(pts.sum()) < 2 * _STEP_PLATEAU * _MIN_STATION_POINTS:
+        return None
+    v_mid = 0.5 * float(left.at(floor_h0) + right.at(floor_h0))
+    side = 0.2 * float(left.at(floor_h0) - right.at(floor_h0))
+    tol = max(0.02, 3.0 * noise)
+    order = np.argsort(u[pts], kind="stable")
+    us, hs, vs = u[pts][order], rel[pts][order], v[pts][order]
+    lo = np.searchsorted(us, stations_u - half_window, side="left")
+    hi = np.searchsorted(us, stations_u + half_window, side="right")
+    levels = np.full(len(stations_u), np.nan)
+    for i in range(len(stations_u)):
+        if hi[i] - lo[i] < _MIN_STATION_POINTS:
+            continue
+        level = _lowest_layer(hs[lo[i] : hi[i]], noise)
+        near = np.abs(hs[lo[i] : hi[i]] - level) < tol
+        vw = vs[lo[i] : hi[i]]
+        if (near & (vw < v_mid - side)).sum() >= 5 and (near & (vw > v_mid + side)).sum() >= 5:
+            levels[i] = level
+    idx = np.flatnonzero(np.isfinite(levels))
+    n = idx.size
+    if n < 2 * _STEP_PLATEAU:
+        return None
+    su, lv = stations_u[idx], levels[idx]
+
+    def fit(sel: np.ndarray, after: np.ndarray) -> np.ndarray:
+        x = np.column_stack([np.ones(int(sel.sum())), su[sel], after[sel].astype(np.float64)])
+        return np.asarray(np.linalg.lstsq(x, lv[sel], rcond=None)[0])
+
+    pos = np.arange(n)
+    best: tuple[float, int] | None = None
+    for k in range(_STEP_PLATEAU - 1, n - _STEP_PLATEAU):
+        c = fit(np.ones(n, dtype=bool), pos > k)
+        sse = float(np.sum((lv - c[0] - c[1] * su - c[2] * (pos > k)) ** 2))
+        if best is None or sse < best[0]:
+            best = (sse, k)
+    if best is None:
+        return None
+    k = best[1]
+    c = fit(np.ones(n, dtype=bool), pos > k)
+    if abs(c[2]) < _STEP_MIN:
+        return None
+    # stations part way between the two levels lie on a ramp: fit the levels without them
+    t = (lv - c[0] - c[1] * su) / c[2]
+    ka, kb = k, k + 1
+    while ka >= 0 and 0.15 < t[ka] < 0.85:
+        ka -= 1
+    while kb < n and 0.15 < t[kb] < 0.85:
+        kb += 1
+    if ka + 1 < _STEP_PLATEAU or n - kb < _STEP_PLATEAU:
+        return None
+    if su[kb] - su[ka] > _STEP_RAMP_MAX + 2.0 * half_window:
+        return None
+    sel = (pos <= ka) | (pos >= kb)
+    c = fit(sel, pos >= kb)
+    res = lv[sel] - c[0] - c[1] * su[sel] - c[2] * (pos[sel] >= kb)
+    spread = 1.4826 * float(np.median(np.abs(res)))
+    if abs(c[2]) < max(_STEP_MIN, 10.0 * spread) or spread > max(0.015, 2.5 * noise):
+        return None
+    a, b, jump = float(c[0]), float(c[1]), float(c[2])
+    # the wall foot is at the floor on both sides (see above); away from the drop
+    foot = band & (_near_wall(v, h, left) | _near_wall(v, h, right))
+    for in_side, lvl in (
+        (u < su[ka] - half_window, a + b * u),
+        (u > su[kb] + half_window, a + b * u + jump),
+    ):
+        foot_h = rel[foot & in_side] - lvl[foot & in_side]
+        if foot_h.size < _MIN_FOOT_POINTS or abs(_lowest_layer(foot_h, noise)) > max(
+            0.03, 4.0 * noise
+        ):
+            return None
+    near_drop = pts & (u > su[ka] - half_window) & (u < su[kb] + half_window)
+    d_a = rel - (a + b * u)
+    ua = u[near_drop & (np.abs(d_a) < tol)]
+    ub = u[near_drop & (np.abs(d_a - jump) < tol)]
+    u0, u1 = float(su[ka]), float(su[kb])
+    if ua.size >= _MIN_FOOT_POINTS and ub.size >= _MIN_FOOT_POINTS:
+        u0, u1 = float(np.quantile(ua, 0.98)), float(np.quantile(ub, 0.02))
+    if u1 < u0:
+        u0 = u1 = 0.5 * (u0 + u1)
+    return FloorStep(floor_h0 + a, floor_slope + b, u0, u1, jump)
 
 
 def _sorted_by_u(u: np.ndarray, h: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

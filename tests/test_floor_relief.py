@@ -185,6 +185,66 @@ def test_a_floor_stepping_down_is_not_read_as_covered_above_the_step(
     assert an.geometry.depth_mean == pytest.approx(truth["depth"], abs=0.008)
 
 
+def _profile_error_away_from(an, truth: dict, at: float, reach: float) -> float:
+    """Largest depth error (m) of the long profile at stations over ``reach`` from ``u = at``
+    (the builder's axis; the profile stations are mapped onto it by the fitted frame)."""
+    prof = an.geometry.profile
+    sign = 1.0 if float(an.frame.u @ truth["axis"]) > 0 else -1.0
+    u = sign * (prof.stations - an.geometry.length / 2)
+    true_depth = 1.2 + truth["step"] * np.clip((u - at) / max(truth["ramp"], 1e-9) + 0.5, 0, 1)
+    if truth["ramp"] <= 0:
+        true_depth = 1.2 + truth["step"] * (u > at)
+    far = (np.abs(u - at) > reach) & (np.abs(u) < an.geometry.length / 2 - 0.2)
+    return float(np.max(np.abs(prof.depth[far] - true_depth[far])))
+
+
+@pytest.mark.parametrize(
+    ("step", "width", "seed", "noise"),
+    [(0.30, 1.2, 1, 0.006), (0.35, 0.8, 2, 0.006), (0.35, 1.2, 0, 0.009), (0.45, 0.8, 0, 0.006)],
+)
+def test_an_empty_trench_with_a_deep_floor_step_has_no_pipes(
+    step: float, width: float, seed: int, noise: float
+) -> None:
+    # Regression: the floor was searched in a band about the detector's straight floor line,
+    # which a 0.30-0.45 m step leaves far from the upper floor next to it. The profile took
+    # the lower level there and the upper floor, standing above it, was fitted as 2-4 pipes.
+    cloud, _ = shaped_trench(width=width, floor_step=step, noise=noise, density=2500.0, seed=seed)
+    an = analyze(cloud, AnalysisConfig())
+    assert an.utilities == []
+
+
+@pytest.mark.parametrize(
+    ("step", "at", "ramp", "seed"),
+    [
+        (0.30, 0.0, 0.0, 1),
+        (0.45, 0.0, 0.0, 2),
+        (0.35, 1.0, 0.0, 3),
+        (0.45, -1.0, 0.0, 4),
+        (0.30, 0.0, 0.4, 5),
+        (0.45, 0.5, 0.8, 6),
+    ],
+)
+def test_a_deep_floor_step_or_steep_ramp_stays_where_it_is(
+    step: float, at: float, ramp: float, seed: int
+) -> None:
+    # Regression: a step or steep ramp of 0.25 m or more was spread 0.5-1.5 m upstream with a
+    # false "floor hidden" warning, and depth and volume read 20-80 mm too deep.
+    cloud, truth = shaped_trench(
+        floor_step=step,
+        floor_step_at=at,
+        floor_ramp=ramp,
+        noise=0.006,
+        density=3000.0,
+        seed=seed,
+    )
+    truth.update(step=step, ramp=ramp)
+    an = analyze(cloud, AnalysisConfig())
+    assert not _warned(an, "hidden")
+    assert an.geometry.depth_mean == pytest.approx(truth["depth"], abs=0.008)
+    assert an.geometry.volume == pytest.approx(truth["volume"], rel=0.01)
+    assert _profile_error_away_from(an, truth, at, 0.3 + ramp / 2) < 0.015
+
+
 @pytest.mark.parametrize(
     ("width", "fall", "pipes"),
     [
