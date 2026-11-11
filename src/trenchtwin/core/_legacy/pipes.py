@@ -86,6 +86,7 @@ _SHEAR_CELL_M = 0.01  # occupancy cell of the shear search
 _SHEAR_EVAL = 20_000  # points used by the shear search (evenly thinned)
 _GATE_SCHEDULE = (2.0, 1.5, 1.2, 1.0, 1.0, 1.0, 1.0)  # refinement gates, in units of tol
 _TIGHT_SCHEDULE = (1.0,) * 7  # gates of the retry that stays on its hypothesis
+_RUNAWAY_RADIUS = 2.0  # a fit is abandoned once its radius is this times the largest kept one
 _REST_SLACK = 0.03  # the resting cylinder is used unless the free one has > 3 % more support
 _BEDDING_TOL = 0.02  # m, a free fit whose bottom is this close to the floor is taken as resting
 _DENSITY_CELL_M = 0.1  # cell of the floor occupancy grid that measures the scan density
@@ -343,8 +344,22 @@ def _residuals(x: np.ndarray, q: np.ndarray, u: np.ndarray) -> np.ndarray:
     return np.hypot(s * (q[:, 0] - x[0] - x[3] * u), q[:, 1] - x[1] - x[4] * u) - x[2]
 
 
-def _lm_cylinder(q: np.ndarray, u: np.ndarray, x0: np.ndarray, drift: bool) -> np.ndarray:
-    """Geometric least-squares fit of the circle (and optionally its drift along ``u``)."""
+class _RunawayFit(Exception):
+    """The radius of a least-squares fit ran past its limit (see :func:`_lm_cylinder`)."""
+
+
+def _lm_cylinder(
+    q: np.ndarray, u: np.ndarray, x0: np.ndarray, drift: bool, r_max: float = math.inf
+) -> np.ndarray:
+    """Geometric least-squares fit of the circle (and optionally its drift along ``u``).
+
+    Points that do not lie on an arc (a slice of floor or wall) pull the circle towards a
+    straight line: its radius grows without bound, to tens of metres, and the fit runs to its
+    evaluation limit (on the seven OpenTrench3D scans 51 of 3951 fits used over 100 evaluations
+    and 346 of the 1134 ms spent fitting). Once the radius passes ``r_max`` the fit is abandoned
+    and the parameters are NaN, which :func:`_sane` rejects as it would the radius. No fit of a
+    cylinder that was kept there went above 0.61 of the largest radius kept.
+    """
     n_par = 5 if drift else 3
 
     def split(p: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
@@ -357,6 +372,8 @@ def _lm_cylinder(q: np.ndarray, u: np.ndarray, x0: np.ndarray, drift: bool) -> n
         return dv, dw, s
 
     def fun(p: np.ndarray) -> np.ndarray:
+        if p[2] > r_max:
+            raise _RunawayFit
         dv, dw, s = split(p)
         return np.hypot(s * dv, dw) - p[2]
 
@@ -374,7 +391,10 @@ def _lm_cylinder(q: np.ndarray, u: np.ndarray, x0: np.ndarray, drift: bool) -> n
             jac_m[:, 4] = -dw / rho * u
         return jac_m
 
-    sol = least_squares(fun, x0[:n_par], jac=jac, method="lm", max_nfev=200)
+    try:
+        sol = least_squares(fun, x0[:n_par], jac=jac, method="lm", max_nfev=200)
+    except _RunawayFit:
+        return np.full(5, np.nan)
     out = np.zeros(5)
     out[:n_par] = sol.x
     return out
@@ -410,16 +430,17 @@ def _refine_cylinder(
     """
     x = np.array([circle[0], circle[1], circle[2], shear, 0.0])
     inl = np.zeros(len(q), dtype=bool)
+    r_max = _RUNAWAY_RADIUS * r_bounds[1]
     for k, factor in enumerate(schedule):
         inl_new = np.abs(_residuals(x, q, u)) < factor * tol
         if int(inl_new.sum()) < 8:
             return None
         use_drift = (k >= 1 or shear != 0.0) and float(np.ptp(u[inl_new])) > 0.5
-        x_new = _lm_cylinder(q[inl_new], u[inl_new], x, use_drift)
+        x_new = _lm_cylinder(q[inl_new], u[inl_new], x, use_drift, r_max)
         if not _sane(x_new, r_bounds):
             return None
         if use_drift and _drift_too_large(x_new):
-            x_new = _lm_cylinder(q[inl_new], u[inl_new], x, False)
+            x_new = _lm_cylinder(q[inl_new], u[inl_new], x, False, r_max)
             if not _sane(x_new, r_bounds):
                 return None
         converged = k >= 3 and np.array_equal(inl_new, inl) and np.abs(x_new - x).max() < 1e-5

@@ -11,6 +11,7 @@ from trenchtwin.core._legacy.models import PointCloud, Trench
 from trenchtwin.core._legacy.pipes import (
     _floor_layer,
     _Limits,
+    _lm_cylinder,
     _local_floor,
     _residuals,
     detect_pipes,
@@ -142,6 +143,22 @@ def test_cylinder_residual_is_perpendicular_to_an_oblique_axis():
     w = 0.3 + r * np.sin(phi)
     res = _residuals(np.array([0.1, 0.3, r, a, 0.0]), np.column_stack([v, w]), u)
     assert np.abs(res).max() < 1e-9
+
+
+def test_a_circle_fit_through_a_straight_line_is_abandoned_once_its_radius_runs_off():
+    """A flat slice of floor pulls the circle towards a line; an arc is fitted as before."""
+    rng = np.random.default_rng(3)
+    n = 600
+    u = rng.uniform(0.0, 3.0, n)
+    x0 = np.array([0.0, -0.1, 0.1, 0.0, 0.0])
+    line = np.column_stack([rng.uniform(-0.4, 0.4, n), 0.003 * rng.standard_normal(n)])
+    assert np.isnan(_lm_cylinder(line, u, x0, False, r_max=0.8)).all()
+    t = rng.uniform(0.3, math.pi - 0.3, n)
+    arc = np.column_stack([0.1 * np.cos(t), 0.1 * np.sin(t)])
+    arc += 0.003 * rng.standard_normal((n, 2))
+    capped = _lm_cylinder(arc, u, x0, False, r_max=0.8)
+    assert capped[2] == pytest.approx(0.1, abs=0.002)
+    assert np.array_equal(capped, _lm_cylinder(arc, u, x0, False))
 
 
 def test_hanging_pipe_at_20mm_noise_is_not_pulled_onto_the_floor():
