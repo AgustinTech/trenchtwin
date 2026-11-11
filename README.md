@@ -123,6 +123,10 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   centimetres off (9 cm for a 0.37 m trench bowing 57 cm over 9 m).
 - In a pit about as wide as it is long, the axis is ambiguous, so length and width may be
   swapped. The analysis warns about it.
+- On the OpenTrench3D photogrammetry captures, which frame the trench closely, the ground around
+  the opening is small and uneven and the plane fitted to it changes with the random seed, and
+  so do the pipes found: in one test capture a pipe was found at four of eight seeds (see
+  [docs/OPENTRENCH3D.md](docs/OPENTRENCH3D.md)). No warning says so.
 
 ## Requirements
 
