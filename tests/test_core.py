@@ -23,7 +23,10 @@ def test_voxel_downsampling_preserves_first_indices_and_key_order(far_voxel):
     # A compact grid uses the lookup table. A widely spaced grid uses the stable sort.
     xyz = np.zeros((6, 3))
     xyz[:, 0] = [far_voxel + 0.8, 0.7, far_voxel + 0.1, 1.6, 0.0, 1.2]
-    np.testing.assert_array_equal(_voxel_downsample(xyz, 1.0, np.random.default_rng(0)), [1, 3, 0])
+    reps, inverse = _voxel_downsample(xyz, 1.0)
+    np.testing.assert_array_equal(reps, [1, 3, 0])
+    # every point maps to the representative of its own voxel
+    np.testing.assert_array_equal(reps[inverse], [0, 1, 0, 3, 1, 3])
 
 
 @pytest.mark.parametrize("yaw", [0.0, 91.0, 163.0])

@@ -49,6 +49,17 @@ def test_frame_roundtrip():
     np.testing.assert_allclose(np.cross(f.u, f.v), f.w, atol=1e-12)
 
 
+def test_frame_transform_equals_the_basis_product():
+    """The column-wise transform is the matrix product with the basis (to rounding), for
+    point arrays and single points."""
+    f = TrenchFrame.from_axis(np.array([4.0e5, 5.6e6, 120.0]), np.array([-0.3, 0.9]))
+    pts = np.random.default_rng(1).normal(size=(2000, 3)) * 50.0 + f.origin
+    np.testing.assert_allclose(f.to_frame(pts), (pts - f.origin) @ f.basis.T, atol=1e-9)
+    suv = f.to_frame(pts)
+    np.testing.assert_allclose(f.from_frame(suv), suv @ f.basis + f.origin, atol=1e-9)
+    np.testing.assert_allclose(f.to_frame(pts[0]), f.to_frame(pts[:1])[0], atol=1e-12)
+
+
 def test_analysis_status(sample_analysis):
     assert sample_analysis.status is Status.WARN
     assert sample_analysis.passed

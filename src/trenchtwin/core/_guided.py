@@ -123,7 +123,7 @@ def _propose_pipes(
 ) -> Iterator[Pipe]:
     proposed = xyz[hints]
     proposed_normals = normals[hints]
-    candidates = _voxel_downsample(proposed, 0.10, rng)
+    candidates = _voxel_downsample(proposed, 0.10)[0]
     seeds = rng.choice(candidates, min(_MAX_SEEDS, len(candidates)), replace=False)
     distance, neighbours = cKDTree(proposed).query(proposed[seeds], k=64, workers=4)
     for seed, neighbourhood, distances in zip(seeds, neighbours, distance, strict=True):
@@ -192,7 +192,7 @@ def recover_guided_pipe(
     if np.count_nonzero(hints) < 60:
         return None
     rng = np.random.default_rng(seed)
-    sample_idx = _voxel_downsample(xyz, _VOXEL_M, rng)
+    sample_idx = _voxel_downsample(xyz, _VOXEL_M)[0]
     if not 100 <= len(sample_idx) <= _MAX_SAMPLE_POINTS:
         return None
     sample = xyz[sample_idx]

@@ -43,6 +43,15 @@ class Trench:
     centre_line: np.ndarray  # (M,3) points along trench centre at floor level
     mask: np.ndarray  # (N,) bool, points belonging to trench interior
     depth: float = 0.0  # ground_z - floor_z
+    #: ground plane ``z = a x + b y + c`` in the input coordinates (``None`` if unknown)
+    ground_plane: tuple[float, float, float] | None = None
+    ground_sigma: float = 0.0  # robust spread of the ground about its plane, relief included (m)
+    scan_sigma: float = 0.0  # robust scan noise: spread about local planes of that ground (m)
+    wall_sigma: float = 0.0  # robust noise sigma of the side-wall fits (m)
+    floor_slope: float = 0.0  # floor gradient dz/du along the centre line
+    #: horizontal gradient ``(dz/dx, dz/dy)`` of the floor across the trench (its fall along
+    #: the trench is in ``centre_line``)
+    floor_cross: tuple[float, float] = (0.0, 0.0)
 
 
 class Measurements(BaseModel):

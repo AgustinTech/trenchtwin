@@ -177,6 +177,21 @@ class Plane:
         return np.asarray(-(a * np.asarray(x) + b * np.asarray(y) + self.d) / c, dtype=np.float64)
 
 
+def _rotate_rows(cols: list[FloatArray], m: FloatArray, shape: tuple[int, ...]) -> FloatArray:
+    """``out[..., i] = sum_k m[i, k] * cols[k]``: a 3x3 matrix applied to (..., 3) rows.
+
+    Column by column: for millions of points this is several times faster than ``@`` with a
+    3x3 matrix (which numpy does not hand to BLAS) and equal to it to rounding.
+    """
+    out = np.empty(shape, dtype=np.float64)
+    for i in range(3):
+        col = m[i, 0] * cols[0]
+        col += m[i, 1] * cols[1]
+        col += m[i, 2] * cols[2]
+        out[..., i] = col
+    return out
+
+
 @dataclass(slots=True)
 class TrenchFrame:
     """Local trench frame.
@@ -204,11 +219,16 @@ class TrenchFrame:
 
     def to_frame(self, xyz: NDArray[np.floating]) -> FloatArray:
         """Local xyz -> (station, offset_across, height) in the trench frame."""
-        return (np.asarray(xyz, dtype=np.float64) - self.origin) @ self.basis.T
+        p = np.asarray(xyz, dtype=np.float64)
+        rel = [p[..., k] - self.origin[k] for k in range(3)]
+        return _rotate_rows(rel, self.basis, p.shape)
 
     def from_frame(self, suv: NDArray[np.floating]) -> FloatArray:
         """(station, offset_across, height) -> local xyz."""
-        return np.asarray(suv, dtype=np.float64) @ self.basis + self.origin
+        p = np.asarray(suv, dtype=np.float64)
+        out = _rotate_rows([p[..., k] for k in range(3)], self.basis.T, p.shape)
+        out += self.origin
+        return out
 
     @classmethod
     def from_axis(cls, origin: NDArray[np.floating], axis_xy: NDArray[np.floating]) -> TrenchFrame:

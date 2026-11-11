@@ -1,7 +1,9 @@
 """Pipe detection inside a detected trench.
 
-Pipes lie (roughly) parallel to the trench axis, so the cloud is looked at *along* the axis: every
-point of a pipe then falls on the same circle of the cross-section plane.
+Pipes run along the trench or cross it at a shallow angle, so the cloud is looked at *along* the
+axis (or along a sheared direction): every point of a pipe then falls on the same circle of the
+cross-section plane. Crossings steeper than about 35 deg (pipes across the trench) are not
+detected.
 
 Pipeline (:func:`detect_pipes`):
 
@@ -19,13 +21,19 @@ Pipeline (:func:`detect_pipes`):
    the real ones.
 4. **Circles, one at a time**: in each blob RANSAC (MSAC score) over 3-point circles in the
    ``(v, w)`` plane with the radius restricted to ``radius_range`` proposes a few distinct
-   hypotheses. Each is refined by iterated gated least squares of the geometric circle, which also
-   fits a small direction drift ``(d v / d u, d w / d u)`` of the axis (limited to a few degrees),
-   and kept only when it is plausible: enough inliers, radius and position in range, an arc seen
-   without gaps (a circle bridging two neighbouring pipes has a gap), inliers spread along the
-   axis, and low radial RMS error. The best
-   refined hypothesis wins, its points (a few sigmas wide band) are removed, and the search repeats
-   until nothing credible is left.
+   hypotheses. A pipe that crosses the trench obliquely (a house connection) is smeared along
+   ``v`` in that view, so the cross-section is also sheared by the lateral drift (up to 35 deg)
+   that makes the candidates most concentrated, and searched again. Each hypothesis is refined
+   by iterated gated least squares of the cylinder (distance measured perpendicular to its axis),
+   which also fits the direction drift ``(d v / d u, d w / d u)``, and kept only when it is
+   plausible: enough inliers, radius and position in range, an arc seen without gaps (a circle
+   bridging two neighbouring pipes has a gap), inliers spread along the axis and a low radial
+   RMS error. When the noise
+   is a sizeable fraction of the radius only the crown clears the candidate cut; the cylinder
+   resting on the local floor is then preferred unless the free fit has clearly more support.
+   The best refined hypothesis wins, its points (a few sigmas wide band) are removed, and the
+   search repeats until nothing credible is left. Fits that interpenetrate a better-supported
+   one (fragments of an oblique pipe) are dropped at the end.
 5. **Extent**: start and end are the extreme inlier positions along the axis; an end that falls
    within a few centimetres of a trench end wall (the mask is inset from the walls) is snapped to the
    wall, since a pipe cannot be seen through the wall.
@@ -38,7 +46,7 @@ The pipes are returned sorted by lateral offset (``v`` of the axis midpoint); th
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy import ndimage
@@ -53,7 +61,8 @@ _RANSAC_EVAL = 4000  # points used to score the hypotheses
 _RANSAC_CHUNK = 250  # hypotheses scored per vectorised block
 _RANSAC_TOP = 6  # distinct hypotheses refined per extraction
 _FIT_EVAL = 2500  # points used by the refinement of one hypothesis (more are subsampled)
-_MAX_DRIFT_RAD = math.radians(5.0)  # largest pipe/axis misalignment that is fitted
+_MAX_DRIFT_RAD = math.radians(15.0)  # largest vertical pipe/floor misalignment that is fitted
+_MAX_CROSSING_RAD = math.radians(35.0)  # largest horizontal pipe/axis angle that is fitted
 _MIN_SPAN_FRACTION = 0.25  # a pipe must cover this fraction of the trench length
 _SIGMA_MAX = 0.03  # m, the scan noise the tolerances can follow (they scale with sigma up to here)
 _MAX_RMS_ERROR_M = 0.020
@@ -61,11 +70,30 @@ _STRICT_MAX_RMS_ERROR_M = 0.017
 _ANGLE_BINS = 12
 _MIN_ANGLE_BINS = 4  # >= 45..60 degrees of arc seen
 _MAX_ARC_GAPS = 1  # empty stretches (>= 2 bins) allowed in the angular histogram: the unseen half
+_CROWN_BINS = (8, 9)  # angle bins 60..120 degrees: the crown, which a scan from above sees
 _U_BINS = 8
 _MIN_U_BIN_FRACTION = 0.6
+_U_BIN_DENSITY = 0.25  # a stretch counts as seen with this fraction of the mean inliers per bin
 _CLUSTER_CELL_M = 0.02  # grid cell of the (v, w) occupancy map used to split the pipes into blobs
 _RADIUS_SLACK = 0.1  # the fitted radius may exceed radius_range by this fraction
 _SNAP_M = 0.15  # pipe ends this close to a trench end are snapped to it
+_FLOOR_SEARCH = 0.15  # m, the floor layer is searched within this distance of w = 0
+_FLOOR_BIN = 0.004  # m, histogram bin of the floor-layer search
+_FLOOR_PEAK_FRACTION = 0.4  # the floor peak must reach this fraction of the densest height
+_SHEAR_DEG = np.arange(-35.0, 35.01, 1.25)  # drifts tried for an oblique pipe (0 included)
+_SHEAR_MIN_RAD = math.radians(1.0)  # a zero drift is the axis-aligned view itself
+_SHEAR_CELL_M = 0.01  # occupancy cell of the shear search
+_SHEAR_EVAL = 20_000  # points used by the shear search (evenly thinned)
+_GATE_SCHEDULE = (2.0, 1.5, 1.2, 1.0, 1.0, 1.0, 1.0)  # refinement gates, in units of tol
+_TIGHT_SCHEDULE = (1.0,) * 7  # gates of the retry that stays on its hypothesis
+_REST_SLACK = 0.03  # the resting cylinder is used unless the free one has > 3 % more support
+_BEDDING_TOL = 0.02  # m, a free fit whose bottom is this close to the floor is taken as resting
+_DENSITY_CELL_M = 0.1  # cell of the floor occupancy grid that measures the scan density
+_MIN_SUPPORT = 0.5  # a pipe returns at least this fraction of the points its arc should
+_FOLLOW_GAIN = 1.1  # pipes bending with the floor relief must explain this much more
+_ARC_SLICE_M = 0.05  # slices across the axis in which the inliers must follow the arc
+_ARC_POWER = 1.4  # the arc test applies when the predicted heights spread over this many sigmas
+_MIN_ARC_SLOPE = 0.3  # inlier heights follow the predicted ones with at least this slope
 
 
 @dataclass(frozen=True)
@@ -81,6 +109,12 @@ class _Limits:
     half_width: float  # of the trench
     length: float  # of the trench
     strict_support: bool = False
+    floor: float = 0.0  # level ``w`` of the floor layer
+    floor_pts: np.ndarray | None = None  # (M, 3) ``(v, w, u)`` of floor-layer points (subsample)
+    cut: float = -math.inf  # level ``w`` above which points are candidates
+    density: float = 0.0  # points per m^2 of the visible floor (0: unknown)
+    # (u, height) of the floor's relief along the trench, about its line (None: straight)
+    relief: tuple[np.ndarray, np.ndarray] | None = None
 
 
 # --------------------------------------------------------------------------------------
@@ -135,27 +169,52 @@ def _floor_slope(u: np.ndarray, w: np.ndarray) -> float:
     return float(b) if abs(b) < math.tan(_MAX_DRIFT_RAD) else 0.0
 
 
-def _floor_layer(w: np.ndarray) -> tuple[float, float]:
+def _floor_layer(w: np.ndarray, search: float = _FLOOR_SEARCH) -> tuple[float, float]:
     """Offset and noise sigma of the floor layer, from candidate heights ``w`` around ``w = 0``.
 
-    The window around the layer follows the sigma estimate (3 sigma, at least 3 cm), so that the
-    sigma of a noisy floor is not biased low by a fixed window that truncates its tails.
-    ``(0.0, 0.005)`` when too few points are near the floor (a floor fully hidden by pipes).
+    The layer is the lowest dense height near ``w = 0`` (the lowest peak of a smoothed histogram
+    that reaches ``_FLOOR_PEAK_FRACTION`` of the highest one). Its noise is
+    measured on the points *below* the peak only: pipes lying on the floor add points above the
+    layer and nothing below it, so a symmetric spread (or a window that grows with it) is
+    inflated by them, which in turn raised the candidate cut until a small pipe at high noise
+    was only seen by its crown. The one-sided MAD (median of ``m - w`` below ``m``, which is
+    0.674 sigma for a Gaussian layer) is free of that contamination. ``(0.0, 0.005)`` when too
+    few points are near the floor (a floor fully hidden by pipes).
+
+    ``search`` is the half height of the window around ``w = 0``. A caller whose centre line
+    already lies on a measured floor passes a few noise sigmas: in a slot trench a large pipe
+    fills most of the width, its flanks (near-vertical, so dense in ``w``) out-dense the
+    strips of floor beside it many times, and a wide window put the floor on the pipe's
+    equator (a DN200 in a 0.27 m trench came out DN100).
     """
-    near = w[np.abs(w) < 0.03]
+    near = w[np.abs(w) < search]
     if near.size < 30:
         return 0.0, 0.005
-    m = float(np.median(near))
-    sigma, half = 0.005, 0.03
-    for _ in range(6):  # mean shift to the mode of the layer, window grows with its sigma
-        sel = w[np.abs(w - m) < half]
+    n_bins = max(1, round(2 * search / _FLOOR_BIN))
+    hist, edges = np.histogram(near, bins=n_bins, range=(-search, search))
+    sm = np.convolve(hist, [1.0, 2.0, 3.0, 2.0, 1.0], mode="same")
+    # the floor is the lowest surface: start at the lowest bin that reaches a good fraction of
+    # the highest peak and climb to the top of that peak (a few bins of look-ahead step over
+    # noise wiggles). Pipes covering most of a narrow floor can out-dense it, so the plain
+    # argmax put the "floor" on the pipes.
+    k = int(np.flatnonzero(sm >= _FLOOR_PEAK_FRACTION * sm.max())[0])
+    while True:
+        ahead = sm[k + 1 : k + 4]
+        if ahead.size == 0 or ahead.max() <= sm[k]:
+            break
+        k = k + 1 + int(np.argmax(ahead))
+    m = float(0.5 * (edges[k] + edges[k + 1]))
+    sigma = 0.005
+    for _ in range(3):
+        below = m - near[(near < m) & (near > m - search)]
+        if below.size < 15:
+            break
+        sigma = max(float(1.4826 * np.median(below)), 0.002)
+        # re-centre on the layer: symmetric window of +-1.5 sigma around the current level
+        sel = near[np.abs(near - m) < max(1.5 * sigma, _FLOOR_BIN)]
         if sel.size < 10:
             break
-        m = float(np.median(sel))
-        sigma = _mad_sigma(sel)
-        half = max(0.03, 3.0 * sigma)
-    sel = w[np.abs(w - m) < half]
-    sigma = _mad_sigma(sel) if sel.size >= 10 else 0.005
+        m = float(np.mean(sel))
     return m, max(sigma, 0.002)
 
 
@@ -207,9 +266,23 @@ def _msac(dist: np.ndarray, tol: float) -> float:
 
 
 def _ransac_circles(
-    q: np.ndarray, rng: np.random.Generator, r_lo: float, r_hi: float, tol: float
+    q: np.ndarray,
+    rng: np.random.Generator,
+    r_lo: float,
+    r_hi: float,
+    tol: float,
+    bottom_min: float = -math.inf,
+    half_width: float = math.inf,
 ) -> list[tuple[float, float, float]]:
-    """Up to ``_RANSAC_TOP`` distinct circles ``(cv, cw, r)``, best MSAC score first."""
+    """Up to ``_RANSAC_TOP`` distinct circles ``(cv, cw, r)``, best MSAC score first.
+
+    Hypotheses that no refinement could make plausible are dropped before scoring: a circle
+    whose bottom lies below ``bottom_min`` (it would cut into the floor), whose centre is
+    beyond ``half_width`` of the axis, or whose sample points lie on its lower half on average
+    (a scan from above sees the top of a pipe, never its underside from within). Without this,
+    at high noise (when neighbouring pipes merge into one blob) a huge circle through the
+    crowns of two pipes outscores both pipes and fills the hypothesis list.
+    """
     n = len(q)
     if n < 3:
         return []
@@ -217,17 +290,35 @@ def _ransac_circles(
     idx = rng.integers(0, len(sub), size=(_RANSAC_ITERS, 3))
     cx, cy, r = _circumcircle(sub[idx[:, 0]], sub[idx[:, 1]], sub[idx[:, 2]])
     with np.errstate(invalid="ignore"):
-        ok = np.isfinite(r) & (r >= 0.7 * r_lo) & (r <= 1.3 * r_hi)
+        ok = (
+            np.isfinite(r)
+            & (r >= 0.7 * r_lo)
+            & (r <= 1.3 * r_hi)
+            & (cy - r >= bottom_min)
+            & (np.abs(cx) <= half_width)
+            & ((sub[idx[:, 0], 1] + sub[idx[:, 1], 1] + sub[idx[:, 2], 1]) / 3.0 > cy)
+        )
     scores = np.full(_RANSAC_ITERS, -1.0)
+    sv, sw = np.ascontiguousarray(sub[:, 0]), np.ascontiguousarray(sub[:, 1])
+    inv_tol = 1.0 / tol
     for s in range(0, _RANSAC_ITERS, _RANSAC_CHUNK):
         keep = s + np.flatnonzero(ok[s : s + _RANSAC_CHUNK])
         if keep.size == 0:
             continue
-        dist = (
-            np.hypot(sub[None, :, 0] - cx[keep, None], sub[None, :, 1] - cy[keep, None])
-            - r[keep, None]
-        )
-        scores[keep] = np.clip(1.0 - (dist / tol) ** 2, 0.0, None).sum(axis=1)
+        # MSAC score of every hypothesis in the block, in place (one (hyps, points) buffer):
+        # sum over points of max(0, 1 - ((|p - c| - r) / tol)^2)
+        d = sv[None, :] - cx[keep, None]
+        dw = sw[None, :] - cy[keep, None]
+        d *= d
+        dw *= dw
+        d += dw
+        np.sqrt(d, out=d)
+        d -= r[keep, None]
+        d *= inv_tol
+        d *= d
+        np.subtract(1.0, d, out=d)
+        np.maximum(d, 0.0, out=d)
+        scores[keep] = d.sum(axis=1)
     out: list[tuple[float, float, float]] = []
     while len(out) < _RANSAC_TOP:
         k = int(np.argmax(scores))
@@ -240,34 +331,46 @@ def _ransac_circles(
 
 
 def _residuals(x: np.ndarray, q: np.ndarray, u: np.ndarray) -> np.ndarray:
-    """Signed distance of ``(v, w)`` points to the cylinder ``x = (cv, cw, r, dv/du, dw/du)``."""
-    return np.hypot(q[:, 0] - x[0] - x[3] * u, q[:, 1] - x[1] - x[4] * u) - x[2]
+    """Signed distance of ``(v, w)`` points to the cylinder ``x = (cv, cw, r, dv/du, dw/du)``.
+
+    The distance is measured perpendicular to the axis, not in the ``u = const`` slice: a pipe that
+    runs obliquely across the trench (lateral drift ``a = dv/du``) cuts the slice in an ellipse
+    whose lateral half-axis is ``r * sqrt(1 + a^2)``, so the lateral offset is scaled back by
+    ``1 / sqrt(1 + a^2)`` (exact for a horizontal axis; the vertical drift is a few per cent at
+    most and its effect is second order).
+    """
+    s = 1.0 / math.sqrt(1.0 + float(x[3]) ** 2)
+    return np.hypot(s * (q[:, 0] - x[0] - x[3] * u), q[:, 1] - x[1] - x[4] * u) - x[2]
 
 
 def _lm_cylinder(q: np.ndarray, u: np.ndarray, x0: np.ndarray, drift: bool) -> np.ndarray:
     """Geometric least-squares fit of the circle (and optionally its drift along ``u``)."""
     n_par = 5 if drift else 3
 
-    def split(p: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def split(p: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
         dv, dw = q[:, 0] - p[0], q[:, 1] - p[1]
+        s = 1.0
         if drift:
             dv = dv - p[3] * u
             dw = dw - p[4] * u
-        return dv, dw
+            s = 1.0 / math.sqrt(1.0 + float(p[3]) ** 2)
+        return dv, dw, s
 
     def fun(p: np.ndarray) -> np.ndarray:
-        dv, dw = split(p)
-        return np.hypot(dv, dw) - p[2]
+        dv, dw, s = split(p)
+        return np.hypot(s * dv, dw) - p[2]
 
     def jac(p: np.ndarray) -> np.ndarray:
-        dv, dw = split(p)
-        rho = np.maximum(np.hypot(dv, dw), 1e-12)
+        dv, dw, s = split(p)
+        dvs = s * dv
+        rho = np.maximum(np.hypot(dvs, dw), 1e-12)
         jac_m = np.empty((len(q), n_par))
-        jac_m[:, 0] = -dv / rho
+        jac_m[:, 0] = -s * dvs / rho
         jac_m[:, 1] = -dw / rho
         jac_m[:, 2] = -1.0
         if drift:
-            jac_m[:, 3] = -dv / rho * u
+            # d(s * dv)/da = -s u - a s^3 dv  (s = (1 + a^2)^-1/2, dv = v - cv - a u)
+            jac_m[:, 3] = dvs * (-s * u - p[3] * s**3 * dv) / rho
             jac_m[:, 4] = -dw / rho * u
         return jac_m
 
@@ -275,6 +378,11 @@ def _lm_cylinder(q: np.ndarray, u: np.ndarray, x0: np.ndarray, drift: bool) -> n
     out = np.zeros(5)
     out[:n_par] = sol.x
     return out
+
+
+def _drift_too_large(x: np.ndarray) -> bool:
+    """True when the axis of ``x`` turns further from the trench axis than is fitted."""
+    return bool(abs(x[3]) > math.tan(_MAX_CROSSING_RAD) or abs(x[4]) > math.tan(_MAX_DRIFT_RAD))
 
 
 def _sane(x: np.ndarray, r_bounds: tuple[float, float]) -> bool:
@@ -288,24 +396,29 @@ def _refine_cylinder(
     circle: tuple[float, float, float],
     tol: float,
     r_bounds: tuple[float, float],
+    shear: float = 0.0,
+    schedule: tuple[float, ...] = _GATE_SCHEDULE,
 ) -> np.ndarray | None:
     """Iterated gated fit starting from a RANSAC circle.
 
     Returns the parameters ``(cv, cw, r, dv/du, dw/du)`` or ``None`` if the fit collapses or its
     radius leaves ``r_bounds``. The drift is only fitted when the inliers span the axis well.
+    ``shear`` is the lateral drift the circle was found under (see :func:`_best_shear`); the
+    fit then starts from that direction instead of the trench axis. ``schedule`` is the gate
+    (in units of ``tol``) of each iteration; it starts wide so that a rough hypothesis can
+    still collect its whole arc.
     """
-    x = np.array([circle[0], circle[1], circle[2], 0.0, 0.0])
+    x = np.array([circle[0], circle[1], circle[2], shear, 0.0])
     inl = np.zeros(len(q), dtype=bool)
-    schedule = (2.0, 1.5, 1.2, 1.0, 1.0, 1.0, 1.0)
     for k, factor in enumerate(schedule):
         inl_new = np.abs(_residuals(x, q, u)) < factor * tol
         if int(inl_new.sum()) < 8:
             return None
-        use_drift = k >= 1 and float(np.ptp(u[inl_new])) > 0.5
+        use_drift = (k >= 1 or shear != 0.0) and float(np.ptp(u[inl_new])) > 0.5
         x_new = _lm_cylinder(q[inl_new], u[inl_new], x, use_drift)
         if not _sane(x_new, r_bounds):
             return None
-        if use_drift and max(abs(x_new[3]), abs(x_new[4])) > math.tan(_MAX_DRIFT_RAD):
+        if use_drift and _drift_too_large(x_new):
             x_new = _lm_cylinder(q[inl_new], u[inl_new], x, False)
             if not _sane(x_new, r_bounds):
                 return None
@@ -316,8 +429,22 @@ def _refine_cylinder(
     return x
 
 
-def _coverage_ok(q: np.ndarray, u: np.ndarray, x: np.ndarray, length: float) -> bool:
-    """True when the inliers see a gap-free arc and cover enough of the axis to be a pipe."""
+def _coverage_ok(
+    q: np.ndarray, u: np.ndarray, x: np.ndarray, length: float, width: float = math.inf
+) -> bool:
+    """True when the inliers see a gap-free arc and cover enough of the axis to be a pipe.
+
+    A pipe crossing the trench at an angle is only visible between the side walls, over
+    ``width / tan(angle)`` of the axis at most, so the span it must cover is a fraction of
+    that or of the trench ``length``, whichever is shorter. Over that span a pipe returns
+    points evenly: most stretches of it must hold a quarter of the mean count. A cylinder
+    fitted through a pipe that crosses more steeply than the shear search follows collects
+    its inliers in a few dense clumps (where the two surfaces meet), with a thin scatter
+    between them that alone would pass a plain occupancy test. The arc must include the
+    crown: a scan of an open trench looks down on a pipe, so its top is the part it always
+    sees, while a circle tucked into the corner between a wall and a floor that rises along
+    the trench gathers inliers on its side and bottom only.
+    """
     if len(q) < 3:
         return False
     ang = np.arctan2(q[:, 1] - x[1] - x[4] * u, q[:, 0] - x[0] - x[3] * u)
@@ -339,11 +466,78 @@ def _coverage_ok(q: np.ndarray, u: np.ndarray, x: np.ndarray, length: float) -> 
     runs.append(run)
     if sum(1 for r in runs if r >= 2) > _MAX_ARC_GAPS:
         return False
+    if not bool(seen[list(_CROWN_BINS)].any()):
+        return False
     lo, hi = float(u.min()), float(u.max())
-    if hi - lo < _MIN_SPAN_FRACTION * length:
+    reach = length if abs(x[3]) < 1e-9 else min(length, width / abs(float(x[3])))
+    if hi - lo < _MIN_SPAN_FRACTION * reach:
         return False
     ub = np.minimum(((u - lo) / (hi - lo) * _U_BINS).astype(int), _U_BINS - 1)
-    return int((np.bincount(ub, minlength=_U_BINS) > 0).sum()) >= _MIN_U_BIN_FRACTION * _U_BINS
+    counts = np.bincount(ub, minlength=_U_BINS)
+    filled = counts >= max(1.0, _U_BIN_DENSITY * len(u) / _U_BINS)
+    return int(filled.sum()) >= _MIN_U_BIN_FRACTION * _U_BINS
+
+
+def _follows_arc(x: np.ndarray, q: np.ndarray, u: np.ndarray, sigma: float) -> bool:
+    """True unless the inliers of cylinder ``x`` lie flat where its arc should curve.
+
+    Looked at along the axis, a floor that undulates along the trench (the scallops a bucket
+    leaves) fills a band of heights, and a circle through that band collects inliers all
+    along the axis. In each thin slice across the axis, though, those inliers are points of
+    one floor line at one height, where the circle predicts heights that follow its arc. A
+    pipe's inliers follow the arc in every slice. Within slices, the regression of the
+    inliers' heights on the heights the arc predicts at their lateral positions has slope 1
+    for a pipe and near 0 for a floor; the test only rejects when the predicted heights
+    spread over :data:`_ARC_POWER` noise sigmas or more, so that a pipe seen by its crown
+    alone at high noise (whose arc is flat within the noise) is never rejected by it.
+    """
+    if len(q) < 3 or float(np.ptp(u)) <= 0.0:
+        return True
+    s = 1.0 / math.sqrt(1.0 + float(x[3]) ** 2)
+    lateral = s * (q[:, 0] - x[0] - x[3] * u)
+    centre = x[1] + x[4] * u
+    root = np.sqrt(np.clip(x[2] * x[2] - lateral * lateral, 0.0, None))
+    predicted = centre + np.where(q[:, 1] >= centre, root, -root)
+    n_sl = max(1, int(float(np.ptp(u)) / _ARC_SLICE_M))
+    k = np.minimum(((u - u.min()) / float(np.ptp(u)) * n_sl).astype(np.intp), n_sl - 1)
+    cnt = np.bincount(k, minlength=n_sl)
+    use = cnt[k] >= 3
+    if int(use.sum()) < 10:
+        return True
+    k = k[use]
+    w = q[use, 1]
+    pred = predicted[use]
+    dw = w - (np.bincount(k, w, n_sl) / np.maximum(cnt, 1))[k]
+    dp = pred - (np.bincount(k, pred, n_sl) / np.maximum(cnt, 1))[k]
+    var_p = float(dp @ dp) / dp.size
+    if var_p < (_ARC_POWER * max(sigma, 1e-3)) ** 2:
+        return True
+    return float(dw @ dp) / (var_p * dp.size) >= _MIN_ARC_SLOPE
+
+
+def _best_shear(q: np.ndarray, u: np.ndarray) -> float:
+    """Lateral drift ``dv/du`` under which the points look most like crisp circles.
+
+    The circle search looks along the trench axis, where a pipe that crosses the trench at an
+    angle (a house connection) is smeared into a wide band. Shearing the cross-section by
+    ``v - a u`` for a range of drifts ``a`` and keeping the one with the most concentrated
+    ``(v, w)`` occupancy (sum of squared cell counts) recovers its direction; the circles are
+    then also searched in that sheared view.
+    """
+    if len(q) < 3:
+        return 0.0
+    step = max(1, len(q) // _SHEAR_EVAL)
+    qs, us = q[::step], u[::step]
+    w_cell = np.floor((qs[:, 1] - qs[:, 1].min()) / _SHEAR_CELL_M).astype(np.int64)
+    best_a, best_score = 0.0, -1.0
+    for a in np.tan(np.radians(_SHEAR_DEG)):
+        vs = qs[:, 0] - a * us
+        v_cell = np.floor((vs - vs.min()) / _SHEAR_CELL_M).astype(np.int64)
+        counts = np.bincount(v_cell * (int(w_cell.max()) + 1) + w_cell)
+        score = float(np.dot(counts, counts))
+        if score > best_score:
+            best_a, best_score = float(a), score
+    return best_a
 
 
 def _station_support_ok(q: np.ndarray, u: np.ndarray, x: np.ndarray) -> bool:
@@ -374,10 +568,45 @@ def _best_cylinder(
     else:
         fit_idx = np.arange(len(q))
     best: tuple[float, np.ndarray] | None = None
-    for circle in _ransac_circles(q, rng, lim.r_lo, lim.r_hi, lim.tol_score):
-        x = _refine_cylinder(q[fit_idx], u[fit_idx], circle, lim.tol, r_bounds)
+    bottom_min = lim.floor - max(0.05, 4.0 * lim.sigma)
+    shears = [0.0]
+    oblique = _best_shear(q, u)
+    if abs(oblique) > math.tan(_SHEAR_MIN_RAD):
+        shears.append(oblique)
+    circles: list[tuple[tuple[float, float, float], float]] = []
+    for shear in shears:
+        qs = q if shear == 0.0 else np.column_stack([q[:, 0] - shear * u, q[:, 1]])
+        circles += [
+            (circle, shear)
+            for circle in _ransac_circles(
+                qs, rng, lim.r_lo, lim.r_hi, lim.tol_score, bottom_min, lim.half_width + 0.05
+            )
+        ]
+    u_mid = float(np.median(u[fit_idx])) if len(fit_idx) else 0.0
+    refined: list[np.ndarray] = []
+    for circle, shear in circles:
+        # a hypothesis that already sits on a refined cylinder converges to it again: skip it
+        cv, cw = circle[0] + shear * u_mid, circle[1]
+        if any(
+            math.hypot(cv - y[0] - y[3] * u_mid, cw - y[1] - y[4] * u_mid) < lim.tol
+            and abs(circle[2] - y[2]) < lim.tol
+            for y in refined
+        ):
+            continue
+        x = _refine_cylinder(q[fit_idx], u[fit_idx], circle, lim.tol, r_bounds, shear)
+        if x is not None and x[1] - x[2] < bottom_min and shear == 0.0:
+            # At high noise the first, wide gate (2 tol, 10 cm at 20 mm noise) reaches the crown
+            # of a neighbouring pipe and the fit runs off to one large circle through both
+            # crowns, which cuts into the floor and is rejected (two DN160 10 cm apart at 20 mm
+            # noise were both lost although RANSAC had found each). Refit the hypothesis with
+            # the final gate from the start, so it stays on its own arc.
+            x = _refine_cylinder(
+                q[fit_idx], u[fit_idx], circle, lim.tol, r_bounds, shear, _TIGHT_SCHEDULE
+            )
         if x is None:
             continue
+        refined.append(x)
+        x = _prefer_resting(x, q[fit_idx], u[fit_idx], lim, r_bounds)
         # the subsample found the shape; the final inlier set uses every point
         residuals = _residuals(x, q, u)
         inl = np.abs(residuals) < lim.tol
@@ -386,10 +615,12 @@ def _best_cylinder(
             int(inl.sum()) >= lim.min_inliers
             and (1.0 - _RADIUS_SLACK) * lim.r_lo <= r <= (1.0 + _RADIUS_SLACK) * lim.r_hi
             and abs(x[0]) <= lim.half_width + 0.05
-            and x[1] - r >= -max(0.05, 4.0 * lim.sigma)
+            and x[1] - r >= bottom_min
             # A noisy floor may widen the search, but cannot justify a poor surface fit.
             and np.mean(residuals[inl] ** 2) <= max_mean_square
-            and _coverage_ok(q[inl], u[inl], x, lim.length)
+            and _coverage_ok(q[inl], u[inl], x, lim.length, 2.0 * lim.half_width)
+            and _support_ratio(x, u[inl], int(inl.sum()), lim) >= _MIN_SUPPORT
+            and _follows_arc(x, q[inl], u[inl], lim.sigma)
             and (not lim.strict_support or _station_support_ok(q[inl], u[inl], x))
         )
         if not plausible:
@@ -401,6 +632,219 @@ def _best_cylinder(
         return None
     x = best[1]
     return x, np.abs(_residuals(x, q, u)) < lim.tol
+
+
+def _lm_resting(q: np.ndarray, u: np.ndarray, x0: np.ndarray, floor: float) -> np.ndarray:
+    """Least-squares cylinder resting on the floor plane ``w = floor`` (axis at ``floor + r``).
+
+    Parameters ``(cv, r, dv/du)``; returned in the full layout ``(cv, cw, r, dv/du, dw/du)``.
+    """
+
+    def split(p: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+        s = 1.0 / math.sqrt(1.0 + float(p[2]) ** 2)
+        return q[:, 0] - p[0] - p[2] * u, q[:, 1] - floor - p[1], s
+
+    def fun(p: np.ndarray) -> np.ndarray:
+        dv, dw, s = split(p)
+        return np.hypot(s * dv, dw) - p[1]
+
+    def jac(p: np.ndarray) -> np.ndarray:
+        dv, dw, s = split(p)
+        dvs = s * dv
+        rho = np.maximum(np.hypot(dvs, dw), 1e-12)
+        return np.column_stack(
+            [-s * dvs / rho, -dw / rho - 1.0, dvs * (-s * u - p[2] * s**3 * dv) / rho]
+        )
+
+    p0 = np.array([x0[0], x0[2], x0[3]])
+    sol = least_squares(fun, p0, jac=jac, method="lm", max_nfev=200)
+    cv, r, dv = sol.x
+    return np.array([cv, floor + r, r, dv, 0.0])
+
+
+def _prefer_resting(
+    x: np.ndarray,
+    q: np.ndarray,
+    u: np.ndarray,
+    lim: _Limits,
+    r_bounds: tuple[float, float],
+) -> np.ndarray:
+    """The cylinder resting on the floor instead of the free fit ``x`` when the data allow it.
+
+    The circle search sees only points a few noise sigmas above the floor layer. At high noise
+    a small pipe on the floor is then seen by its crown alone, and a free circle through a cap
+    cannot tell its radius from its centre height (a DN110 came out 80-195 mm at 20 mm noise).
+    The resting model is only considered when the candidate cut is at least half a radius above
+    the floor; below that the arc is seen far enough down for the free fit to be well posed.
+    Most pipes rest on the floor (or its bedding), so the nested model "bottom on the floor
+    plane" (two parameters fewer) is preferred unless the free fit explains clearly more of the
+    points: its robust support (MSAC score over all of ``q``, the same data for both models) must
+    exceed the resting one by more than ``_REST_SLACK``. A pipe clearly hanging or bedded below
+    the floor loses a large part of its support under the resting model and keeps its free fit.
+    An F test on the free fit's own inliers was tried first: those inliers are selected by the
+    free model and truncated at the candidate cut, so at high noise the free fit always won.
+
+    A free fit whose bottom already lies on the floor, or a little into its bedding (within
+    ``max(1.5 sigma, _BEDDING_TOL)``), is kept: it agrees with the resting model and also
+    measures how far the pipe sits in its bed, which the resting model would turn into a
+    smaller radius (a DN110 bedded 1 cm deep came out 103 mm). The free fits that go wrong on
+    a crown at high noise put the bottom several sigmas below or above the floor.
+    """
+    if lim.cut - lim.floor < 0.5 * x[2]:
+        return x  # the candidates reach well below the crown: the free fit is well posed
+    inl = np.abs(_residuals(x, q, u)) < lim.tol
+    if int(inl.sum()) < 8:
+        return x
+    floor = _local_floor(x, lim) + _crest(u[inl], lim)
+    bedded = abs(float(x[1] - x[2]) - floor) <= max(lim.sigma, _BEDDING_TOL)
+    drift = bool(x[3] != 0.0 or x[4] != 0.0)
+    xr = _lm_resting(q[inl], u[inl], x, floor)
+    if not drift:
+        xr[3] = 0.0
+    if not _sane(xr, r_bounds) or _drift_too_large(xr):
+        return x
+    score_free = _msac(_residuals(x, q, u), lim.tol_score)
+    score_rest = _msac(_residuals(xr, q, u), lim.tol_score)
+    slack = 0.0 if bedded else _REST_SLACK
+    return xr if score_rest >= (1.0 - slack) * score_free else x
+
+
+def _centre_line_profile(
+    cl_u: np.ndarray, cl_w: np.ndarray
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """``(u, height)`` of the centre line about its own least-squares line (None if straight).
+
+    A caller that has measured the floor along the trench passes it as the centre line; a
+    straight centre line gives ``None``, and the search is the plain one above a plane.
+    """
+    if cl_u.size < 3 or float(np.ptp(cl_u)) <= 0.0:
+        return None
+    order = np.argsort(cl_u, kind="stable")
+    cu, cw = cl_u[order], cl_w[order]
+    b, a = np.polyfit(cu, cw, 1)
+    dev = cw - (a + b * cu)
+    if float(np.max(np.abs(dev))) < 1e-6:
+        return None
+    return cu, dev
+
+
+def _profile_at(u: np.ndarray, profile: tuple[np.ndarray, np.ndarray] | None) -> np.ndarray:
+    """Height of the centre-line ``profile`` at each ``u`` (zeros without one)."""
+    if profile is None:
+        return np.zeros(len(u))
+    return np.asarray(np.interp(u, profile[0], profile[1]))
+
+
+def _crest(u: np.ndarray, lim: _Limits) -> float:
+    """Highest relief of the floor along the span ``u`` of a pipe (0 on a straight floor).
+
+    A straight pipe lying on a floor that undulates along the trench rests on its crests, not on
+    its mean level: resting it on the mean made a DN90 on a 2 cm wave 2 cm too large. The span
+    is that of the bulk of the pipe's points (1st to 99th percentile).
+    """
+    if lim.relief is None or u.size < 2:
+        return 0.0
+    cu, dev = lim.relief
+    lo, hi = np.percentile(u, [1.0, 99.0])
+    inside = (cu > lo) & (cu < hi)
+    at = np.concatenate([[lo, hi], cu[inside]])
+    return float(np.max(np.interp(at, cu, dev)))
+
+
+def _floor_layer_vu(
+    v: np.ndarray, w: np.ndarray, u: np.ndarray, level: float, sigma: float
+) -> tuple[np.ndarray, np.ndarray]:
+    """``(v, u)`` of every floor-layer point (within 2.5 sigma of the layer)."""
+    sel = np.abs(w - level) < 2.5 * max(sigma, 0.002)
+    return v[sel], u[sel]
+
+
+def _surface_density(v: np.ndarray, u: np.ndarray) -> float:
+    """Points per m^2 of a scanned surface from its ``(v, u)`` positions (0.0 if unknown).
+
+    The median count of the occupied 10 cm cells: cells hidden under a pipe or beyond the
+    trench are empty and do not dilute it, as they would a count over the whole footprint.
+    """
+    if v.size < 50:
+        return 0.0
+    ij = np.floor(np.column_stack([v - v.min(), u - u.min()]) / _DENSITY_CELL_M).astype(np.int64)
+    counts = np.bincount(ij[:, 0] * (int(ij[:, 1].max()) + 1) + ij[:, 1])
+    counts = counts[counts > 0]
+    if counts.size < 10:
+        return 0.0
+    return float(np.median(counts)) / _DENSITY_CELL_M**2
+
+
+def _support_ratio(x: np.ndarray, u_inl: np.ndarray, n_inl: int, lim: _Limits) -> float:
+    """Inliers of cylinder ``x`` relative to the points its visible surface should return.
+
+    The scan sees the upper half of a pipe, here only the part above the candidate cut, over
+    the axis span of its inliers; at the surface density of the floor (a lower bound for the
+    pipe, which is nearer the scanner) that arc returns ``density * arc * span`` points. A
+    real pipe returns most of them; a cylinder fitted through scattered points (pieces of a
+    pipe crossing the trench more steeply than the search follows, floor noise) returns a
+    small fraction. ``inf`` when the density is unknown.
+    """
+    if lim.density <= 0.0 or u_inl.size < 2:
+        return math.inf
+    r = float(x[2])
+    s0 = float(np.clip((lim.cut - float(x[1])) / r, -1.0, 1.0))
+    arc = r * (math.pi - 2.0 * math.asin(max(s0, 0.0)))
+    lo, hi = np.percentile(u_inl, [1.0, 99.0])
+    span = float(hi - lo) * math.sqrt(1.0 + float(x[3]) ** 2 + float(x[4]) ** 2)
+    expected = lim.density * arc * span
+    return n_inl / expected if expected > 0.0 else math.inf
+
+
+def _floor_points(
+    v: np.ndarray,
+    w: np.ndarray,
+    u: np.ndarray,
+    level: float,
+    sigma: float,
+    w_floor: np.ndarray | None = None,
+) -> np.ndarray:
+    """``(v, w, u)`` of the floor-layer points, evenly thinned to at most 20 000.
+
+    The layer is ``level`` on ``w_floor`` (heights above a floor that follows the centre line,
+    ``w`` when not given); the points keep their ``w``.
+    """
+    idx = np.flatnonzero(
+        np.abs((w if w_floor is None else w_floor) - level) < 2.5 * max(sigma, 0.002)
+    )
+    if idx.size > 20_000:
+        idx = idx[:: -(-idx.size // 20_000)]
+    return np.column_stack([v[idx], w[idx], u[idx]])
+
+
+def _local_floor(x: np.ndarray, lim: _Limits) -> float:
+    """Floor level under the axis of cylinder ``x``, from the floor on either side of it.
+
+    A line ``w = a + b * d`` is fitted to the floor-layer points at lateral distance
+    ``r + 2 sigma .. r + 20 cm`` from the axis (``d`` signed, perpendicular to the axis) and read
+    at ``d = 0``: a floor with a cross fall (or a scan that is not quite level) is then met under
+    the pipe and not at its mean level across the whole trench. Falls back to the global level.
+    """
+    if lim.floor_pts is None:
+        return lim.floor
+    fv, fw, fu = lim.floor_pts.T
+    d = (fv - x[0] - x[3] * fu) / math.sqrt(1.0 + float(x[3]) ** 2)
+    ad = np.abs(d)
+    ring = (ad > x[2] + 2.0 * lim.sigma + 0.01) & (ad < x[2] + 0.2)
+    if int(ring.sum()) < 30:
+        return lim.floor
+    d, fw = d[ring], fw[ring]
+    # a floor seen on one side only (a pipe against a wall) is not extrapolated across the pipe
+    two_sided = min(int((d > 0).sum()), int((d < 0).sum())) >= 10
+    keep = np.ones(len(d), dtype=bool)
+    level = lim.floor
+    for _ in range(2):  # one trimming pass against stray points
+        if int(keep.sum()) < 30 or float(np.ptp(d[keep])) < 0.02:
+            return lim.floor
+        b, a = np.polyfit(d[keep], fw[keep], 1) if two_sided else (0.0, np.median(fw[keep]))
+        level = float(a)
+        keep = np.abs(fw - a - b * d) < 2.5 * max(lim.sigma, 0.002)
+    return level
 
 
 def _make_pipe(
@@ -442,6 +886,52 @@ def _make_pipe(
     return float((mid - origin) @ lateral), pipe
 
 
+def _search(
+    q: np.ndarray, uu: np.ndarray, lim: _Limits, max_pipes: int, tol_remove: float, seed: int
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Cylinders among the candidates ``(q, uu)``, blob by blob, one pipe at a time:
+    ``(parameters, member indices into q)``."""
+    rng = np.random.default_rng(seed)
+    labels, sizes = _blobs(q)
+    fits: list[tuple[np.ndarray, np.ndarray]] = []
+    for blob in np.argsort(-sizes, kind="stable"):  # biggest blob first
+        remaining = np.flatnonzero(labels == blob + 1)
+        while len(fits) < max_pipes and remaining.size >= lim.min_inliers:
+            best = _best_cylinder(q[remaining], uu[remaining], rng, lim)
+            if best is None:
+                break  # nothing credible is left in this blob
+            x, inl = best
+            fits.append((x, remaining[inl]))
+            gone = np.abs(_residuals(x, q[remaining], uu[remaining])) < tol_remove
+            remaining = remaining[~gone]
+    kept = _drop_interpenetrating(fits, q, uu, lim.tol_score)
+    if len(kept) < len(fits):  # the survivors may have lost points to the dropped fragments
+        kept = [_polish(x, m, q, uu, lim) for x, m in kept]
+        kept = [(x, m) for x, m in kept if _support_ratio(x, uu[m], len(m), lim) >= _MIN_SUPPORT]
+    return kept
+
+
+def _total_score(
+    fits: list[tuple[np.ndarray, np.ndarray]], q: np.ndarray, u: np.ndarray, tol: float
+) -> float:
+    """MSAC score of all the candidates ``(q, u)`` about the nearest of the cylinders ``fits``."""
+    if not fits:
+        return 0.0
+    dist = np.min(np.abs([_residuals(x, q, u) for x, _ in fits]), axis=0)
+    return _msac(dist, tol)
+
+
+def _unfollow(x: np.ndarray, u: np.ndarray, profile: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
+    """Cylinder ``x`` fitted on heights above the floor's relief, back on ``w``: its axis rises
+    and falls with the relief's least-squares line over the pipe's span ``u``."""
+    rel = _profile_at(u, profile)
+    slope, level = np.polyfit(u, rel, 1) if float(np.ptp(u)) > 0.0 else (0.0, float(rel.mean()))
+    out = np.array(x, dtype=np.float64)
+    out[1] += level
+    out[4] += slope
+    return out
+
+
 # --------------------------------------------------------------------------------------
 # Public API
 # --------------------------------------------------------------------------------------
@@ -452,15 +942,16 @@ def detect_pipes(
     radius_range: tuple[float, float] = (0.02, 0.3),
     max_pipes: int = 6,
     seed: int = 0,
+    floor_window: float = _FLOOR_SEARCH,
     *,
     strict_support: bool = False,
 ) -> list[Pipe]:
     """Find the straight pipes lying in a detected trench.
 
-    The pipes are assumed to run roughly along the trench axis (a misalignment of up to a few
-    degrees is fitted). Only the points of ``trench.mask`` that stand clearly above the floor are
-    used, so the floor itself and the walls never reach the circle search. Units are those of the
-    cloud (metres); any yaw and UTM-like offsets are fine.
+    The pipes are assumed to run along the trench axis or at up to 35 degrees to it in plan
+    (and up to 15 degrees to the floor). Only the points of ``trench.mask`` that stand clearly
+    above the floor are used, so the floor itself and the walls never reach the circle search.
+    Units are those of the cloud (metres); any yaw and UTM-like offsets are fine.
 
     Args:
         cloud: the point cloud ``trench`` was detected in.
@@ -469,6 +960,9 @@ def detect_pipes(
         radius_range: ``(min, max)`` pipe radius in metres; a fitted radius may exceed it by 10 %.
         max_pipes: stop after this many pipes (the ones with the most points are found first).
         seed: seed of the RANSAC sampling (the result is deterministic).
+        floor_window: half height (m) of the search for the floor layer around the centre
+            line. The default suits a centre line near the floor; a caller that has measured
+            the floor along the centre line passes a few noise sigmas.
         strict_support: require crown and flank observations at multiple stations.
 
     Returns:
@@ -505,13 +999,23 @@ def detect_pipes(
     axis = (axis + slope * up) / math.hypot(1.0, slope)
     up = np.cross(axis, lateral)
     u, v, w = rel @ axis, rel @ lateral, rel @ up
-    cl_u = (np.asarray(trench.centre_line, dtype=np.float64) - origin) @ axis
+    cl_rel = np.asarray(trench.centre_line, dtype=np.float64) - origin
+    cl_u = cl_rel @ axis
     u_range = (float(cl_u.min()), float(cl_u.max()))
+    # heights above the floor where the centre line follows it along the trench (a floor that
+    # undulates): the floor layer and the candidates are taken on them, the circles on ``w``
+    profile = _centre_line_profile(cl_u, cl_rel @ up)
+    w_floor = w - _profile_at(u, profile)
+    # and above a floor that falls across the trench
+    fall = np.asarray(trench.floor_cross, dtype=np.float64)
+    if fall.any():
+        w_floor -= rel[:, :2] @ fall
 
     # ---- candidates: points above the floor layer ---------------------------------------------
-    floor_off, sigma = _floor_layer(w)
+    floor_off, sigma = _floor_layer(w_floor, floor_window)
     sigma_c = min(sigma, _SIGMA_MAX)  # guard against a garbage estimate; tolerances follow it
-    above = w > floor_off + max(3.0 * sigma_c, 0.012)
+    cut = floor_off + max(3.0 * sigma_c, 0.012)
+    above = w_floor > cut
     if int(above.sum()) < min_inliers:
         return []
     q = np.column_stack([v[above], w[above]])
@@ -526,25 +1030,83 @@ def detect_pipes(
         half_width=0.5 * float(trench.width),
         length=u_range[1] - u_range[0],
         strict_support=strict_support,
+        floor=floor_off,
+        # the floor about its relief, so the level beside a pipe is that of the floor line there
+        floor_pts=_floor_points(v, w - _profile_at(u, profile), u, floor_off, sigma, w_floor),
+        cut=cut,
+        density=_surface_density(*_floor_layer_vu(v, w_floor, u, floor_off, sigma)),
+        relief=profile,
     )
     tol_remove = max(3.5 * sigma_c, 0.01)
-
-    # ---- circles, blob by blob, one pipe at a time ----------------------------------------------
-    rng = np.random.default_rng(seed)
-    labels, sizes = _blobs(q)
-    found: list[tuple[float, Pipe]] = []
-    for blob in np.argsort(-sizes, kind="stable"):  # biggest blob first
-        remaining = np.flatnonzero(labels == blob + 1)
-        while len(found) < max_pipes and remaining.size >= min_inliers:
-            best = _best_cylinder(q[remaining], uu[remaining], rng, lim)
-            if best is None:
-                break  # nothing credible is left in this blob
-            x, inl = best
-            members = remaining[inl]
-            found.append(
-                _make_pipe(x, q[members], uu[members], (origin, axis, lateral, up), u_range)
-            )
-            gone = np.abs(_residuals(x, q[remaining], uu[remaining])) < tol_remove
-            remaining = remaining[~gone]
+    kept = _search(q, uu, lim, max_pipes, tol_remove, seed)
+    if profile is not None and float(np.max(np.abs(profile[1]))) > sigma_c:
+        # A stiff pipe bridges a floor that undulates along the trench and rests on its crests
+        # (the search above: circles on ``w``); a flexible one bends with it, and is a straight
+        # cylinder only on the heights above the floor's relief. The data decide: the pipes
+        # found that way replace the others when they explain the candidates clearly better.
+        q_f = np.column_stack([q[:, 0], q[:, 1] - _profile_at(uu, profile)])
+        kept_f = _search(q_f, uu, replace(lim, relief=None), max_pipes, tol_remove, seed)
+        score_f = _total_score(kept_f, q_f, uu, lim.tol_score)
+        if score_f > _FOLLOW_GAIN * _total_score(kept, q, uu, lim.tol_score):
+            kept = [(_unfollow(x, uu[m], profile), m) for x, m in kept_f]
+    found = [_make_pipe(x, q[m], uu[m], (origin, axis, lateral, up), u_range) for x, m in kept]
     found.sort(key=lambda item: item[0])
     return [pipe for _, pipe in found]
+
+
+def _polish(
+    x: np.ndarray, members: np.ndarray, q: np.ndarray, u: np.ndarray, lim: _Limits
+) -> tuple[np.ndarray, np.ndarray]:
+    """Refit a kept cylinder on all candidate points near it (not only those left to it).
+
+    Returns the new ``(parameters, member indices)``, or the old ones when the refit is not sane.
+    """
+    r_bounds = (0.5 * lim.r_lo, 2.0 * lim.r_hi)
+    for _ in range(3):
+        near = np.flatnonzero(np.abs(_residuals(x, q, u)) < lim.tol)
+        if near.size < max(8, members.size):
+            break
+        drift = float(np.ptp(u[near])) > 0.5
+        x_new = _lm_cylinder(q[near], u[near], x, drift)
+        if not _sane(x_new, r_bounds) or _drift_too_large(x_new):
+            break
+        x_new = _prefer_resting(x_new, q[near], u[near], lim, r_bounds)
+        x, members = x_new, np.flatnonzero(np.abs(_residuals(x_new, q, u)) < lim.tol)
+    return x, members
+
+
+def _drop_interpenetrating(
+    fits: list[tuple[np.ndarray, np.ndarray]], q: np.ndarray, u: np.ndarray, tol: float
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Drop fitted cylinders that pass through a better-supported one.
+
+    Two real pipes cannot occupy the same space: where both exist along the axis, their axes are
+    at least the sum of their radii apart. A pipe that runs obliquely across the trench can leave
+    short, mis-oriented fragments (fitted while the pipe itself was only partly extracted) that
+    cross it; of two cylinders that interpenetrate, the one that explains fewer of all the
+    candidate points (MSAC score over every point above the floor) is not a pipe.
+    """
+    if len(fits) < 2:
+        return fits
+    scores = [_msac(_residuals(x, q, u), tol) for x, _ in fits]
+    spans = [(float(u[m].min()), float(u[m].max())) for _, m in fits]
+    order = sorted(range(len(fits)), key=lambda i: -scores[i])
+    kept: list[int] = []
+    for i in order:
+        xi = fits[i][0]
+        clash = False
+        for j in kept:
+            xj = fits[j][0]
+            lo, hi = max(spans[i][0], spans[j][0]), min(spans[i][1], spans[j][1])
+            if hi <= lo:
+                continue
+            us = np.linspace(lo, hi, 64)
+            gap = np.hypot(
+                (xi[0] - xj[0]) + (xi[3] - xj[3]) * us, (xi[1] - xj[1]) + (xi[4] - xj[4]) * us
+            )
+            if float(gap.min()) < 0.8 * (xi[2] + xj[2]):
+                clash = True
+                break
+        if not clash:
+            kept.append(i)
+    return [fits[i] for i in sorted(kept)]

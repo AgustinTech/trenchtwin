@@ -30,7 +30,8 @@ class QAConfig:
 
     #: |floor slope| above this warns (percent).
     max_floor_slope_pct: float = 5.0
-    #: Design floor slope (percent, signed along +u) and tolerance.
+    #: Design floor fall (percent) and tolerance. Compared by magnitude: which end of a scan
+    #: is station 0 is arbitrary, so the direction of fall is reported, not checked.
     design_slope_pct: float | None = None
     slope_tolerance_pct: float = 0.2
     #: RMS floor unevenness above this warns.

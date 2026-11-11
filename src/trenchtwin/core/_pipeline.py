@@ -1,17 +1,27 @@
-"""Full analysis pipeline: preprocess → frame → segment → geometry → utilities → QA."""
+"""Analysis pipeline: preprocess → frame → walls → utilities → floor → geometry → labels → QA."""
 
 from __future__ import annotations
 
 import logging
 import math
 import time
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy.spatial import cKDTree
 
 from trenchtwin.config import AnalysisConfig, QAConfig
-from trenchtwin.core._floor import find_floor as _find_floor
+from trenchtwin.core._geometry import (
+    FloorModel,
+    GroundModel,
+    WallLine,
+    classify,
+    fit_end_walls,
+    fit_floor,
+    fit_walls,
+    local_wall_offsets,
+    robust_line,
+)
 from trenchtwin.core._legacy.models import Pipe as LegacyPipe
 from trenchtwin.core._legacy.models import PointCloud as LegacyCloud
 from trenchtwin.core._legacy.models import Trench as LegacyTrench
@@ -32,11 +42,52 @@ from trenchtwin.model import (
     Utility,
 )
 
-if TYPE_CHECKING:
-    pass
-
 _LOG = logging.getLogger(__name__)
 __all__ = ["AnalysisError", "run_pipeline"]
+
+#: Largest mean lateral drift ``dv/du`` of the fitted side walls left uncorrected (2e-4 is
+#: 2 mm over 10 m); above it the frame is turned onto the walls and they are fitted again.
+_MAX_AXIS_DRIFT = 2e-4
+#: The floor layer counts as covered by something unidentified when its one-sided noise above
+#: the profile exceeds the one below by this factor and by this much (m). On 735 harness
+#: scenes no scene without a missed pipe came above 1.46 and 2.5 mm.
+_FLOOR_SKEW_RATIO = 1.5
+_FLOOR_SKEW_MIN = 0.004
+#: The floor profile is reported as unverified when more than this fraction of its measured
+#: stations could not be checked against the wall foot (see ``FloorModel.unchecked``).
+_UNCHECKED_FLOOR_FRACTION = 0.5
+#: A station level departs from the floor line by relief when it is this many standard errors
+#: off (see :func:`_floor_relief`).
+_RELIEF_SE = 3.0
+#: ... and at least this many scan-noise sigmas off: a smaller departure moves no fit, and
+#: following it only perturbs the pipe search.
+_RELIEF_MIN = 0.5
+#: ... at no fewer than this many stations.
+_RELIEF_STATIONS = 3
+#: The pipe search runs again when the relief measured beside the pipes departs from the one
+#: it followed by more than this many scan-noise sigmas somewhere.
+_RELIEF_REDO = 1.0
+#: The trench is reported as curved when its walls bow more than this (m) off a straight line
+#: over its length (the sagitta): every measurement uses one straight axis.
+_MAX_BOW = 0.1
+#: A pipe's diameter is reported as uncertain when the scan noise exceeds this fraction of its
+#: radius: only the crown then stands clear of the floor noise. On 261 pipes of fresh harness
+#: scenes the diameter error stayed under 9 mm (mean 0.2-2.2 mm) below a ratio of 0.25 (noise
+#: over nominal radius) and reached 13-30 mm above it; the cover of a small pipe that does not
+#: run parallel to the floor was off by up to 4 cm there.
+_PIPE_NOISE_RATIO = 0.25
+#: Below this ratio of length to top width the trench axis is ambiguous: on 853 harness scenes
+#: the only three whose axis was swapped (pits wider at the top than long) reported 0.96-1.02,
+#: and the next ones (correct) 1.06 and 1.08.
+_AMBIGUOUS_AXIS_RATIO = 1.1
+#: Largest inset (m) of the pipe search from a side wall, unless the scan noise needs more (the
+#: inset is then four ground noise sigmas).
+_MAX_WALL_INSET = 0.05
+#: Smallest half height (m) of the pipe detector's floor-layer search around the measured floor
+#: line (a rough floor deviates from the line by a few centimetres).
+_PIPE_FLOOR_WINDOW = 0.04
+# m, largest bow shared by both walls before the straight axis is flagged
+_STRAIGHT_AXIS_TOL_M = 0.10
 
 
 class AnalysisError(ValueError):
@@ -48,11 +99,30 @@ class AnalysisError(ValueError):
 # ---------------------------------------------------------------------------
 
 
-def _voxel_downsample(xyz: np.ndarray, voxel: float, rng: np.random.Generator) -> np.ndarray:
+def _col_min(a: np.ndarray) -> np.ndarray:
+    """Column minima of an ``(N, k)`` array.
+
+    Same values as ``a.min(axis=0)``, ~10x faster for ``k = 3``: numpy reduces a C-ordered
+    array across rows with a slow strided inner loop, while a single column is a fast 1-D
+    reduction.
+    """
+    return np.array([a[:, i].min() for i in range(a.shape[1])], dtype=a.dtype)
+
+
+def _col_max(a: np.ndarray) -> np.ndarray:
+    """Column maxima of an ``(N, k)`` array (see :func:`_col_min`)."""
+    return np.array([a[:, i].max() for i in range(a.shape[1])], dtype=a.dtype)
+
+
+def _voxel_downsample(xyz: np.ndarray, voxel: float) -> tuple[np.ndarray, np.ndarray]:
     """One representative point per voxel (first point in array order wins).
 
-    A bounded lookup table keeps the first index per voxel on dense grids. Sparse
-    grids use a stable key sort. Both return representatives in voxel-key order.
+    Returns ``(representatives, inverse)``: the indices of the kept points and, for every input
+    point, the position (in ``representatives``) of the representative of its voxel, so results
+    computed on the downsampled cloud can be mapped back to every input point.
+
+    Vectorised: integer voxel keys are sorted once (stable order), each voxel group is
+    contiguous, and its first member is kept.
 
     The representative is deliberately *unbiased* in z: picking the highest point
     of each voxel shifts every surface up by the expected maximum of the
@@ -62,31 +132,47 @@ def _voxel_downsample(xyz: np.ndarray, voxel: float, rng: np.random.Generator) -
     unbiased draw, so surface levels stay consistent; isolated stray points that
     could be picked this way are removed by the subsequent outlier filter.
     """
-    # Build each integer axis separately to avoid full XYZ-sized float temporaries.
-    ix, iy, iz = (np.floor((axis - axis.min()) / voxel).astype(np.int64) for axis in xyz.T)
-    nx, ny, nz = (int(axis.max()) + 1 for axis in (ix, iy, iz))
-    cells = nx * ny * nz
-    if cells > 2**62:  # linear key would overflow int64: fall back to lexsort
-        order = np.lexsort((xyz[:, 2], iz, iy, ix))
-        ijk_s = np.column_stack((ix[order], iy[order], iz[order]))
-        diff = np.any(ijk_s[1:] != ijk_s[:-1], axis=1)
-        ends = np.concatenate([np.flatnonzero(diff) + 1, [len(order)]])
-        return order[ends - 1].astype(np.intp)
-    key = (ix * ny + iy) * nz + iz
-    n_points = len(xyz)
-    # Limit the lookup table to 64 MB and skip it for sparsely occupied grids.
-    if cells <= min(16_000_000, 4 * n_points) and n_points <= np.iinfo(np.int32).max:
-        first = np.full(cells, n_points, dtype=np.int32)
-        np.minimum.at(first, key, np.arange(n_points, dtype=np.int32))
-        return first[first < n_points].astype(np.intp)
-
-    order = np.argsort(key, kind="stable")
-    key_s = key[order]
-    newseg = np.empty(len(order), dtype=bool)
-    newseg[0] = True
-    np.not_equal(key_s[1:], key_s[:-1], out=newseg[1:])
-    starts = np.flatnonzero(newseg)
-    return order[starts].astype(np.intp)
+    lo = _col_min(xyz)
+    # every column of ``xyz - lo`` has its minimum at exactly 0, so the voxel indices start at 0
+    ijk = np.floor((xyz - lo) / voxel).astype(np.int64)
+    ny = int(ijk[:, 1].max()) + 1
+    nz = int(ijk[:, 2].max()) + 1
+    nxyz = int(ijk[:, 0].max()) + 1
+    if nxyz * ny * nz > 2**62:  # linear key would overflow int64: sort the rows instead
+        order = np.lexsort((ijk[:, 2], ijk[:, 1], ijk[:, 0]))
+        ijk_s = ijk[order]
+        newseg = np.empty(len(order), dtype=bool)
+        newseg[0] = True
+        np.any(ijk_s[1:] != ijk_s[:-1], axis=1, out=newseg[1:])
+    else:
+        key = (ijk[:, 0] * ny + ijk[:, 1]) * nz + ijk[:, 2]
+        n = len(key)
+        cells = nxyz * ny * nz
+        if cells <= min(16_000_000, 4 * n) and n <= np.iinfo(np.int32).max:
+            # Dense grid: a bounded lookup table (<= 64 MB) keeps the first index per voxel
+            # without sorting every point; representatives come out in the same key order.
+            first = np.full(cells, n, dtype=np.int32)
+            np.minimum.at(first, key, np.arange(n, dtype=np.int32))
+            occupied = first < n
+            slot = np.cumsum(occupied, dtype=np.int32) - 1
+            return first[occupied].astype(np.intp), slot[key].astype(np.intp)
+        bits = max(int(n - 1).bit_length(), 1)
+        if cells < 2 ** (63 - bits):
+            # Stable argsort without a stable sort: with the point index packed into the low
+            # bits every packed key is unique, so a plain (SIMD) value sort orders the points
+            # exactly as a stable argsort of ``key`` would, about 3x faster.
+            packed = np.sort((key << bits) | np.arange(n, dtype=np.int64))
+            order = (packed & ((1 << bits) - 1)).astype(np.intp)
+            key_s = packed >> bits
+        else:
+            order = np.argsort(key, kind="stable")
+            key_s = key[order]
+        newseg = np.empty(len(order), dtype=bool)
+        newseg[0] = True
+        np.not_equal(key_s[1:], key_s[:-1], out=newseg[1:])
+    inverse = np.empty(len(order), dtype=np.intp)
+    inverse[order] = np.cumsum(newseg) - 1
+    return order[newseg].astype(np.intp), inverse
 
 
 def _sor_filter(xyz: np.ndarray, k: int, std_mult: float) -> np.ndarray:
@@ -101,108 +187,293 @@ def _sor_filter(xyz: np.ndarray, k: int, std_mult: float) -> np.ndarray:
     tree = cKDTree(xyz, compact_nodes=False, balanced_tree=False)
     dists, _ = tree.query(xyz, k=k + 1, workers=-1)
     mean_d = dists[:, 1:].mean(axis=1)
-    return mean_d < mean_d.mean() + std_mult * mean_d.std()
+    return np.asarray(mean_d < mean_d.mean() + std_mult * mean_d.std())
 
 
 # ---------------------------------------------------------------------------
-# 2. Ground plane
+# 2. Trench detection -> TrenchFrame + ground model
 # ---------------------------------------------------------------------------
 
-_RANSAC_MAX_TILT_DEG = 40.0
-_RANSAC_THR = 0.04
+
+@dataclass(frozen=True, slots=True)
+class _Detection:
+    frame: TrenchFrame
+    length: float
+    width: float
+    floor_z: float
+    ground_z_centre: float
+    ground: Plane
+    ground_sigma: float
+    floor_slope: float
+    #: Scan noise (m): the spread of the ground about local planes, without its relief.
+    noise: float
 
 
-def _ransac_ground(xyz: np.ndarray, rng: np.random.Generator, n_iter: int) -> Plane:
-    cut = float(np.percentile(xyz[:, 2], 40))
-    cand = xyz[xyz[:, 2] >= cut]
-    if len(cand) < 3:
-        raise AnalysisError("Too few high points to fit a ground plane.")
-    n_eval = min(len(cand), 8000)
-    sub = cand[rng.choice(len(cand), n_eval, replace=False)]
-    idx = rng.integers(0, n_eval, size=(n_iter, 3))
-    p1, p2, p3 = sub[idx[:, 0]], sub[idx[:, 1]], sub[idx[:, 2]]
-    normals = np.cross(p2 - p1, p3 - p1)
-    norms = np.linalg.norm(normals, axis=1)
-    cos_max = math.cos(math.radians(_RANSAC_MAX_TILT_DEG))
-    valid = (norms > 1e-12) & (np.abs(normals[:, 2]) >= cos_max * norms)
-    if not valid.any():
-        raise AnalysisError("No near-horizontal plane found.")
-    # Vectorised hypothesis scoring (batched to bound memory): score every valid
-    # candidate plane against the evaluation subset at once.
-    v_idx = np.flatnonzero(valid)
-    n_v = normals[v_idx] / norms[v_idx, None]
-    n_v[n_v[:, 2] < 0] *= -1.0
-    d_v = -np.einsum("ij,ij->i", n_v, p1[v_idx])
-    best_k, best_count = int(v_idx[0]), -1
-    for s in range(0, len(v_idx), 64):
-        e = slice(s, s + 64)
-        counts = (np.abs(sub @ n_v[e].T + d_v[e]) < _RANSAC_THR).sum(axis=0)
-        j = int(np.argmax(counts))
-        if int(counts[j]) > best_count:
-            best_k, best_count = int(v_idx[s + j]), int(counts[j])
-    if best_count < 3:
-        raise AnalysisError("Could not find a ground plane.")
-    n_v = normals[best_k] / norms[best_k]
-    if n_v[2] < 0:
-        n_v = -n_v
-    d_v = -float(n_v @ p1[best_k])
-    for _ in range(5):
-        dist = cand @ n_v + d_v
-        inl_mask = np.abs(dist) < max(
-            3.5 * float(np.std(dist[np.abs(dist) < _RANSAC_THR + 0.01])), _RANSAC_THR
+def _detect_frame(xyz: np.ndarray, rng: np.random.Generator) -> _Detection:
+    """Run the trench detector and express its result as a horizontal trench frame.
+
+    The detector fits the ground on a ring around the trench (so a large floor can never pass
+    for the ground) and refines axis, width and length from the walls. Its ground plane and noise
+    estimates are reused for every later stage, so depth, labels and thresholds share one ground.
+    Two noise figures are kept apart: the ground sigma (the spread about the ground plane,
+    relief included) sets the ground band of the labels, and the scan noise (the spread about
+    local planes of that ground) the floor, wall-inset and pipe thresholds and the noise
+    warnings, so a ground that rises and falls around the trench is not taken for a noisy scan.
+    """
+    try:
+        trench = detect_trench(LegacyCloud(points=xyz), seed=int(rng.integers(0, 2**31)))
+    except ValueError as exc:
+        raise AnalysisError(str(exc)) from exc
+    if trench.ground_plane is None:  # pragma: no cover - detector always sets it
+        raise AnalysisError("No ground plane found.")
+    cl = np.asarray(trench.centre_line, dtype=np.float64)
+    chord = cl[-1] - cl[0]
+    if np.linalg.norm(chord[:2]) < 1e-6:
+        raise AnalysisError("Trench centre-line has zero horizontal length.")
+    ax = chord[:2] / np.linalg.norm(chord[:2])
+    origin_xy = 0.5 * (cl[0, :2] + cl[-1, :2])
+    ground_z_centre = float(trench.ground_z)
+    frame = TrenchFrame.from_axis(np.array([*origin_xy, ground_z_centre]), ax)
+    a, b, _c = trench.ground_plane
+    ground = Plane(normal=np.array([-a, -b, 1.0]), d=-_c)
+    return _Detection(
+        frame=frame,
+        length=float(trench.length),
+        width=float(trench.width),
+        floor_z=float(trench.floor_z),
+        ground_z_centre=ground_z_centre,
+        ground=ground,
+        ground_sigma=float(np.clip(trench.ground_sigma, 1e-3, 0.05)),
+        floor_slope=float(trench.floor_slope),
+        noise=float(np.clip(min(trench.scan_sigma, trench.ground_sigma), 1e-3, 0.05)),
+    )
+
+
+def _refine_frame(
+    xyz: np.ndarray, det: _Detection
+) -> tuple[_Detection, GroundModel, np.ndarray, WallLine, WallLine]:
+    """Fit the walls in the detector frame, then re-centre the frame on them.
+
+    The detector's footprint comes from a density grid refined by the walls; when the walls
+    are sparse (low density, very narrow trenches) its length and centre keep the grid's
+    resolution. The side walls (fitted independently, the frame first turned onto them) give
+    the lateral centre at the trench bottom, and the end walls the length and the
+    longitudinal centre. Re-centring only translates the frame, so the wall lines are carried
+    over exactly (no refit). Returns ``(detection, ground model,
+    frame coords, left, right)``.
+    """
+    frame = det.frame
+    gm = GroundModel.from_plane(det.ground, frame, det.ground_sigma)
+    suv = frame.to_frame(xyz)
+    floor_h0 = det.floor_z - float(frame.origin[2])
+    left, right = fit_walls(suv, gm, floor_h0, det.floor_slope, det.width, det.length)
+    drifts = [w.c for w in (left, right) if w.n > 0]
+    if drifts and abs(float(np.mean(drifts))) > _MAX_AXIS_DRIFT:
+        # The walls run at an angle to the detector's axis: turn the frame onto their bisector
+        # (about its origin) and fit them again, square to the new axis.
+        theta = math.atan(float(np.mean(drifts)))
+        ux, uy = float(frame.u[0]), float(frame.u[1])
+        cos_t, sin_t = math.cos(theta), math.sin(theta)
+        frame = TrenchFrame.from_axis(
+            frame.origin, np.array([ux * cos_t - uy * sin_t, ux * sin_t + uy * cos_t])
         )
-        if inl_mask.sum() < 10:
-            break
-        pinl = cand[inl_mask]
-        design = np.column_stack([pinl[:, 0], pinl[:, 1], np.ones(len(pinl))])
-        # Normal equations: same least-squares solution as lstsq up to float
-        # rounding. Safe here because the inliers span a few metres in x/y, so
-        # the 3x3 normal matrix is well-conditioned despite uncentred columns.
-        coef = np.linalg.solve(design.T @ design, design.T @ pinl[:, 2])
-        a, b, c = float(coef[0]), float(coef[1]), float(coef[2])
-        mag = math.sqrt(a * a + b * b + 1.0)
-        n_v = np.array([-a / mag, -b / mag, 1.0 / mag])
-        d_v = -c / mag
-    return Plane(normal=n_v, d=d_v)
+        det = replace(det, frame=frame)
+        gm = GroundModel.from_plane(det.ground, frame, det.ground_sigma)
+        suv = frame.to_frame(xyz)
+        left, right = fit_walls(suv, gm, floor_h0, det.floor_slope, det.width, det.length)
+    if left.n == 0 or right.n == 0:
+        return det, gm, suv, left, right
+    ends = fit_end_walls(suv, gm, floor_h0, det.floor_slope, left, right, det.length)
+    length, c_u = det.length, 0.0
+    if ends is not None:
+        length, c_u = ends[1] - ends[0], 0.5 * (ends[0] + ends[1])
+    # The centre line runs along the middle of the trench bottom, where pipes lie and depth is
+    # measured; with unequal batters the middle at mid depth is off to one side, and on a
+    # ground falling across the trench its depth differs (1.5 cm for a 14 deg batter on one
+    # side of a 2 m deep trench with a 12 % cross-fall).
+    c_v = 0.5 * float(left.at(floor_h0) + right.at(floor_h0))
+    xy = frame.origin[:2] + c_u * frame.u[:2] + c_v * frame.v[:2]
+    gz = float(det.ground.z_at(xy[0], xy[1]))
+    dz = gz - float(frame.origin[2])
+    frame = TrenchFrame.from_axis(np.array([xy[0], xy[1], gz]), frame.u[:2])
+    det = replace(
+        det,
+        frame=frame,
+        length=float(length),
+        width=float(left.a - right.a),
+        ground_z_centre=gz,
+        floor_z=det.floor_z + det.floor_slope * c_u,
+    )
+    gm = GroundModel.from_plane(det.ground, frame, det.ground_sigma)
+    suv = suv - np.array([c_u, c_v, dz])
+    # v = a + b h in the old frame -> v' = (a + b dz - c_v) + b h' in the translated one
+    left = replace(left, a=left.a + left.b * dz - c_v)
+    right = replace(right, a=right.a + right.b * dz - c_v)
+    return det, gm, suv, left, right
+
+
+@dataclass(frozen=True)
+class _FloorShape:
+    """Shape of a first floor profile about its line, for the pipe search."""
+
+    #: Station positions along ``u``.
+    stations_u: np.ndarray
+    #: Departure (m) of the floor from the line at each station (zeros where it is not used).
+    relief: np.ndarray
+    #: Fall of the floor across the trench (``dh/dv``), 0 when it is not measured or does
+    #: not matter (under a noise sigma across the trench).
+    cross: float = 0.0
+    #: Middle of the floor between the walls (``v``), where the line is measured.
+    v_mid: float = 0.0
+
+
+def _refine_floor_line(
+    suv: np.ndarray,
+    det: _Detection,
+    left: WallLine,
+    right: WallLine,
+    stations_u: np.ndarray,
+    half_window: float,
+) -> tuple[_Detection, _FloorShape]:
+    """The detection with its floor line re-fitted through a first floor profile, and the
+    profile's shape about that line: its departure at each station and its fall across the
+    trench.
+
+    The profile is measured without any pipe excluded (none are known yet); its station
+    levels are the lowest layer between the walls, checked against the wall foot, so a pipe
+    the detector's line sat on does not hold it. A robust line through the stations that saw
+    the floor (or the wall foot) replaces the detector's line when it spans enough of the
+    trench; otherwise the detection is returned unchanged. The departures let the pipe
+    search follow a floor that undulates along the trench, the fall a floor that slopes
+    across it (see :func:`_detect_utilities`).
+    """
+    flat = _FloorShape(stations_u, np.zeros(len(stations_u)))
+    o_z = float(det.frame.origin[2])
+    floor = fit_floor(
+        suv,
+        [],
+        left,
+        right,
+        det.floor_z - o_z,
+        det.floor_slope,
+        det.length,
+        stations_u,
+        half_window,
+        det.noise,
+        _ground_relief(det),
+    )
+    line = _profile_line(floor, stations_u, det.length)
+    if line is None:
+        return det, flat
+    a, b = line
+    shape = _FloorShape(stations_u, _floor_relief(floor, stations_u, a, b, det.noise))
+    cross = _floor_cross(floor, float(left.a - right.a), det.noise)
+    if cross != 0.0 and floor.v_mid is not None:
+        shape = replace(shape, cross=cross, v_mid=float(np.median(floor.v_mid)))
+    return replace(det, floor_z=float(a) + o_z, floor_slope=float(b)), shape
+
+
+def _profile_line(
+    floor: FloorModel, stations_u: np.ndarray, length: float
+) -> tuple[float, float] | None:
+    """Robust line ``(a, b)`` through the stations of a floor profile that saw the floor or the
+    wall foot, or ``None`` when they span under half the trench or the line is implausible
+    (steeper than 30 %)."""
+    ok = floor.measured | floor.covered
+    if floor.fallback or int(ok.sum()) < 3 or np.ptp(stations_u[ok]) < 0.5 * length:
+        return None
+    a, b, _ = robust_line(stations_u[ok], floor.h[ok])
+    if not (math.isfinite(a) and abs(b) < 0.3):
+        return None
+    return float(a), float(b)
+
+
+def _relief_beside_pipes(
+    floor: FloorModel,
+    stations_u: np.ndarray,
+    length: float,
+    line: tuple[float, float],
+    noise: float,
+    prior: np.ndarray,
+) -> np.ndarray:
+    """Relief (see :func:`_floor_relief`) of a floor profile measured with the pipes left out,
+    about that profile's own line (``line`` when it has none; ``prior`` where it tells none).
+
+    A profile lower everywhere once the pipes are left out of it (ducts covering a narrow
+    floor held the first one up) is offset from the first line, not undulating about it, and
+    following that offset at the few stations seen from wall to wall lost the ducts.
+    """
+    a, b = _profile_line(floor, stations_u, length) or line
+    return _floor_relief(floor, stations_u, a, b, noise, prior)
+
+
+def _floor_cross(floor: FloorModel, width: float, noise: float) -> float:
+    """The floor's fall across the trench (``dh/dv``) for the pipe search: the median over
+    the stations whose level was measured about it, when they are at least a third of the
+    measured stations and the fall across the trench exceeds a noise sigma (else 0)."""
+    if floor.cross is None:
+        return 0.0
+    falls = floor.cross[floor.cross != 0.0]
+    if falls.size < max(3, int(floor.measured.sum()) // 3):
+        return 0.0
+    cross = float(np.median(falls))
+    return cross if abs(cross) * width > noise else 0.0
+
+
+def _ground_relief(det: _Detection) -> float:
+    """Spread (m) of the ground about its plane beyond the scan noise: its relief, and scan
+    noise correlated over decimetres (local planes take that in, the plane does not)."""
+    return math.sqrt(max(det.ground_sigma**2 - det.noise**2, 0.0))
+
+
+def _floor_relief(
+    floor: FloorModel,
+    stations_u: np.ndarray,
+    a: float,
+    b: float,
+    noise: float,
+    prior: np.ndarray | None = None,
+) -> np.ndarray:
+    """Departure (m) of the floor from the line ``a + b u`` at each station where it is told
+    (``prior`` elsewhere, zeros without one).
+
+    Only the stations where the floor was seen from wall to wall follow the floor's own
+    relief: elsewhere a station's level may sit on whatever covers the floor (a pipe the
+    profile does not know yet) or come from the wall foot, and a pipe search that followed it
+    would lose the pipe holding it up. Between two such stations at most two steps apart the
+    departure is interpolated; across a longer gap or beyond them it is unknown and keeps the
+    ``prior`` (the relief an earlier profile told there).
+
+    A station level is the centre of hundreds of floor points, so a departure is relief when
+    it exceeds :data:`_RELIEF_SE` standard errors of that level, not when it exceeds the scan
+    noise of one point (a 2 cm wave at 11 mm noise is relief, and a pipe resting on its crests
+    came out 2 cm too large). A departure under :data:`_RELIEF_MIN` scan-noise sigmas is not
+    followed either: it moves no fit, and a floor line that jitters by it only perturbs the
+    pipe search (a 5 mm dip at one station of a 15 mm noise scan turned a DN90 into 67 mm).
+    """
+    out = np.zeros(len(stations_u)) if prior is None else np.array(prior, dtype=np.float64)
+    seen = floor.wall_to_wall
+    if seen is None or int(seen.sum()) < 3 or len(stations_u) < 2:
+        return out
+    idx = np.flatnonzero(seen)
+    dev = floor.h[idx] - (a + b * stations_u[idx])
+    # without a standard error the level is only known to the scan noise: two sigmas, as before
+    se = floor.level_se[idx] if floor.level_se is not None else np.full(idx.size, np.nan)
+    tell = np.where(np.isfinite(se), np.maximum(_RELIEF_SE * se, _RELIEF_MIN * noise), 2.0 * noise)
+    dev = np.where(np.abs(dev) > tell, dev, 0.0)
+    if int(np.count_nonzero(dev)) < _RELIEF_STATIONS:
+        return out  # a departure at a station or two is a blip (an end of the trench), not relief
+    out[idx] = dev
+    for k in range(len(idx) - 1):
+        i, j = int(idx[k]), int(idx[k + 1])
+        if 1 < j - i <= 2:
+            out[i + 1 : j] = np.interp(stations_u[i + 1 : j], stations_u[[i, j]], dev[k : k + 2])
+    return out
 
 
 # ---------------------------------------------------------------------------
-# 3. Trench detection -> TrenchFrame
+# 3. Utility detection
 # ---------------------------------------------------------------------------
-
-_MIN_TRENCH_AREA_M2 = 0.25
-_MAX_GRID_CELLS = 4_000_000
-_STRAIGHT_AXIS_TOL_M = 0.10
-
-
-def _robust_line(x: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
-    keep = np.ones(len(x), dtype=bool)
-    a, b, sigma = float(np.median(y)), 0.0, 1e-4
-    for _ in range(4):
-        xk, yk = x[keep], y[keep]
-        s0, s1 = float(len(xk)), float(xk.sum())
-        s2 = float(xk @ xk)
-        t1 = float(yk.sum())
-        t2 = float(xk @ yk)
-        det = s0 * s2 - s1 * s1
-        if abs(det) < 1e-12:
-            break
-        a, b = (t1 * s2 - s1 * t2) / det, (s0 * t2 - s1 * t1) / det
-        res = y - (a + b * x)
-        sigma = float(1.4826 * np.median(np.abs(res[keep])))
-        new_keep = np.abs(res) < max(3.0 * sigma, 0.004)
-        if new_keep.sum() < 10:
-            break
-        keep = new_keep
-    return a, b, max(sigma, 1e-4)
-
-
-def _ground_z_at(ground: Plane, xy: np.ndarray) -> float:
-    """Evaluate ground plane z at a single (x, y) point."""
-    n = ground.normal
-    d = ground.d
-    # n[0]*x + n[1]*y + n[2]*z + d = 0  =>  z = -(n[0]*x + n[1]*y + d) / n[2]
-    return float(-(n[0] * xy[0] + n[1] * xy[1] + d) / n[2])
 
 
 def _wall_bow(u: np.ndarray, v: np.ndarray, length: float, width: float) -> float:
@@ -222,389 +493,6 @@ def _wall_bow(u: np.ndarray, v: np.ndarray, length: float, width: float) -> floa
     shift = walls[1:-1] - chord
     common = np.where(shift[:, 0] * shift[:, 1] > 0, np.min(np.abs(shift), axis=1), 0.0)
     return float(np.sort(common)[-2])
-
-
-def _detect_frame(
-    xyz: np.ndarray,
-    depth_below: np.ndarray,
-    rng: np.random.Generator,
-    sigma_g: float,
-) -> tuple[TrenchFrame, float, float, float, float, float, float]:
-    """Use the legacy detect_trench for accuracy;
-    return (frame, length, width, floor_z, ground_z_centre, wall_sigma, wall_bow)."""
-    try:
-        trench = detect_trench(LegacyCloud(points=xyz), seed=int(rng.integers(0, 2**31)))
-    except ValueError as exc:
-        raise AnalysisError(str(exc)) from exc
-
-    floor_z = float(trench.floor_z)
-    ground_z_centre = float(trench.ground_z)
-    length = float(trench.length)
-    width = float(trench.width)
-    cl = np.asarray(trench.centre_line, dtype=np.float64)
-    chord = cl[-1] - cl[0]
-    if np.linalg.norm(chord[:2]) < 1e-6:
-        raise AnalysisError("Trench centre-line has zero horizontal length.")
-    ax = chord[:2] / np.linalg.norm(chord[:2])
-    lat = np.array([-ax[1], ax[0]])
-    origin_xy = 0.5 * (cl[0, :2] + cl[-1, :2])
-    origin_3d = np.array([origin_xy[0], origin_xy[1], ground_z_centre])
-    u_3d = np.array([ax[0], ax[1], 0.0])
-    v_3d = np.array([lat[0], lat[1], 0.0])
-    w_3d = np.array([0.0, 0.0, 1.0])
-    frame = TrenchFrame(origin=origin_3d, u=u_3d, v=v_3d, w=w_3d)
-    # Estimate wall sigma from mid-height wall points
-    u_all = (xyz[:, :2] - origin_xy) @ ax
-    v_all = (xyz[:, :2] - origin_xy) @ lat
-    height = xyz[:, 2] - floor_z
-    mid_wall = (depth_below > 0.05) & (height >= 0.3 * depth_below) & (height <= 0.7 * depth_below)
-    wall_fit = mid_wall & (np.abs(u_all) <= length / 2 + 0.1) & (np.abs(v_all) <= width / 2 + 0.1)
-    wall_sigma = sigma_g
-    if np.count_nonzero(wall_fit) >= 20:
-        _, _, ws = _robust_line(u_all[wall_fit], v_all[wall_fit])
-        wall_sigma = max(ws, 1e-4)
-    wall_scan = mid_wall & (np.abs(v_all) < 1.5 * width)
-    bow = _wall_bow(u_all[wall_scan], v_all[wall_scan], length, width)
-    return frame, length, width, floor_z, ground_z_centre, wall_sigma, bow
-
-
-def _segment(
-    xyz: np.ndarray,
-    suv: np.ndarray,
-    frame: TrenchFrame,
-    length: float,
-    width: float,
-    floor_z: float,
-    depth_below: np.ndarray,
-    sigma_g: float,
-    wall_sigma: float,
-) -> np.ndarray:
-    labels = np.full(len(xyz), Label.UNCLASSIFIED, dtype=np.uint8)
-    thr_g = float(np.clip(3.5 * sigma_g, 0.02, 0.12))
-    thr_dep = float(np.clip(5.0 * sigma_g, 0.04, 0.18))
-    tol = max(0.05, 5.0 * sigma_g)
-    margin = max(0.02, 3.0 * wall_sigma)
-    wall_band = max(0.12, 3.0 * wall_sigma)
-
-    inside = (np.abs(suv[:, 0]) <= length / 2 + margin) & (np.abs(suv[:, 1]) <= width / 2 + margin)
-
-    on_ground = (np.abs(depth_below) < thr_g) & ~inside
-    labels[on_ground] = Label.GROUND
-
-    deep = depth_below > thr_dep
-    in_trench = inside & deep
-
-    floor_pts = in_trench & (xyz[:, 2] >= floor_z - tol) & (xyz[:, 2] <= floor_z + tol * 2)
-    labels[floor_pts] = Label.FLOOR
-
-    wall_height = deep & (xyz[:, 2] > floor_z + tol) & (xyz[:, 2] < frame.origin[2] + thr_g)
-    near_lv = (suv[:, 1] > width / 2 - wall_band) & (suv[:, 1] < width / 2 + wall_band)
-    near_rv = (suv[:, 1] < -width / 2 + wall_band) & (suv[:, 1] > -width / 2 - wall_band)
-    near_ea = (suv[:, 0] > length / 2 - wall_band) & (suv[:, 0] < length / 2 + wall_band)
-    near_eb = (suv[:, 0] < -length / 2 + wall_band) & (suv[:, 0] > -length / 2 - wall_band)
-    walls = wall_height & (near_lv | near_rv | near_ea | near_eb)
-    labels[walls] = Label.WALL
-
-    return labels
-
-
-# ---------------------------------------------------------------------------
-# 5. Geometry
-# ---------------------------------------------------------------------------
-
-
-def _recover_stepped_floor(
-    z: np.ndarray,
-    suv: np.ndarray,
-    labels: np.ndarray,
-    width: float,
-    floor_z: float,
-    stations: np.ndarray,
-    half_window: float,
-) -> np.ndarray | None:
-    """Recover two observed floor levels and update their point labels in place."""
-    length = stations[-1]
-    s = suv[:, 0] + length / 2
-    v = suv[:, 1]
-    end_inset = min(0.05, length / 20)
-    candidates = (
-        (s > end_inset)
-        & (s < length - end_inset)
-        & (np.abs(v) < width / 2 - min(0.05, width / 10))
-        & (np.abs(z - floor_z) < 0.65)
-        & (labels != Label.UTILITY)
-    )
-    if np.count_nonzero(candidates & (z < floor_z - 0.08)) < 24:
-        return None
-
-    s, v, z = s[candidates], v[candidates], z[candidates]
-    levels = np.full(len(stations), np.nan)
-    for i, station in enumerate(stations):
-        slab = np.abs(s - station) < half_window
-        if np.count_nonzero(slab) < 24:
-            continue
-        height = _find_floor(z[slab], 0.004)
-        near = slab & (np.abs(z - height) < 0.02)
-        # A pipe or wall fragment does not span both sides of a floor slab.
-        if (
-            np.count_nonzero(near & (v < -width / 5)) >= 5
-            and np.count_nonzero(near & (v > width / 5)) >= 5
-            and np.ptp(s[near]) >= 0.65 * half_window
-        ):
-            levels[i] = np.median(z[near])
-
-    connected = np.abs(np.diff(levels)) < 0.04
-    supported = np.r_[connected, False] | np.r_[False, connected]
-    indices = np.flatnonzero(supported)
-    if len(indices) < 4:
-        return None
-    observed = levels[indices]
-    jumps = np.abs(np.diff(observed))
-    split = int(np.argmax(jumps)) + 1
-    # Require two stable plateaus separated by a local jump, not a ramp or an occlusion.
-    if (
-        jumps[split - 1] < 0.08
-        or indices[split] - indices[split - 1] > 2
-        or min(split, len(observed) - split) < 2
-        or max(np.ptp(observed[:split]), np.ptp(observed[split:])) > 0.04
-    ):
-        return None
-
-    levels[~supported] = np.nan
-    station_index = np.searchsorted((stations[:-1] + stations[1:]) / 2, s)
-    point_floor = levels[station_index]
-    recovered = np.abs(z - point_floor) < 0.02
-    selected_labels = labels[candidates]
-    selected_labels[np.isfinite(point_floor) & (selected_labels == Label.FLOOR)] = (
-        Label.UNCLASSIFIED
-    )
-    selected_labels[recovered] = Label.FLOOR
-    labels[candidates] = selected_labels
-    return levels
-
-
-def _measure_geometry(
-    xyz: np.ndarray,
-    suv: np.ndarray,
-    labels: np.ndarray,
-    frame: TrenchFrame,
-    length: float,
-    width: float,
-    floor_z: float,
-    ground: Plane,
-    config: AnalysisConfig,
-    wall_sigma: float,
-) -> TrenchGeometry:
-    step = config.profile_step
-    n_st = max(2, round(length / step) + 1)
-    stations = np.linspace(0.0, length, n_st)
-    # frame origin at trench centre; suv[:,0] in [-length/2, +length/2]
-    # Map to profile station: s = suv[:,0] + length/2
-    # Exclude a strip along the walls from the floor statistics: the lowest
-    # `tol` of the walls falls inside the floor z-window (wall labelling only
-    # starts at floor_z + tol), and that wall strip runs up to z = floor + tol,
-    # biasing the floor medians — and with them depth and volume — upward.
-    band = min(max(0.02, 3.0 * wall_sigma), 0.4 * width)
-    floor_mask = (
-        (labels == Label.FLOOR)
-        & (np.abs(suv[:, 1]) < width / 2 - band)
-        & (np.abs(suv[:, 0]) < length / 2 - band)
-    )
-    floor_xyz = xyz[floor_mask]
-    floor_s = suv[floor_mask, 0] + length / 2
-
-    floor_z_arr = np.full(n_st, np.nan)
-    ground_z_arr = np.full(n_st, np.nan)
-    hw_sec = config.section_half_width
-
-    for i, s in enumerate(stations):
-        m = np.abs(floor_s - s) < step / 2 + hw_sec
-        if m.sum() >= 3:
-            floor_z_arr[i] = float(np.median(floor_xyz[m, 2]))
-        axis_pt = frame.from_frame(np.array([[s - length / 2, 0.0, 0.0]]))[0]
-        ground_z_arr[i] = _ground_z_at(ground, axis_pt[:2])
-
-    stepped_floor = None
-    if np.count_nonzero(np.isfinite(floor_z_arr)) < 0.8 * n_st:
-        stepped_floor = _recover_stepped_floor(
-            xyz[:, 2], suv, labels, width, floor_z, stations, step / 2 + hw_sec
-        )
-        if stepped_floor is not None:
-            floor_z_arr = stepped_floor
-
-    valid = np.isfinite(floor_z_arr)
-    floor_coverage = float(valid.mean()) if valid.any() else 0.0
-    if valid.any() and not valid.all():
-        idx = np.arange(n_st)
-        floor_z_arr = np.where(valid, floor_z_arr, np.interp(idx, idx[valid], floor_z_arr[valid]))
-
-    depth_arr = np.clip(ground_z_arr - floor_z_arr, 0.0, None)
-
-    if valid.sum() >= 3:
-        coef = np.polyfit(stations[valid], floor_z_arr[valid], 1)
-        floor_slope_pct = float(coef[0]) * 100.0
-        res = floor_z_arr[valid] - np.polyval(coef, stations[valid])
-        floor_roughness = float(np.sqrt(np.mean(res**2)))
-    else:
-        coef = np.array([0.0, floor_z])
-        floor_slope_pct = 0.0
-        floor_roughness = 0.0
-
-    # Cross-sections
-    sec_interval = config.section_interval
-    n_sec = max(1, round(length / sec_interval))
-    sec_stations = np.linspace(0.0, length, n_sec + 1)[:-1] + sec_interval / 2
-
-    sections: list[CrossSection] = []
-    top_widths: list[float] = []
-    bot_widths: list[float] = []
-
-    for s in sec_stations:
-        s_raw = s - length / 2
-        m = (
-            (np.abs(suv[:, 0] - s_raw) < hw_sec)
-            & (labels != Label.NOISE)
-            & (labels != Label.UNCLASSIFIED)
-        )
-        if m.sum() < 4:
-            continue
-        across = suv[m, 1]
-        z_pts = xyz[m, 2]
-        axis_pt = frame.from_frame(np.array([[s_raw, 0.0, 0.0]]))[0]
-        gz = _ground_z_at(ground, axis_pt[:2])
-        fl_m = labels[m] == Label.FLOOR
-        if fl_m.sum() >= 2:
-            fz = float(np.median(z_pts[fl_m]))
-        elif stepped_floor is not None:
-            fz = float(np.interp(s, stations, floor_z_arr))
-        else:
-            fz = floor_z
-        depth_s = max(gz - fz, 0.01)
-        near_top = z_pts >= gz - 0.3 * depth_s
-        tw = float(np.ptp(across[near_top])) if near_top.sum() >= 2 else width
-        near_bot = z_pts <= fz + 0.3 * depth_s
-        bw_s = float(np.ptp(across[near_bot])) if near_bot.sum() >= 2 else tw
-        section_pts = np.column_stack([across, z_pts])
-        sections.append(CrossSection(s, section_pts, gz, fz, tw, bw_s, depth_s))
-        top_widths.append(tw)
-        bot_widths.append(bw_s)
-
-    # Width from robust wall-line fits: the two side walls are fitted over their
-    # full height and evaluated at floor and ground level. Falls back to the
-    # median of the per-section extreme-point widths when the walls are too
-    # sparse to fit.
-    fitted = _wall_widths(suv[labels == Label.WALL], width, length, floor_z - frame.origin[2], 0.0)
-    if fitted is not None and all(np.isfinite(fitted)):
-        width_bottom, width_top = (float(max(w, 0.0)) for w in fitted)
-    else:
-        width_top = float(np.median(top_widths)) if top_widths else width
-        width_bottom = float(np.median(bot_widths)) if bot_widths else width
-
-    # Wall angles
-    wall_suv = suv[labels == Label.WALL]
-    wall_angle_left = _wall_angle(wall_suv, width / 2)
-    wall_angle_right = _wall_angle(wall_suv, -width / 2)
-
-    depth_mean = float(np.nanmean(depth_arr)) if np.isfinite(depth_arr).any() else 0.0
-    depth_min = float(np.nanmin(depth_arr)) if np.isfinite(depth_arr).any() else 0.0
-    depth_max = float(np.nanmax(depth_arr)) if np.isfinite(depth_arr).any() else 0.0
-    volume = depth_mean * length * width_bottom
-
-    # Centerline at floor level
-    cl_u = np.linspace(-length / 2, length / 2, n_st)
-    cl_pts = frame.from_frame(np.column_stack([cl_u, np.zeros(n_st), np.zeros(n_st)]))
-    cl_pts[:, 2] = floor_z_arr
-
-    outline = _make_outline(frame, length, width_top, ground)
-
-    profile = LongProfile(
-        stations=stations,
-        ground_z=ground_z_arr,
-        floor_z=floor_z_arr,
-        depth=depth_arr,
-        width_top=np.full(n_st, width_top),
-        width_bottom=np.full(n_st, width_bottom),
-        floor_observed=valid,
-    )
-
-    return TrenchGeometry(
-        length=round(length, 4),
-        width_top=round(width_top, 4),
-        width_bottom=round(width_bottom, 4),
-        depth_mean=round(depth_mean, 4),
-        depth_min=round(depth_min, 4),
-        depth_max=round(depth_max, 4),
-        volume=round(volume, 4),
-        floor_slope_pct=round(floor_slope_pct, 4),
-        floor_roughness=round(floor_roughness, 4),
-        wall_angle_left_deg=round(wall_angle_left, 2),
-        wall_angle_right_deg=round(wall_angle_right, 2),
-        floor_coverage=round(floor_coverage, 4),
-        ground_plane=ground,
-        centerline=cl_pts,
-        outline=outline,
-        profile=profile,
-        sections=sections,
-    )
-
-
-def _wall_widths(
-    wall_suv: np.ndarray, width: float, length: float, z_floor: float, z_top: float
-) -> tuple[float, float] | None:
-    """Robust wall-to-wall width at two heights from fitted wall lines.
-
-    Fits ``v = a + b*z`` to each side wall with trimmed least squares (the same
-    estimator the legacy detector uses for its width) and evaluates the two
-    lines at ``z_floor`` and ``z_top``. Averaging each wall over its full height
-    removes the extreme-point sampling bias of a raw ``ptp`` width, which grows
-    with the wall noise and the number of points. Returns ``None`` when either
-    wall is too sparse or flat in z to fit, so the caller can fall back.
-    """
-    # Exclude corner regions where the end walls contaminate the side walls
-    # (same corner rule as the legacy wall refinement).
-    core = np.abs(wall_suv[:, 0]) < length / 2 - min(0.25, 0.2 * length)
-    lines: list[tuple[float, float]] = []
-    for v_c in (width / 2, -width / 2):
-        sel = core & (np.abs(wall_suv[:, 1] - v_c) < 0.30)
-        if int(sel.sum()) < 30 or float(np.ptp(wall_suv[sel, 2])) < 0.05:
-            return None
-        a, b, _ = _robust_line(wall_suv[sel, 2], wall_suv[sel, 1])
-        lines.append((a, b))
-    (a_l, b_l), (a_r, b_r) = lines
-    w_bottom = (a_l + b_l * z_floor) - (a_r + b_r * z_floor)
-    w_top = (a_l + b_l * z_top) - (a_r + b_r * z_top)
-    return w_bottom, w_top
-
-
-def _wall_angle(wall_suv: np.ndarray, v_centre: float) -> float:
-    sel = np.abs(wall_suv[:, 1] - v_centre) < 0.30
-    if sel.sum() < 10:
-        return 90.0
-    v_pts = wall_suv[sel, 1]
-    z_pts = wall_suv[sel, 2]  # height relative to frame origin
-    if float(np.ptp(z_pts)) < 0.01:
-        return 90.0
-    coef = np.polyfit(z_pts, v_pts, 1)
-    dv_dz = float(coef[0])
-    if abs(dv_dz) < 1e-9:
-        return 90.0
-    return float(math.degrees(math.atan(1.0 / abs(dv_dz))))
-
-
-def _make_outline(frame: TrenchFrame, length: float, width: float, ground: Plane) -> np.ndarray:
-    hl, hw = length / 2, width / 2
-    corners = np.array(
-        [[-hl, -hw, 0.0], [hl, -hw, 0.0], [hl, hw, 0.0], [-hl, hw, 0.0], [-hl, -hw, 0.0]]
-    )
-    pts = frame.from_frame(corners)
-    gz = np.array([_ground_z_at(ground, pts[i, :2]) for i in range(len(pts))])
-    pts[:, 2] = gz
-    return pts
-
-
-# ---------------------------------------------------------------------------
-# 6. Utility detection
-# ---------------------------------------------------------------------------
 
 
 def _footprint_conflict(
@@ -634,64 +522,19 @@ def _footprint_conflict(
     return None
 
 
-def _detect_straight_pipes(
-    xyz: np.ndarray,
-    suv: np.ndarray,
-    frame: TrenchFrame,
-    length: float,
-    width: float,
-    floor_z: float,
-    ground_z_centre: float,
-    config: AnalysisConfig,
-) -> list[LegacyPipe]:
-    # Inset from walls so wall points don't contaminate the floor-layer estimation
-    # in the legacy pipe detector. Include floor points (z > floor_z - 0.05) so
-    # _floor_layer finds a tight, unbiased floor offset.
-    wall_inset = max(0.04, 0.05)
-    in_trench = (
-        (np.abs(suv[:, 0]) <= length / 2 - wall_inset)
-        & (np.abs(suv[:, 1]) <= width / 2 - wall_inset)
-        & (xyz[:, 2] > floor_z - 0.05)
-        & (xyz[:, 2] < ground_z_centre - 0.02)
-    )
-    if in_trench.sum() < config.utility_min_points:
-        return []
-
-    legacy_cloud = LegacyCloud(points=xyz)
-    n_cl = max(2, round(length / 0.1) + 1)
-    u_cl = np.linspace(-length / 2, length / 2, n_cl)
-    cl_xyz = frame.from_frame(np.column_stack([u_cl, np.zeros(n_cl), np.zeros(n_cl)]))
-    cl_xyz[:, 2] = floor_z
-
-    legacy_trench = LegacyTrench(
-        ground_z=ground_z_centre,
-        floor_z=floor_z,
-        width=width,
-        length=length,
-        centre_line=cl_xyz,
-        mask=in_trench,
-        depth=ground_z_centre - floor_z,
-    )
-    return detect_pipes(
-        legacy_cloud,
-        legacy_trench,
-        min_inliers=config.utility_min_points,
-        radius_range=(config.utility_min_radius, config.utility_max_radius),
-        seed=config.seed,
-    )
-
-
 def _utilities_from_pipes(
     pipes: list[LegacyPipe], frame: TrenchFrame, length: float, ground: Plane
 ) -> list[Utility]:
+    """Utilities from fitted cylinders; cover is measured to the ground above each pipe."""
     utilities = []
     for i, pipe in enumerate(pipes, start=1):
-        mid, direction = pipe.axis_point, pipe.direction
+        mid = np.asarray(pipe.axis_point, dtype=np.float64)
+        direction = np.asarray(pipe.direction, dtype=np.float64)
         radius = float(pipe.radius)
-        cover = _ground_z_at(ground, mid[:2]) - (float(mid[2]) + radius)
+        cover = float(ground.z_at(mid[0], mid[1])) - (float(mid[2]) + radius)
         station = float(frame.to_frame(mid.reshape(1, 3))[0, 0] + length / 2)
         angle = math.degrees(math.acos(min(abs(float(direction @ frame.u)), 1.0)))
-        visible_length = float(np.linalg.norm(pipe.end - pipe.start))
+        visible_length = float(np.linalg.norm(np.asarray(pipe.end) - np.asarray(pipe.start)))
         rmse, n_inliers = float(pipe.rms_error), int(pipe.n_inliers)
         confidence = float(
             np.clip(
@@ -721,24 +564,289 @@ def _utilities_from_pipes(
     return utilities
 
 
-def _label_pipe_surfaces(xyz: np.ndarray, labels: np.ndarray, pipes: list[LegacyPipe]) -> None:
-    """Label a bounded annulus around each recovered visible run."""
-    x, y, z = xyz.T
-    for pipe in pipes:
-        tolerance = min(0.025, 0.25 * pipe.radius, max(0.008, 2.5 * pipe.rms_error))
-        reach = pipe.radius + tolerance
-        lo = np.minimum(pipe.start, pipe.end) - reach
-        hi = np.maximum(pipe.start, pipe.end) + reach
-        in_box = (
-            (x >= lo[0]) & (x <= hi[0]) & (y >= lo[1]) & (y <= hi[1]) & (z >= lo[2]) & (z <= hi[2])
+def _detect_utilities(
+    xyz: np.ndarray,
+    suv: np.ndarray,
+    det: _Detection,
+    left: WallLine,
+    right: WallLine,
+    config: AnalysisConfig,
+    shape: _FloorShape,
+) -> list[Utility]:
+    frame, length = det.frame, det.length
+    floor_z, ground_z_centre = det.floor_z, det.ground_z_centre
+    # Inset from the fitted walls (at each point's height) so wall points don't contaminate the
+    # floor-layer estimation in the pipe detector. Include the whole floor layer (its lower tail
+    # too, a few noise sigmas below the floor) so the detector measures its level and noise
+    # without truncation. The side inset follows the wall's spread about its plane, but no more
+    # than _MAX_WALL_INSET or four ground noise sigmas: on a rough wall that spread is mostly
+    # relief, not noise, and a wider inset cut off the flanks of a large pipe in a slot trench
+    # (a DN200 in a 0.33 m slot with 2 cm wall relief came out 146 mm, its cap alone fitted);
+    # at high scan noise a 5 cm inset let the noisy wall layer into the candidates (two DN160
+    # at 19 mm noise were lost).
+    h = suv[:, 2]
+    below_floor = max(0.05, 5.0 * det.noise)
+    inset_cap = max(_MAX_WALL_INSET, 4.0 * det.noise)
+    inset_l = float(np.clip(4.0 * left.sigma, 0.025, inset_cap))
+    inset_r = float(np.clip(4.0 * right.sigma, 0.025, inset_cap))
+    in_trench = (
+        (np.abs(suv[:, 0]) <= length / 2 - max(0.05, 3.0 * max(left.sigma, right.sigma)))
+        & (suv[:, 1] < left.at(h) - inset_l)
+        & (suv[:, 1] > right.at(h) + inset_r)
+        & (xyz[:, 2] > floor_z + shape.cross * (suv[:, 1] - shape.v_mid) - below_floor)
+        & (xyz[:, 2] < ground_z_centre - 0.02)
+    )
+    if in_trench.sum() < config.utility_min_points:
+        return []
+
+    n_cl = max(2, round(length / 0.1) + 1)
+    u_cl = np.linspace(-length / 2, length / 2, n_cl)
+    cl_xyz = frame.from_frame(np.column_stack([u_cl, np.zeros(n_cl), np.zeros(n_cl)]))
+    # the centre line follows the measured floor, so the pipe search does not take the crests
+    # of a floor undulating along the trench for things standing on it, and the floor's fall
+    # across the trench (measured from the middle between the walls) is given to the search
+    # as a gradient, so its high side is not taken for something standing on the floor
+    cl_xyz[:, 2] = (
+        floor_z
+        + det.floor_slope * u_cl
+        + np.interp(u_cl, shape.stations_u, shape.relief)
+        - shape.cross * shape.v_mid
+    )
+    fall = shape.cross * np.asarray(frame.v, dtype=np.float64)[:2]
+
+    legacy_trench = LegacyTrench(
+        ground_z=ground_z_centre,
+        floor_z=floor_z,
+        width=float(left.a - right.a),
+        length=length,
+        centre_line=cl_xyz,
+        mask=in_trench,
+        depth=ground_z_centre - floor_z,
+        floor_cross=(float(fall[0]), float(fall[1])),
+    )
+    pipes = detect_pipes(
+        LegacyCloud(points=xyz),
+        legacy_trench,
+        min_inliers=config.utility_min_points,
+        radius_range=(config.utility_min_radius, config.utility_max_radius),
+        seed=config.seed,
+        # the centre line lies on the measured floor profile (see _refine_floor_line)
+        floor_window=max(_PIPE_FLOOR_WINDOW, 5.0 * det.noise),
+    )
+
+    return _utilities_from_pipes(pipes, frame, length, det.ground)
+
+
+def _bend_utilities(xyz: np.ndarray, det: _Detection, config: AnalysisConfig) -> list[Utility]:
+    """Supported local pipe runs when the footprint is not one straight trench (an elbow).
+
+    The runs are fitted against their own rim plane, which must agree with the detector's rim.
+    The trench geometry keeps the detector's ground: it is flagged approximate in that case.
+    """
+    from trenchtwin.core._bend import recover_bend_pipes
+
+    depth = det.ground_z_centre - det.floor_z
+    recovery = recover_bend_pipes(xyz, config, depth)
+    if recovery is None:
+        return []
+    upper_ground, candidates = recovery
+    origin = det.frame.origin
+    rim_error = abs(float(upper_ground.z_at(origin[0], origin[1])) - det.ground_z_centre)
+    if not candidates or rim_error > max(0.20, 0.20 * depth):
+        return []
+    return _utilities_from_pipes(candidates, det.frame, det.length, upper_ground)
+
+
+def _pipes_in_frame(
+    utilities: list[Utility], frame: TrenchFrame
+) -> list[tuple[np.ndarray, np.ndarray, float]]:
+    """Utility axes as ``(point, unit direction, radius)`` in trench-frame coordinates."""
+    basis = frame.basis
+    return [
+        (frame.to_frame(u.axis_point.reshape(1, 3))[0], basis @ u.direction, u.radius)
+        for u in utilities
+    ]
+
+
+# ---------------------------------------------------------------------------
+# 4. Geometry
+# ---------------------------------------------------------------------------
+
+
+def _measure_geometry(
+    xyz: np.ndarray,
+    suv: np.ndarray,
+    labels: np.ndarray,
+    det: _Detection,
+    gm: GroundModel,
+    left: WallLine,
+    right: WallLine,
+    floor: FloorModel,
+    config: AnalysisConfig,
+) -> TrenchGeometry:
+    frame, length, ground = det.frame, det.length, det.ground
+    o_z = float(frame.origin[2])
+    st_u = floor.u
+    stations = st_u + length / 2
+    n_st = len(st_u)
+    step = config.profile_step
+    hw_sec = config.section_half_width
+
+    # --- ground and floor along the axis -----------------------------------------------------
+    ground_h = gm.at(st_u, 0.0) + np.zeros(n_st)
+    floor_h = floor.h
+    depth_arr = np.clip(ground_h - floor_h, 0.0, None)
+    floor_coverage = float(floor.measured.mean())
+
+    measured = floor.measured
+    if int(measured.sum()) >= 3:
+        coef = np.polyfit(stations[measured], floor_h[measured], 1)
+        floor_slope_pct = float(coef[0]) * 100.0
+        res = floor_h[measured] - np.polyval(coef, stations[measured])
+        floor_roughness = float(np.sqrt(np.mean(res**2)))
+    else:
+        floor_slope_pct = det.floor_slope * 100.0
+        floor_roughness = 0.0
+
+    # --- widths: global wall lines, and local wall positions per station --------------------
+    wall_pts = labels == Label.WALL
+    off_l = local_wall_offsets(suv, left, st_u, step / 2 + hw_sec, wall_pts)
+    off_r = local_wall_offsets(suv, right, st_u, step / 2 + hw_sec, wall_pts)
+    off_l = np.where(np.isfinite(off_l), off_l, left.a)
+    off_r = np.where(np.isfinite(off_r), off_r, right.a)
+    rim_l = gm.rim_height(st_u, off_l, left.b)
+    rim_r = gm.rim_height(st_u, off_r, right.b)
+    wb_arr = (off_l + left.b * floor_h) - (off_r + right.b * floor_h)
+    wt_arr = (off_l + left.b * rim_l) - (off_r + right.b * rim_r)
+
+    h_floor_c = float(floor.at(0.0))
+    rim_l_c = float(gm.rim_height(np.array(0.0), np.array(left.a), left.b))
+    rim_r_c = float(gm.rim_height(np.array(0.0), np.array(right.a), right.b))
+    width_bottom = float(left.at(h_floor_c) - right.at(h_floor_c))
+    width_top = float(left.at(rim_l_c) - right.at(rim_r_c))
+
+    # --- depth: centre-line mean; range from the wall heights at the rim -----------------------
+    depth_mean = float(np.mean(depth_arr))
+    wall_h = np.concatenate([rim_l - floor_h, rim_r - floor_h])
+    depth_min = float(max(np.min(wall_h), 0.0))
+    depth_max = float(max(np.max(wall_h), 0.0))
+    # Cross-section: the quadrilateral of the two wall feet and the two rim points (exact for
+    # planar walls under a ground that falls across the trench, where centre depth times mean
+    # width is not), integrated along the axis.
+    area = np.clip(
+        _quad_area(
+            (off_r + right.b * floor_h, floor_h),
+            (off_l + left.b * floor_h, floor_h),
+            (off_l + left.b * rim_l, rim_l),
+            (off_r + right.b * rim_r, rim_r),
+        ),
+        0.0,
+        None,
+    )
+    volume = float(np.sum(0.5 * (area[1:] + area[:-1]) * np.diff(stations)))
+
+    # --- cross-sections ----------------------------------------------------------------------
+    sec_interval = config.section_interval
+    n_sec = max(1, round(length / sec_interval))
+    sec_stations = np.linspace(0.0, length, n_sec + 1)[:-1] + sec_interval / 2
+    sec_u = sec_stations - length / 2
+    s_off_l = local_wall_offsets(suv, left, sec_u, hw_sec, wall_pts)
+    s_off_r = local_wall_offsets(suv, right, sec_u, hw_sec, wall_pts)
+    s_off_l = np.where(np.isfinite(s_off_l), s_off_l, np.interp(sec_u, st_u, off_l))
+    s_off_r = np.where(np.isfinite(s_off_r), s_off_r, np.interp(sec_u, st_u, off_r))
+    s_floor = floor.at(sec_u)
+    s_ground = gm.at(sec_u, 0.0) + np.zeros(len(sec_u))
+    s_rim_l = gm.rim_height(sec_u, s_off_l, left.b)
+    s_rim_r = gm.rim_height(sec_u, s_off_r, right.b)
+    shown = (labels != Label.NOISE) & (labels != Label.UNCLASSIFIED)
+    # Only the points inside some slab are sorted (a few percent of the cloud).
+    spacing = length / n_sec
+    nearest = np.clip(np.rint((suv[:, 0] - sec_u[0]) / spacing), 0, n_sec - 1).astype(np.intp)
+    in_slab = np.flatnonzero(shown & (np.abs(suv[:, 0] - sec_u[nearest]) <= hw_sec))
+    order = in_slab[np.argsort(suv[in_slab, 0], kind="stable")]
+    u_sorted = suv[order, 0]
+    lo = np.searchsorted(u_sorted, sec_u - hw_sec, side="left")
+    hi = np.searchsorted(u_sorted, sec_u + hw_sec, side="right")
+    sections: list[CrossSection] = []
+    for i, s in enumerate(sec_stations):
+        idx = order[lo[i] : hi[i]]
+        if idx.size < 4:
+            continue
+        tw = float((s_off_l[i] + left.b * s_rim_l[i]) - (s_off_r[i] + right.b * s_rim_r[i]))
+        bw = float((s_off_l[i] + left.b * s_floor[i]) - (s_off_r[i] + right.b * s_floor[i]))
+        sections.append(
+            CrossSection(
+                station=float(s),
+                points=np.column_stack([suv[idx, 1], xyz[idx, 2]]),
+                ground_z=float(s_ground[i]) + o_z,
+                floor_z=float(s_floor[i]) + o_z,
+                top_width=max(tw, 0.0),
+                bottom_width=max(bw, 0.0),
+                depth=float(max(s_ground[i] - s_floor[i], 0.0)),
+            )
         )
-        indices = np.flatnonzero(in_box)
-        delta = xyz[indices] - pipe.start
-        axial = delta @ pipe.direction
-        radial_sq = np.einsum("ij,ij->i", delta, delta) - axial**2
-        visible = (axial >= 0) & (axial <= np.linalg.norm(pipe.end - pipe.start))
-        surface = (radial_sq >= (pipe.radius - tolerance) ** 2) & (radial_sq <= reach**2)
-        labels[indices[visible & surface]] = Label.UTILITY
+
+    # --- polylines -------------------------------------------------------------------------------
+    cl_pts = frame.from_frame(np.column_stack([st_u, np.zeros(n_st), floor_h]))
+    outline = _make_outline(frame, length, rim_l_c, rim_r_c, left, right, ground)
+
+    profile = LongProfile(
+        stations=stations,
+        ground_z=ground_h + o_z,
+        floor_z=floor_h + o_z,
+        depth=depth_arr,
+        width_top=np.clip(wt_arr, 0.0, None),
+        width_bottom=np.clip(wb_arr, 0.0, None),
+        floor_observed=floor.measured.copy(),
+    )
+
+    return TrenchGeometry(
+        length=round(length, 4),
+        width_top=round(max(width_top, 0.0), 4),
+        width_bottom=round(max(width_bottom, 0.0), 4),
+        depth_mean=round(depth_mean, 4),
+        depth_min=round(depth_min, 4),
+        depth_max=round(depth_max, 4),
+        volume=round(volume, 4),
+        floor_slope_pct=round(floor_slope_pct, 4),
+        floor_roughness=round(floor_roughness, 4),
+        wall_angle_left_deg=round(left.angle_deg, 2),
+        wall_angle_right_deg=round(right.angle_deg, 2),
+        floor_coverage=round(floor_coverage, 4),
+        ground_plane=ground,
+        centerline=cl_pts,
+        outline=outline,
+        profile=profile,
+        sections=sections,
+    )
+
+
+def _quad_area(*corners: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
+    """Signed area (shoelace) of the quadrilaterals with these ``(v, h)`` corners in order."""
+    total = np.zeros_like(np.asarray(corners[0][0], dtype=np.float64))
+    for (x0, y0), (x1, y1) in zip(corners, corners[1:] + corners[:1], strict=True):
+        total = total + (x0 * y1 - x1 * y0)
+    return np.asarray(0.5 * total)
+
+
+def _make_outline(
+    frame: TrenchFrame,
+    length: float,
+    rim_l: float,
+    rim_r: float,
+    left: WallLine,
+    right: WallLine,
+    ground: Plane,
+) -> np.ndarray:
+    """Closed rim polygon: each side wall where it meets the ground, at both trench ends."""
+    hl = length / 2
+    v_l, v_r = float(left.at(rim_l)), float(right.at(rim_r))
+    corners = np.array(
+        [[-hl, v_r, 0.0], [hl, v_r, 0.0], [hl, v_l, 0.0], [-hl, v_l, 0.0], [-hl, v_r, 0.0]]
+    )
+    pts = frame.from_frame(corners)
+    pts[:, 2] = ground.z_at(pts[:, 0], pts[:, 1])
+    return pts
 
 
 # ---------------------------------------------------------------------------
@@ -751,7 +859,7 @@ def _run_qa(
     utilities: list[Utility],
     cs: CloudSummary,
     cfg: QAConfig,
-    utilities_skipped: bool,
+    utilities_skipped: bool = False,
 ) -> list[QACheck]:
     checks: list[QACheck] = []
 
@@ -836,6 +944,20 @@ def _run_qa(
         "OK" if wb >= cfg.min_width else f"Bottom width {wb:.2f} m < min.",
     )
 
+    if cfg.design_width is not None:
+        diff = abs(wb - cfg.design_width)
+        add(
+            "width.design",
+            "Design width",
+            wb,
+            f"{cfg.design_width:.2f} ± {cfg.width_tolerance:.3f} m",
+            "m",
+            _st(diff > cfg.width_tolerance),
+            "OK"
+            if diff <= cfg.width_tolerance
+            else f"Bottom width {wb:.2f} m vs design {cfg.design_width:.2f} m.",
+        )
+
     fs = abs(geom.floor_slope_pct)
     add(
         "floor.slope",
@@ -846,6 +968,26 @@ def _run_qa(
         _st(False, fs > cfg.max_floor_slope_pct),
         "OK" if fs <= cfg.max_floor_slope_pct else f"Slope {fs:.1f} % > limit.",
     )
+
+    if cfg.design_slope_pct is not None:
+        # The stations run along the detector's axis, whose direction (which end is station 0)
+        # is arbitrary: the same trench turned by a few degrees can number its stations the
+        # other way. So the fall is checked by magnitude, and the message names the lower end
+        # for a check of the direction against the drawings.
+        fall, design = abs(geom.floor_slope_pct), abs(cfg.design_slope_pct)
+        ok = abs(fall - design) <= cfg.slope_tolerance_pct
+        lowest = f"lowest at station {0.0 if geom.floor_slope_pct > 0 else geom.length:.2f} m"
+        add(
+            "floor.slope_design",
+            "Design floor fall",
+            fall,
+            f"{design:.2f} ± {cfg.slope_tolerance_pct:.2f} %",
+            "%",
+            _st(not ok),
+            f"OK ({lowest})."
+            if ok
+            else f"Floor falls {fall:.2f} % vs design {design:.2f} % ({lowest}).",
+        )
 
     fr = geom.floor_roughness
     add(
@@ -945,9 +1087,9 @@ def _run_qa(
 
 
 def _cloud_summary(cloud: PointCloud, n_used: int) -> CloudSummary:
-    # Translation preserves the extrema. Translate only the six bounds.
-    bounds_min = np.array([axis.min() for axis in cloud.xyz.T]) + cloud.offset
-    bounds_max = np.array([axis.max() for axis in cloud.xyz.T]) + cloud.offset
+    # min(x) + o == min(x + o) exactly (rounding is monotonic); no world copy of the cloud
+    bounds_min = _col_min(cloud.xyz) + cloud.offset
+    bounds_max = _col_max(cloud.xyz) + cloud.offset
     plan_area = max(float((bounds_max[0] - bounds_min[0]) * (bounds_max[1] - bounds_min[1])), 1e-6)
     density = float(len(cloud)) / plan_area
     rng2 = np.random.default_rng(0)
@@ -981,8 +1123,9 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     warnings_list: list[str] = []
 
     def _tick(name: str, t_start: float) -> float:
-        timings[name] = (time.perf_counter() - t_start) * 1000
-        return time.perf_counter()
+        now = time.perf_counter()
+        timings[name] = (now - t_start) * 1000
+        return now
 
     rng = np.random.default_rng(config.seed)
     xyz_local = cloud.xyz
@@ -992,15 +1135,17 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
 
     t1 = time.perf_counter()
 
-    # Pre-process
-    idx_keep: np.ndarray
+    # Pre-process: voxel representatives, then outlier removal on them. ``inverse`` maps every
+    # input point to its voxel representative so labels and noise flags reach the full cloud.
     if config.voxel_size > 0:
-        idx_keep = _voxel_downsample(xyz_local, config.voxel_size, rng)
+        reps, inverse = _voxel_downsample(xyz_local, config.voxel_size)
     else:
-        idx_keep = np.arange(len(cloud), dtype=np.intp)
-    if config.outlier_k > 0 and len(idx_keep) > config.outlier_k + 1:
-        keep_bool = _sor_filter(xyz_local[idx_keep], config.outlier_k, config.outlier_std)
-        idx_keep = idx_keep[keep_bool]
+        reps = np.arange(len(cloud), dtype=np.intp)
+        inverse = reps
+    rep_keep = np.ones(len(reps), dtype=bool)
+    if config.outlier_k > 0 and len(reps) > config.outlier_k + 1:
+        rep_keep = _sor_filter(xyz_local[reps], config.outlier_k, config.outlier_std)
+    idx_keep = reps[rep_keep]
     xyz = xyz_local[idx_keep]
     n_used = len(xyz)
     t1 = _tick("preprocess", t1)
@@ -1008,92 +1153,166 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     if n_used < 100:
         raise AnalysisError("Too few points after pre-processing.")
 
-    # Ground
-    try:
-        ground = _ransac_ground(xyz, rng, config.ransac_iterations)
-    except AnalysisError:
-        raise
-    t1 = _tick("ground", t1)
-
-    depth_below = -ground.signed_distance(xyz)
-    sigma_g = float(
-        np.clip(
-            1.4826 * np.median(np.abs(depth_below)),
-            0.002,
-            0.05,
-        )
-    )
-
-    # Frame
-    try:
-        frame, length, width, floor_z, ground_z_centre, wall_sigma, wall_bow = _detect_frame(
-            xyz, depth_below, rng, sigma_g
-        )
-    except AnalysisError:
-        raise
+    # Trench frame and the shared ground model
+    det = _detect_frame(xyz, rng)
     t1 = _tick("frame", t1)
 
-    # Segment
-    suv = frame.to_frame(xyz)
-    labels_sub = _segment(xyz, suv, frame, length, width, floor_z, depth_below, sigma_g, wall_sigma)
-    t1 = _tick("segment", t1)
-
-    # Utilities run BEFORE geometry: the pipe neighbourhoods they relabel are not
-    # floor, and leaving them labelled FLOOR biases the per-station floor medians
-    # (and hence depth and volume) upward by the lower pipe arc inside the floor
-    # window.
+    # Side walls, each fitted on its own; end walls give the length and re-centre the frame
+    # Evidence against one straight trench, in the detector's own frame: a below-ground
+    # footprint that leaves the fitted trench (an elbow), where straight pipes are not searched.
+    depth_below = -det.ground.signed_distance(xyz)
     footprint_conflict = _footprint_conflict(
-        suv, depth_below, length, width, ground_z_centre - floor_z
+        det.frame.to_frame(xyz),
+        depth_below,
+        det.length,
+        det.width,
+        det.ground_z_centre - det.floor_z,
     )
-    if footprint_conflict is None:
-        pipes = _detect_straight_pipes(
-            xyz, suv, frame, length, width, floor_z, ground_z_centre, config
-        )
-    else:
-        from trenchtwin.core._bend import recover_bend_pipes
 
-        pipes = []
-        recovery = recover_bend_pipes(xyz, config, ground_z_centre - floor_z)
-        if recovery is not None:
-            upper_ground, candidates = recovery
-            # The alternate plane must also agree with the independent rim estimate.
-            rim_error = abs(_ground_z_at(upper_ground, frame.origin[:2]) - ground_z_centre)
-            if candidates and rim_error <= max(0.20, 0.20 * (ground_z_centre - floor_z)):
-                ground = upper_ground
-                depth_below = -ground.signed_distance(xyz)
-                labels_sub = _segment(
-                    xyz, suv, frame, length, width, floor_z, depth_below, sigma_g, wall_sigma
-                )
-                pipes = candidates
-    utilities = _utilities_from_pipes(pipes, frame, length, ground)
-    _label_pipe_surfaces(xyz, labels_sub, pipes)
+    det, gm, suv, left, right = _refine_frame(xyz, det)
+    frame, length = det.frame, det.length
+    for name, wall in (("left", left), ("right", right)):
+        if wall.n == 0:
+            warnings_list.append(
+                f"The {name} wall could not be fitted (too few wall points); its position "
+                "comes from the trench footprint and is assumed vertical."
+            )
+    if left.n > 0 and right.n > 0:
+        # both walls bow the same way when the trench curves in plan (opposite bows are a
+        # trench wider or narrower in the middle); the sagitta over the trench length
+        bow = 0.5 * (left.bend + right.bend) * (length / 2) ** 2
+        if abs(bow) > _MAX_BOW:
+            warnings_list.append(
+                f"The trench curves in plan: its walls bow {100 * abs(bow):.0f} cm off a straight "
+                "line over its length. Width, cross-sections and pipe positions are measured "
+                "across one straight axis, so they may be off by a few centimetres."
+            )
+    # A bow shared by both walls: the trench curves in plan.
+    height = xyz[:, 2] - det.floor_z
+    mid_wall = (depth_below > 0.05) & (height >= 0.3 * depth_below) & (height <= 0.7 * depth_below)
+    wall_scan = mid_wall & (np.abs(suv[:, 1]) < 1.5 * det.width)
+    wall_bow = _wall_bow(suv[wall_scan, 0], suv[wall_scan, 1], length, det.width)
+    t1 = _tick("walls", t1)
+
+    n_st = max(2, round(length / config.profile_step) + 1)
+    stations_u = np.linspace(-length / 2, length / 2, n_st)
+    half_window = config.profile_step / 2 + config.section_half_width
+    # The pipe detector looks for pipes above the floor line: a first floor profile (lowest
+    # layer between the walls, checked against the wall foot) replaces the detector's line,
+    # which lands on a pipe crown when pipes cover most of a narrow floor.
+    det, shape = _refine_floor_line(suv, det, left, right, stations_u, half_window)
+    floor_h0 = det.floor_z - float(frame.origin[2])
+    t1 = _tick("floor_line", t1)
+
+    # Utilities run BEFORE the floor: the pipe neighbourhoods are excluded from the floor
+    # points, so a pipe lying on the floor cannot lift the floor level (and depth/volume).
+    if footprint_conflict is None:
+        utilities = _detect_utilities(xyz, suv, det, left, right, config, shape)
+    else:
+        utilities = _bend_utilities(xyz, det, config)
+    pipes_f = _pipes_in_frame(utilities, frame)
+    floor = fit_floor(
+        suv,
+        pipes_f,
+        left,
+        right,
+        floor_h0,
+        det.floor_slope,
+        length,
+        stations_u,
+        half_window,
+        det.noise,
+        _ground_relief(det),
+    )
+    # The first profile does not know the pipes, and where they cover the floor of a narrow
+    # trench it sees no relief from wall to wall. When the floor measured beside the pipes
+    # undulates where the pipe search took it flat, the search runs again on that relief (a
+    # pipe resting on the crests of a wavy floor was otherwise fitted down to its mean level).
+    line0 = (floor_h0, det.floor_slope)
+    relief = _relief_beside_pipes(floor, stations_u, length, line0, det.noise, shape.relief)
+    redo = np.max(np.abs(relief - shape.relief)) > _RELIEF_REDO * det.noise
+    if footprint_conflict is None and utilities and redo:
+        shape = replace(shape, relief=relief)
+        utilities = _detect_utilities(xyz, suv, det, left, right, config, shape)
+        pipes_f = _pipes_in_frame(utilities, frame)
+        floor = fit_floor(
+            suv,
+            pipes_f,
+            left,
+            right,
+            floor_h0,
+            det.floor_slope,
+            length,
+            stations_u,
+            half_window,
+            det.noise,
+            _ground_relief(det),
+        )
+    for util in utilities:
+        if det.noise > _PIPE_NOISE_RATIO * util.radius:
+            warnings_list.append(
+                f"{util.id}: the scan noise ({1000 * det.noise:.0f} mm) is over a quarter "
+                f"of the pipe radius, so its {util.diameter_mm:.0f} mm diameter and its cover "
+                "may be off by up to a few centimetres."
+            )
     t1 = _tick("utilities", t1)
 
-    # Geometry
-    geom = _measure_geometry(
-        xyz, suv, labels_sub, frame, length, width, floor_z, ground, config, wall_sigma
-    )
-    t1 = _tick("geometry", t1)
+    if floor.fallback:
+        warnings_list.append(
+            "No floor points visible between the walls; depth and volume use the trench "
+            "detector's floor estimate."
+        )
+    elif floor.covered.any():
+        warnings_list.append(
+            f"The floor between the walls is hidden at {int(floor.covered.sum())} of "
+            f"{len(floor.covered)} profile stations (an undetected pipe or debris may lie on it); "
+            "depth and volume use the foot of the walls there."
+        )
+    n_unchecked = 0 if floor.unchecked is None else int(floor.unchecked.sum())
+    n_measured = int(floor.measured.sum())
+    if n_unchecked > _UNCHECKED_FLOOR_FRACTION * n_measured:
+        warnings_list.append(
+            f"The floor level could not be checked against the foot of the walls at "
+            f"{n_unchecked} of {n_measured} measured profile stations (too few points near the "
+            "walls: a sparse scan). Small ducts lying on the floor unidentified would hold it "
+            "up unnoticed there, and depth and volume may then be a few centimetres short."
+        )
+    excess = floor.sigma_above - floor.sigma
+    if floor.sigma_above > _FLOOR_SKEW_RATIO * floor.sigma and excess > _FLOOR_SKEW_MIN:
+        # A clear floor layer is as thick above the profile as below it; whatever lies on the
+        # floor unidentified (small pipes at high noise, debris) thickens it upward only.
+        warnings_list.append(
+            f"Something not identified as a pipe lies on the floor: the floor layer is "
+            f"{1000 * excess:.0f} mm thicker above its level than below. Small pipes or debris "
+            "may be undetected there; depth and volume are measured to the floor beside them."
+        )
+    t1 = _tick("floor", t1)
 
-    # Map labels back to full cloud
-    labels_full = np.full(len(cloud), Label.UNCLASSIFIED, dtype=np.uint8)
-    labels_full[idx_keep] = labels_sub
-    if config.outlier_k > 0:
-        # Points dropped by downsampling or outlier removal are labelled noise.
-        is_outlier = np.ones(len(cloud), dtype=bool)
-        is_outlier[idx_keep] = False
-        labels_full[is_outlier] = Label.NOISE
-    _label_pipe_surfaces(xyz_local, labels_full, pipes)
+    # Labels for every input point from the fitted model. A point of a voxel the outlier
+    # filter removed is noise only when the model does not explain it either: the filter also
+    # trims sparse but valid surface at the scan border.
+    spans = [util.visible_length / 2 for util in utilities]
+    labels_full = classify(
+        frame.to_frame(xyz_local), gm, left, right, floor, length, pipes_f, spans
+    )
+    labels_full[~rep_keep[inverse] & (labels_full == Label.UNCLASSIFIED)] = Label.NOISE
+    labels_sub = labels_full[idx_keep]
+    t1 = _tick("classify", t1)
+
+    geom = _measure_geometry(xyz, suv, labels_sub, det, gm, left, right, floor, config)
+    if geom.length < _AMBIGUOUS_AXIS_RATIO * geom.width_top:
+        warnings_list.append(
+            f"The excavation is about as wide at the top ({geom.width_top:.2f} m) as it is long "
+            f"({geom.length:.2f} m), so its axis is ambiguous: length and width, the sections "
+            "and the pipe crossing angles may refer to the other direction."
+        )
+    t1 = _tick("geometry", t1)
 
     cloud_summary = _cloud_summary(cloud, n_used)
     t1 = _tick("cloud_summary", t1)
 
     qa = _run_qa(
-        geom,
-        utilities,
-        cloud_summary,
-        config.qa,
-        footprint_conflict is not None and not pipes,
+        geom, utilities, cloud_summary, config.qa, footprint_conflict is not None and not utilities
     )
     if footprint_conflict is not None:
         qa.append(
@@ -1107,18 +1326,18 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
                 footprint_conflict + " Treat the geometry and dimensions as approximate.",
             )
         )
-    if footprint_conflict is not None and pipes:
-        qa.append(
-            QACheck(
-                "utilities.partial",
-                "Partial pipe search",
-                Status.WARN,
-                float(len(pipes)),
-                "informational",
-                "count",
-                "Only supported local runs were fitted. Unreported runs require review.",
+        if utilities:
+            qa.append(
+                QACheck(
+                    "utilities.partial",
+                    "Partial pipe search",
+                    Status.WARN,
+                    float(len(utilities)),
+                    "informational",
+                    "count",
+                    "Only supported local runs were fitted. Unreported runs require review.",
+                )
             )
-        )
     if wall_bow > _STRAIGHT_AXIS_TOL_M:
         qa.append(
             QACheck(

@@ -20,8 +20,8 @@ from trenchtwin.export import (
     to_geojson,
     utilities_csv,
 )
-from trenchtwin.model import QACheck, Status
-from trenchtwin.synthetic import default_scene
+from trenchtwin.model import PointCloud, QACheck, Status
+from trenchtwin.synthetic import LABEL_FLOOR, generate_trench_labeled
 
 # ---------------------------------------------------------------------------
 # JSON round-trip
@@ -85,8 +85,11 @@ def test_roundtrip_without_labels_uses_zero_fill(sample_analysis) -> None:
 
 
 def test_profile_preserves_observed_floor_separately_from_interpolation() -> None:
-    cloud, _ = default_scene()
-    analysis = analyze(cloud)
+    # A stretch of floor missing from the scan: those stations are interpolated, not observed.
+    cloud, labels, truth = generate_trench_labeled(length=6.0, pipes=[], seed=3)
+    station = (cloud.xyz - truth["centre"]) @ truth["axis"]
+    keep = (labels != LABEL_FLOOR) | (np.abs(station - 1.0) > 0.6)
+    analysis = analyze(PointCloud(cloud.xyz[keep]))
     data = analysis_to_dict(analysis)
     profile = data["geometry"]["profile"]
     observed = profile["floor_observed"]
