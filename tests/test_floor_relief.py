@@ -213,6 +213,87 @@ def test_an_empty_trench_with_a_deep_floor_step_has_no_pipes(
     assert an.utilities == []
 
 
+# Held-out scenes, exact values: rounded ones did not reproduce the failure. The detector took
+# the slope of the centre line's least-squares line, which a step near one end tilts by 6 %, out
+# of a floor its frame had levelled on the points: the heights above the floor then fell
+# 0.2-0.37 m along the trench and floor points became candidates.
+_STEP_SCENE = {"length": 7.0, "density": 2500.0, "floor_wave": 0.0}
+
+
+def test_an_empty_trench_with_a_floor_step_battered_walls_and_high_noise_has_no_pipes() -> None:
+    # Regression: six 100-221 mm pipes along the floor.
+    cloud, _ = shaped_trench(
+        **_STEP_SCENE,
+        width=1.3797912934459315,
+        depth=1.9417543835241045,
+        batter_l_deg=15.0,
+        batter_r_deg=15.0,
+        floor_step=0.2,
+        floor_step_at=1.8441220384741612,
+        floor_slope=0.02,
+        noise=0.014942985178038657,
+        yaw_deg=129.47807110701768,
+        seed=568,
+    )
+    assert analyze(cloud).utilities == []
+
+
+@pytest.mark.parametrize(
+    ("scene", "radius"),
+    [
+        (  # regression: the DN160 came out 205 mm
+            {
+                "width": 1.508683637762909,
+                "depth": 1.507085435212442,
+                "floor_step_at": 1.6285233964925738,
+                "pipes": ((0.1, 0.0, -0.9, 75.0), (0.08, 0.10144330228388963)),
+                "noise": 0.007879187176510573,
+                "yaw_deg": 16.786011007717075,
+                "seed": 557,
+            },
+            0.08,
+        ),
+        (  # regression: the DN110 came out 156 mm (the DN400 crossing at 60 deg is not found)
+            {
+                "width": 0.8634095898169774,
+                "depth": 1.6089078108765937,
+                "batter_l_deg": 15.0,
+                "batter_r_deg": 15.0,
+                "floor_step_at": 1.5814744118062918,
+                "pipes": ((0.2, 0.0, -0.0, 60.0), (0.055, -0.1603425551260753)),
+                "noise": 0.010216850149546422,
+                "yaw_deg": 131.66575091862762,
+                "seed": 542,
+            },
+            0.055,
+        ),
+    ],
+)
+def test_a_pipe_along_a_stepped_floor_keeps_its_size(scene: dict, radius: float) -> None:
+    cloud, _ = shaped_trench(**_STEP_SCENE, floor_step=0.35, **scene)
+    (along,) = [u for u in analyze(cloud).utilities if u.crossing_angle_deg < 10.0]
+    assert along.radius == pytest.approx(radius, abs=0.004)
+
+
+def test_a_large_pipe_crossing_a_stepped_floor_is_found_and_no_pipe_along_it() -> None:
+    # Regression: an 85 mm pipe along the floor instead of the DN315 crossing it.
+    cloud, _ = shaped_trench(
+        **_STEP_SCENE,
+        width=0.9973124168561502,
+        depth=1.0591946467103945,
+        floor_step=0.35,
+        floor_step_at=1.7283296343129515,
+        floor_slope=0.02,
+        pipes=((0.1575, 0.0, -0.0, 85.0),),
+        noise=0.014177993601337853,
+        yaw_deg=22.499920558309153,
+        seed=540,
+    )
+    (pipe,) = analyze(cloud).utilities
+    assert pipe.radius == pytest.approx(0.1575, abs=0.006)
+    assert pipe.crossing_angle_deg == pytest.approx(85.0, abs=2.0)
+
+
 @pytest.mark.parametrize(
     ("step", "at", "ramp", "seed"),
     [

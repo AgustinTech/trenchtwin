@@ -710,22 +710,57 @@ def _prefer_resting(
 
 
 def _centre_line_profile(
-    cl_u: np.ndarray, cl_w: np.ndarray
+    cl_u: np.ndarray, cl_w: np.ndarray, u: np.ndarray, w: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray] | None:
-    """``(u, height)`` of the centre line about its own least-squares line (None if straight).
+    """``(u, height)`` of the floor the centre line follows, in the frame levelled on the
+    points ``(u, w)`` (None if the centre line is straight).
 
     A caller that has measured the floor along the trench passes it as the centre line; a
-    straight centre line gives ``None``, and the search is the plain one above a plane.
+    straight centre line gives ``None``, and the search is the plain one above a plane. The
+    height is the centre line's with its trend about the points' floor taken out, since that
+    floor lies level in the frame (see :func:`_floor_slope`). The centre line's own
+    least-squares line is not that trend when the floor steps: a 0.35 m step 1.6 m from one
+    end of a 7 m trench tilts it by 6 % while both levels lie level in the frame, the heights
+    above the floor then fell 0.37 m along the trench and floor points became candidates (a
+    DN160 on the upper level came out 205 mm, an empty trench gave six pipes).
     """
+    line = _shaped_line(cl_u, cl_w)
+    if line is None:
+        return None
+    cu, cw = line
+    return cu, cw + _floor_slope(u, w - np.interp(u, cu, cw)) * cu
+
+
+def _shaped_line(cl_u: np.ndarray, cl_w: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+    """The centre line's samples ``(u, w)`` in order along ``u`` (None if it is straight)."""
     if cl_u.size < 3 or float(np.ptp(cl_u)) <= 0.0:
         return None
     order = np.argsort(cl_u, kind="stable")
     cu, cw = cl_u[order], cl_w[order]
     b, a = np.polyfit(cu, cw, 1)
-    dev = cw - (a + b * cu)
-    if float(np.max(np.abs(dev))) < 1e-6:
+    if float(np.max(np.abs(cw - (a + b * cu)))) < 1e-6:
         return None
-    return cu, dev
+    return cu, cw
+
+
+def _level_slope(u: np.ndarray, w: np.ndarray, cl_u: np.ndarray, cl_w: np.ndarray) -> float:
+    """Slope ``dw/du`` that levels the floor of the points ``(u, w)`` in the frame.
+
+    Under a straight centre line, the floor's slope (:func:`_floor_slope`). Under one that
+    follows the floor, the median slope between its samples (that of the levels the floor
+    keeps; a step or a short ramp is a few samples) plus the slope of the floor about it. The
+    floor's own slope at a step is a compromise between its levels: a 0.17 m step near the
+    middle of a 7 m trench left a pipe lying on one level 3 % off the frame's axis, and the
+    search found it in two pieces.
+    """
+    line = _shaped_line(cl_u, cl_w)
+    if line is None:
+        return _floor_slope(u, w)
+    cu, cw = line
+    du = np.diff(cu)
+    keep = du > 0.0
+    levels = float(np.median(np.diff(cw)[keep] / du[keep]))
+    return levels + _floor_slope(u, w - np.interp(u, cu, cw))
 
 
 def _profile_at(u: np.ndarray, profile: tuple[np.ndarray, np.ndarray] | None) -> np.ndarray:
@@ -994,17 +1029,22 @@ def detect_pipes(
     if sel.size < min_inliers:
         return []
     rel = pts[sel] - origin
+    cl_rel = np.asarray(trench.centre_line, dtype=np.float64) - origin
     # tilt the frame about the lateral axis so that the floor of the points is the plane w = 0
-    slope = _floor_slope(rel @ axis, rel @ up)
+    slope = _level_slope(rel @ axis, rel @ up, cl_rel @ axis, cl_rel @ up)
     axis = (axis + slope * up) / math.hypot(1.0, slope)
     up = np.cross(axis, lateral)
     u, v, w = rel @ axis, rel @ lateral, rel @ up
-    cl_rel = np.asarray(trench.centre_line, dtype=np.float64) - origin
     cl_u = cl_rel @ axis
     u_range = (float(cl_u.min()), float(cl_u.max()))
     # heights above the floor where the centre line follows it along the trench (a floor that
     # undulates): the floor layer and the candidates are taken on them, the circles on ``w``
-    profile = _centre_line_profile(cl_u, cl_rel @ up)
+    profile = _centre_line_profile(cl_u, cl_rel @ up, u, w)
+    if profile is not None:
+        # w = 0 on the level the floor keeps over most of the trench (its median), where the
+        # search gates the circles on ``w`` against the floor layer measured on ``w_floor``
+        lift = float(np.median(profile[1]))
+        origin, w, profile = origin + lift * up, w - lift, (profile[0], profile[1] - lift)
     w_floor = w - _profile_at(u, profile)
     # and above a floor that falls across the trench
     fall = np.asarray(trench.floor_cross, dtype=np.float64)

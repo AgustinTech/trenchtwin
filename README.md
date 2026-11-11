@@ -103,9 +103,9 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   4.5 mm, and no pipe was reported. A smaller step, a second step, or a step without the wall
   foot in view is sampled at the stations; a station whose window straddles it takes the
   lower level.
-  On 30 held-out scenes with 0.2–0.35 m steps, four gave wrong along-trench pipes. All four
-  had 8–15 mm noise and 15° battered walls or a pipe crossing the trench; one empty trench with
-  15° walls at 15 mm noise gave six.
+  On 70 held-out scenes with 0.16–0.4 m steps (DN110–DN315 along the trench, pipes crossing
+  above them at 60–90°, empty trenches; 0–15° walls, 3–15 mm noise) all 81 pipes were found,
+  diameter within 6 mm (mean 1.5 mm), and no wrong pipe was reported.
 - A pipe 0.5–4 cm from a wall in a 10–13 mm noise scan makes the bottom width read about 2 mm
   narrow (up to 5 mm, 48 scenes). A pipe within about 1 cm of a wall was missed in 10 of 72
   scenes whose scan also held the wall directly behind it; no warning says so.
