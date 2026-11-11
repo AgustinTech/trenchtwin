@@ -377,3 +377,73 @@ def test_floor_seen_on_one_side_of_a_pipe_is_not_extrapolated_under_it(seed):
         cut=3.0 * sigma,
     )
     assert _local_floor(np.array([0.0, r, r, 0.0, 0.0]), lim) == pytest.approx(0.0, abs=0.006)
+
+
+def _shell(radius: float, n: int, seed: int) -> np.ndarray:
+    """Points on the upper three quarters of a 2 m cylinder along x (a pipe seen from above)."""
+    rng = np.random.default_rng(seed)
+    along = rng.uniform(0.0, 2.0, n)
+    angle = rng.uniform(-0.75 * math.pi, 0.75 * math.pi, n)
+    return np.column_stack([along, radius * np.sin(angle), radius * np.cos(angle)])
+
+
+@pytest.mark.parametrize(("filled", "expected"), [(0.0, False), (0.005, False), (0.06, True)])
+def test_a_cylinder_that_encloses_observed_material_is_not_a_pipe(
+    filled: float, expected: bool
+) -> None:
+    # A pipe is a hollow shell to the scanner. Large cylinders fitted to earth banks in real
+    # scans enclosed 5-34 % of their shell count in points (OpenTrench3D Water Areas 1 and 4).
+    from trenchtwin.core._legacy.models import Pipe
+    from trenchtwin.core._pipeline import _encloses_material
+
+    radius, n = 0.3, 6000
+    rng = np.random.default_rng(1)
+    shell = _shell(radius, n, 0) + rng.normal(0.0, 0.006, (n, 3))
+    m = int(filled * n)
+    core = np.column_stack(
+        [rng.uniform(0.0, 2.0, m), rng.uniform(-0.1, 0.1, m), rng.uniform(-0.1, 0.1, m)]
+    )
+    pipe = Pipe(
+        axis_point=np.array([1.0, 0.0, 0.0]),
+        direction=np.array([1.0, 0.0, 0.0]),
+        radius=radius,
+        start=np.zeros(3),
+        end=np.array([2.0, 0.0, 0.0]),
+    )
+    assert _encloses_material(pipe, np.vstack([shell, core]), 0.006) is expected
+
+
+def test_utility_labels_cover_the_pipe_surface_not_material_inside_or_against_it() -> None:
+    # Labels were a disk of radius + 2 cm or more around the axis: soil against a pipe and
+    # stray points inside it counted as the pipe (OpenTrench3D: 91-94 % label precision,
+    # 99 % with the surface layer only).
+    from trenchtwin.model import Label
+    from trenchtwin.model import PointCloud as Cloud
+
+    cloud, _ = generate_trench(length=6.0, width=1.0, depth=1.2, noise_std=0.004, seed=3)
+    first = analyze(cloud).utilities
+    assert first
+    pipe = first[0]
+    rng = np.random.default_rng(9)
+    d = pipe.direction
+    e1 = np.cross(d, [0.0, 0.0, 1.0])
+    e1 /= np.linalg.norm(e1)
+    e2 = np.cross(e1, d)
+
+    def ring(rho: float, n: int) -> np.ndarray:
+        t = rng.uniform(-0.4 * pipe.visible_length, 0.4 * pipe.visible_length, n)
+        a = rng.uniform(0.25 * math.pi, 0.75 * math.pi, n)  # the upper side
+        return (
+            pipe.axis_point
+            + t[:, None] * d
+            + rho * (np.cos(a)[:, None] * e1 + np.sin(a)[:, None] * e2)
+        )
+
+    inside, against = ring(0.4 * pipe.radius, 20), ring(pipe.radius + 0.017, 60)
+    result = analyze(Cloud(np.vstack([cloud.xyz, inside, against])))
+    assert len(result.utilities) == len(first)
+    extra = result.labels[len(cloud.xyz) :]
+    assert not np.any(extra == Label.UTILITY)
+    assert np.mean(result.labels[: len(cloud.xyz)] == Label.UTILITY) > 0.5 * np.mean(
+        analyze(cloud).labels == Label.UTILITY
+    )

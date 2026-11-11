@@ -1501,6 +1501,7 @@ def classify(
     length: float,
     pipes: list[tuple[np.ndarray, np.ndarray, float]],
     spans: list[float] | None = None,
+    bands: list[float] | None = None,
 ) -> np.ndarray:
     """Per-point labels from the fitted trench model (vectorised, any number of points).
 
@@ -1511,6 +1512,8 @@ def classify(
         pipes: ``(axis_point, unit direction, radius)`` per utility, in frame coordinates.
         spans: half the visible length of each pipe about its axis point; UTILITY then stops
             at the observed run instead of following the cylinder through the trench.
+        bands: half thickness of each pipe's surface layer; UTILITY then covers that layer only
+            (see :func:`near_pipes`).
 
     Returns:
         (N,) uint8 :class:`~trenchtwin.model.Label` values. GROUND outside the opening,
@@ -1539,7 +1542,7 @@ def classify(
     labels[in_trench & ~is_floor & near_wall] = Label.WALL
     if pipes:
         idx = np.flatnonzero(in_plan & below)
-        labels[idx[near_pipes(suv[idx], pipes, floor.sigma, spans)]] = Label.UTILITY
+        labels[idx[near_pipes(suv[idx], pipes, floor.sigma, spans, bands)]] = Label.UTILITY
     return labels
 
 
@@ -1548,11 +1551,14 @@ def near_pipes(
     pipes: list[tuple[np.ndarray, np.ndarray, float]],
     sigma: float,
     spans: list[float] | None = None,
+    bands: list[float] | None = None,
 ) -> np.ndarray:
     """(N,) bool: points within the surface layer of any pipe (radius + noise band).
 
     With ``spans`` (half visible length per pipe) only points within the observed run, plus the
-    same band at each end, count.
+    same band at each end, count. With ``bands`` (half thickness per pipe, at most the noise
+    band) only the layer ``|distance - radius| <= band`` counts: soil against a pipe and stray
+    points inside its circle are not the pipe.
 
     The squared distance to the axis is ``|rel|^2 - (rel . d)^2`` (``d`` a unit vector), so no
     (N, 3) projection is built per pipe.
@@ -1563,8 +1569,14 @@ def near_pipes(
         along = rel @ direction
         reach = radius + max(0.02, 3.0 * sigma, 0.2 * radius)
         radial2 = np.einsum("ij,ij->i", rel, rel) - along * along
-        near = radial2 < reach * reach
+        margin = reach - radius
+        if bands is not None:
+            margin = min(bands[i], margin)
+            inner = max(radius - margin, 0.0)
+            near = (radial2 <= (radius + margin) ** 2) & (radial2 >= inner * inner)
+        else:
+            near = radial2 < reach * reach
         if spans is not None:
-            near &= np.abs(along) <= spans[i] + reach - radius
+            near &= np.abs(along) <= spans[i] + margin
         mask |= near
     return mask

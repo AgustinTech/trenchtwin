@@ -88,6 +88,9 @@ _MAX_WALL_INSET = 0.05
 #: Smallest half height (m) of the pipe detector's floor-layer search around the measured floor
 #: line (a rough floor deviates from the line by a few centimetres).
 _PIPE_FLOOR_WINDOW = 0.04
+#: Largest share of a fitted cylinder's surface count observed inside it (an earth bank or a
+#: floor-wall corner fitted as a large pipe encloses material; a pipe is hollow to the scanner)
+_MAX_ENCLOSED = 0.02
 # m, largest bow shared by both walls before the straight axis is flagged
 _STRAIGHT_AXIS_TOL_M = 0.10
 
@@ -549,6 +552,36 @@ def _footprint_conflict(
     return None
 
 
+def _encloses_material(pipe: LegacyPipe, xyz: np.ndarray, noise: float) -> bool:
+    """Whether observed points fill a fitted cylinder along its visible run.
+
+    Seen from outside, a pipe is a hollow shell. On OpenTrench3D scans, large cylinders fitted
+    to earth banks enclosed 5-34 % of their shell count in points; every pipe of the synthetic
+    benchmark and every annotated pipe fit under 0.1 %. Too small a pipe for an inner core
+    clear of the noise is not tested.
+    """
+    radius = float(pipe.radius)
+    inner = radius - max(0.3 * radius, 3.0 * noise)
+    if inner <= 0.0:
+        return False
+    band = max(0.01, 2.5 * noise)
+    start, end = np.asarray(pipe.start, dtype=np.float64), np.asarray(pipe.end, dtype=np.float64)
+    length = float(np.linalg.norm(end - start))
+    if length <= 0.0:
+        return False
+    direction = (end - start) / length
+    reach = radius + band
+    lo, hi = np.minimum(start, end) - reach, np.maximum(start, end) + reach
+    idx = np.flatnonzero(np.all((xyz >= lo) & (xyz <= hi), axis=1))
+    rel = xyz[idx] - start
+    along = rel @ direction
+    radial = np.sqrt(np.maximum(np.einsum("ij,ij->i", rel, rel) - along * along, 0.0))
+    run = (along >= 0.0) & (along <= length)
+    shell = int(np.count_nonzero(run & (np.abs(radial - radius) < band)))
+    inside = int(np.count_nonzero(run & (radial < inner)))
+    return inside > _MAX_ENCLOSED * max(shell, 1)
+
+
 def _utilities_from_pipes(
     pipes: list[LegacyPipe], frame: TrenchFrame, length: float, ground: Plane
 ) -> list[Utility]:
@@ -668,6 +701,7 @@ def _detect_utilities(
         floor_window=max(_PIPE_FLOOR_WINDOW, 5.0 * det.noise),
     )
 
+    pipes = [pipe for pipe in pipes if not _encloses_material(pipe, xyz, det.noise)]
     return _utilities_from_pipes(pipes, frame, length, det.ground)
 
 
@@ -1337,9 +1371,11 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     # Labels for every input point from the fitted model. A point of a voxel the outlier
     # filter removed is noise only when the model does not explain it either: the filter also
     # trims sparse but valid surface at the scan border.
+    # UTILITY: the surface layer of each visible run, as thick as its fit's residuals allow
     spans = [util.visible_length / 2 for util in utilities]
+    bands = [max(0.008, 2.5 * util.rmse) for util in utilities]
     labels_full = classify(
-        frame.to_frame(xyz_local), gm, left, right, floor, length, pipes_f, spans
+        frame.to_frame(xyz_local), gm, left, right, floor, length, pipes_f, spans, bands
     )
     labels_full[~rep_keep[inverse] & (labels_full == Label.UNCLASSIFIED)] = Label.NOISE
     labels_sub = labels_full[idx_keep]
