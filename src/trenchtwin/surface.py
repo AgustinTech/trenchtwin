@@ -36,11 +36,17 @@ def build_surface(scan_id: str, voxel_size: float = 0.008) -> tuple[Path, int, i
         sampled = points.voxel_down_sample(voxel_size)
     if len(sampled.points) < 20:
         raise ValueError("Too few samples at this voxel size.")
-    sampled.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(radius=voxel_size * 4, max_nn=24))
+    # Size the pivots from the actual sample spacing: a cloud sparser than the
+    # voxel would otherwise mesh as scattered triangles.
+    spacing = max(voxel_size, float(np.median(sampled.compute_nearest_neighbor_distance())))
+    sampled.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(radius=spacing * 4, max_nn=24))
     sampled.orient_normals_consistent_tangent_plane(12)
     # Short pivots let discontinuities remain open rather than closing the excavation.
-    radii = o3d.utility.DoubleVector([voxel_size * 1.5, voxel_size * 2.3])
+    radii = o3d.utility.DoubleVector([spacing * 1.5, spacing * 2.3, spacing * 3.5])
     mesh = o3d.geometry.TriangleMesh.create_from_point_cloud_ball_pivoting(sampled, radii)
+    # Ball pivoting leaves pinholes where samples are irregular; close those
+    # (up to 6 cm), which is far below the width of any excavation.
+    mesh = o3d.t.geometry.TriangleMesh.from_legacy(mesh).fill_holes(hole_size=0.06).to_legacy()
     mesh.remove_degenerate_triangles()
     mesh.remove_duplicated_triangles()
     mesh.remove_unreferenced_vertices()
