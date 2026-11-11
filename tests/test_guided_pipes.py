@@ -47,7 +47,10 @@ def test_guided_fit_recovers_a_pipe_across_the_trench_axis():
     pipe_points += rng.normal(0, 0.0015, pipe_points.shape)
     cloud = PointCloud(xyz=np.vstack([trench.xyz, pipe_points]))
 
-    assert not analyze(cloud).utilities
+    # the standard analysis fits this crossing itself; the guided fit must recover it too
+    (utility,) = analyze(cloud).utilities
+    assert utility.radius == pytest.approx(radius, abs=0.003)
+    assert utility.crossing_angle_deg == pytest.approx(60.0, abs=1.0)
     height = cloud.xyz[:, 2]
     recovered = recover_guided_pipe(cloud.xyz, height < np.quantile(height, 0.07) + 0.24)
 

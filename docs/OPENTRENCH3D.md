@@ -46,8 +46,9 @@ inspecting Water Areas 1 and 4, so neither capture is held out for them. The CPU
 utility points with 793,308 false positives. The CPU baseline stays in the research script. It
 produces candidate points and has no cylinder fitting or geometry export.
 
-On the ARM64 Mac, TrenchTwin's median analysis times were 220, 290 and 136 ms over three runs
-per scan (161, 120 and 90 ms before the merge). The CPU baseline took 0.43–0.64 s per scan for one run of feature extraction and inference.
+On the ARM64 Mac, TrenchTwin's median analysis times were 225, 462 and 210 ms over three runs
+per scan. They were 220, 290 and 136 ms before the search for pipes crossing the trench was added,
+which found nothing new on these scans, and 161, 120 and 90 ms before the per-wall geometry merge. The CPU baseline took 0.43–0.64 s per scan for one run of feature extraction and inference.
 The timings exclude reading and writing PLY files.
 
 ## Reproduce

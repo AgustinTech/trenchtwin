@@ -75,8 +75,14 @@ independent field measurements has yet to be established.
 
 Accuracy has been measured on synthetic scenes only, not yet on real phone scans.
 
-- Pipes are fitted when they cross the trench axis at up to 35°. Steeper crossings are not
-  reported, and no warning says so.
+- Pipes are fitted when they cross the trench axis at up to 35° or at 55–90°. A second search
+  runs across the trench for crossing pipes, hanging or on the floor. Its rules were set on 60
+  synthetic scenes (DN110–DN315, 4–12 mm noise), where it found 42 of 42 pipes crossing at
+  60–90° (diameter within 5.5 mm, cover within 3 mm) and 4 of 7 at 55°. On 70 further scenes
+  (with along-trench pipes, battered walls, wavy and stepped floors, 3–15 mm noise) it found 47
+  of 55 crossing pipes and added no wrong pipe. Crossings at 35–55° are not reported, nor is a
+  crossing pipe lying against a floor step, and no warning says so. The search adds up to
+  0.17 s on the OpenTrench3D scans.
 - When the scan noise is over a quarter of a pipe's radius (small ducts in a noisy scan), its
   diameter and cover may be a few centimetres off. The analysis warns about it.
 - A duct whose radius is under about 2.5 times the scan noise (DN50 at 10 mm noise, DN80 at
@@ -97,6 +103,9 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   4.5 mm, and no pipe was reported. A smaller step, a second step, or a step without the wall
   foot in view is sampled at the stations; a station whose window straddles it takes the
   lower level.
+  On 30 held-out scenes with 0.2–0.35 m steps, four gave wrong along-trench pipes. All four
+  had 8–15 mm noise and 15° battered walls or a pipe crossing the trench; one empty trench with
+  15° walls at 15 mm noise gave six.
 - A pipe 0.5–4 cm from a wall in a 10–13 mm noise scan makes the bottom width read about 2 mm
   narrow (up to 5 mm, 48 scenes). A pipe within about 1 cm of a wall was missed in 10 of 72
   scenes whose scan also held the wall directly behind it; no warning says so.

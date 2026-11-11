@@ -88,6 +88,10 @@ _MAX_WALL_INSET = 0.05
 #: Smallest half height (m) of the pipe detector's floor-layer search around the measured floor
 #: line (a rough floor deviates from the line by a few centimetres).
 _PIPE_FLOOR_WINDOW = 0.04
+_CROSSING_MIN_DEG = 45.0  # crossing-search runs nearer the axis belong to the along-axis search
+_CROSSING_MIN_SPAN = 0.8  # fraction of the wall-to-wall run a crossing pipe must be seen over
+_HALO_M = 0.10  # m, the space above a crossing run beside its surface
+_CROSSING_MAX_HALO = 0.25  # points there, as a fraction of the surface count, that reject it
 #: Largest share of a fitted cylinder's surface count observed inside it (an earth bank or a
 #: floor-wall corner fitted as a large pipe encloses material; a pipe is hollow to the scanner)
 _MAX_ENCLOSED = 0.02
@@ -708,7 +712,190 @@ def _detect_utilities(
     )
 
     pipes = [pipe for pipe in pipes if not _encloses_material(pipe, xyz, det.noise)]
+    pipes += _crossing_pipes(xyz, suv, in_trench, pipes, det, left, right, config, shape)
     return _utilities_from_pipes(pipes, frame, length, det.ground)
+
+
+def _crossing_pipes(
+    xyz: np.ndarray,
+    suv: np.ndarray,
+    in_trench: np.ndarray,
+    along: list[LegacyPipe],
+    det: _Detection,
+    left: WallLine,
+    right: WallLine,
+    config: AnalysisConfig,
+    shape: _FloorShape,
+) -> list[LegacyPipe]:
+    """Pipes crossing the trench at 55-90 deg in plan, such as an existing utility that spans
+    the excavation.
+
+    The straight-pipe search fits pipes within 35 deg of its axis, so it runs a second time
+    with its axis across the trench, on the points the along-axis pipes leave unexplained. Its
+    centre line crosses the middle of the trench at the floor level most stations have; along
+    the trench the floor is given as its linear gradient. The heights are not shifted by the
+    floor's relief along the trench: a pipe lying across the floor reads as relief there, and
+    shifting a crossing pipe's points by it would also bend its cross-section. Beyond a step
+    of the floor, the search would take the other level for something standing on the floor,
+    so that level's layer is left out.
+
+    A crossing run is one trench width long, so it must show its crown and flanks at several
+    stations (strict support) and be seen from wall to wall. A run that would pass through
+    another pipe, encloses material between the walls, or has points crowding the space beside
+    it (:func:`_crowded`) is dropped.
+    """
+    frame = det.frame
+    band = max(0.02, 3.0 * det.noise)
+    candidates = in_trench.copy()
+    for pipe in along:
+        candidates &= ~_near_axis(pipe, xyz, pipe.radius + band)
+    level = 0.0
+    if shape.step is not None:
+        u = suv[:, 0]
+        step = shape.step_offset(u)
+        level = float(np.median(shape.step_offset(shape.stations_u)))
+        floor_here = (
+            det.floor_z
+            + det.floor_slope * u
+            + np.interp(u, shape.stations_u, shape.relief)
+            + step
+            + shape.cross * (suv[:, 1] - shape.v_mid)
+        )
+        candidates &= ~(
+            (np.abs(step - level) > max(0.02, 3.0 * det.noise))
+            & (xyz[:, 2] < floor_here + max(0.03, 4.0 * det.noise))
+        )
+    if candidates.sum() < config.utility_min_points:
+        return []
+
+    width = float(left.a - right.a)
+    n_cl = max(2, round(width / 0.1) + 1)
+    v_cl = np.linspace(float(right.a), float(left.a), n_cl)
+    centre_line = frame.from_frame(np.column_stack([np.zeros(n_cl), v_cl, np.zeros(n_cl)]))
+    centre_line[:, 2] = det.floor_z + level + shape.cross * (v_cl - shape.v_mid)
+    along_fall = det.floor_slope * np.asarray(frame.u, dtype=np.float64)[:2]
+    trench = LegacyTrench(
+        ground_z=det.ground_z_centre,
+        floor_z=det.floor_z,
+        width=det.length,
+        length=width,
+        centre_line=centre_line,
+        mask=candidates,
+        depth=det.ground_z_centre - det.floor_z,
+        floor_cross=(float(along_fall[0]), float(along_fall[1])),
+    )
+    found = detect_pipes(
+        LegacyCloud(points=xyz),
+        trench,
+        min_inliers=config.utility_min_points,
+        radius_range=(config.utility_min_radius, config.utility_max_radius),
+        seed=config.seed,
+        floor_window=max(_PIPE_FLOOR_WINDOW, 5.0 * det.noise),
+        strict_support=True,
+    )
+    kept: list[LegacyPipe] = []
+    for crossing in found:
+        angle = math.degrees(math.acos(min(abs(float(crossing.direction @ frame.u)), 1.0)))
+        if angle < _CROSSING_MIN_DEG:
+            continue
+        # a pipe that crosses the trench enters both walls: a run seen over part of the width
+        # is a piece of something else (a large pipe at 35-55 deg came out as such pieces)
+        h = float(frame.to_frame(np.asarray(crossing.axis_point).reshape(1, 3))[0, 2])
+        span = float(left.at(h) - right.at(h)) / math.sin(math.radians(angle))
+        run = float(np.linalg.norm(np.asarray(crossing.end) - np.asarray(crossing.start)))
+        if run < _CROSSING_MIN_SPAN * span:
+            continue
+        # material inside it is tested between the walls, which the pipe enters at both ends
+        if _encloses_material(crossing, xyz[in_trench], det.noise):
+            continue
+        if _against_step(crossing, det, shape, band):
+            continue
+        others = np.zeros(len(xyz), dtype=bool)
+        for other in found:
+            if other is not crossing:
+                others |= _near_axis(other, xyz, other.radius + band)
+        if _crowded(crossing, xyz[candidates & ~others], det.noise):
+            continue
+        if any(_interpenetrate(crossing, other, det.noise) for other in along + kept):
+            continue
+        kept.append(crossing)
+    return kept
+
+
+def _against_step(pipe: LegacyPipe, det: _Detection, shape: _FloorShape, band: float) -> bool:
+    """Whether a crossing run lies against a step of the floor, below its upper level.
+
+    There the step's face and edge join the pipe's arc (a DN110 lying 13 cm from a 0.2 m step
+    came out 148 mm), so the cross search does not report it.
+    """
+    step = shape.step
+    if step is None:
+        return False
+    ends = det.frame.to_frame(np.vstack([pipe.start, pipe.end]))
+    radius = float(pipe.radius)
+    zone_lo, zone_hi = min(step.u0, step.u1) - radius - band, max(step.u0, step.u1) + radius + band
+    if float(np.max(ends[:, 0])) < zone_lo or float(np.min(ends[:, 0])) > zone_hi:
+        return False
+    upper = float(np.max(step.offset(np.array([zone_lo, zone_hi]))))
+    station = float(np.mean(ends[:, 0]))
+    floor_mid = (
+        det.floor_z
+        + det.floor_slope * station
+        + float(np.interp(station, shape.stations_u, shape.relief))
+    )
+    return float(pipe.axis_point[2]) - radius < floor_mid + upper + band
+
+
+def _crowded(pipe: LegacyPipe, xyz: np.ndarray, noise: float) -> bool:
+    """Whether points crowd the space just above a fitted run, beside its surface.
+
+    Beside a pipe there is air. Beside a piece of a larger object fitted at the wrong angle
+    lies the rest of that object: on 46 synthetic crossing pipes at 55-90 deg the points within
+    :data:`_HALO_M` above the axis (off the surface) were at most 1.4 % of the surface count,
+    beside a wrong 222 mm piece of a DN315 at 45 deg 169 %.
+    """
+    band = max(0.01, 2.5 * noise)
+    radius = float(pipe.radius)
+    start, end = np.asarray(pipe.start, dtype=np.float64), np.asarray(pipe.end, dtype=np.float64)
+    length = float(np.linalg.norm(end - start))
+    if length <= 0.0:
+        return False
+    direction = (end - start) / length
+    reach = radius + _HALO_M
+    lo, hi = np.minimum(start, end) - reach, np.maximum(start, end) + reach
+    rel = xyz[np.all((xyz >= lo) & (xyz <= hi), axis=1)] - start
+    along = rel @ direction
+    radial = np.sqrt(np.maximum(np.einsum("ij,ij->i", rel, rel) - along * along, 0.0))
+    run = (along >= 0.0) & (along <= length)
+    above = rel[:, 2] - along * direction[2] > 0.0
+    shell = int(np.count_nonzero(run & (np.abs(radial - radius) < band)))
+    halo = int(np.count_nonzero(run & above & (radial > radius + band) & (radial < reach)))
+    return halo > _CROSSING_MAX_HALO * max(shell, 1)
+
+
+def _near_axis(pipe: LegacyPipe, xyz: np.ndarray, reach: float) -> np.ndarray:
+    """(N,) bool: points within ``reach`` of the axis of ``pipe`` along its run."""
+    start, end = np.asarray(pipe.start, dtype=np.float64), np.asarray(pipe.end, dtype=np.float64)
+    run = end - start
+    length = float(np.linalg.norm(run))
+    near = np.zeros(len(xyz), dtype=bool)
+    if length <= 0.0:
+        return near
+    direction = run / length
+    lo, hi = np.minimum(start, end) - reach, np.maximum(start, end) + reach
+    idx = np.flatnonzero(np.all((xyz >= lo) & (xyz <= hi), axis=1))
+    rel = xyz[idx] - start
+    along = rel @ direction
+    radial2 = np.einsum("ij,ij->i", rel, rel) - along * along
+    near[idx] = (along >= -reach) & (along <= length + reach) & (radial2 < reach * reach)
+    return near
+
+
+def _interpenetrate(a: LegacyPipe, b: LegacyPipe, noise: float) -> bool:
+    """Whether two fitted runs pass through each other by more than the scan noise."""
+    a0, b0 = np.asarray(a.start, dtype=np.float64), np.asarray(b.start, dtype=np.float64)
+    gap = _segment_distance(a0, np.asarray(a.end) - a0, b0, np.asarray(b.end) - b0)
+    return gap < float(a.radius + b.radius) - max(0.01, 2.0 * noise)
 
 
 def _bend_utilities(xyz: np.ndarray, det: _Detection, config: AnalysisConfig) -> list[Utility]:
@@ -936,6 +1123,37 @@ def _make_outline(
 # ---------------------------------------------------------------------------
 
 
+def _segment_distance(p: np.ndarray, d1: np.ndarray, q: np.ndarray, d2: np.ndarray) -> float:
+    """Shortest distance between the segments ``p + s d1`` and ``q + t d2``, ``s, t`` in [0, 1]."""
+    r = p - q
+    a, e, f = float(d1 @ d1), float(d2 @ d2), float(d2 @ r)
+    if a <= 1e-12 and e <= 1e-12:
+        return float(np.linalg.norm(r))
+    if a <= 1e-12:
+        s, t = 0.0, float(np.clip(f / e, 0.0, 1.0))
+    else:
+        c = float(d1 @ r)
+        if e <= 1e-12:
+            s, t = float(np.clip(-c / a, 0.0, 1.0)), 0.0
+        else:
+            b = float(d1 @ d2)
+            denom = a * e - b * b
+            s = float(np.clip((b * f - c * e) / denom, 0.0, 1.0)) if denom > 1e-12 * a * e else 0.0
+            t = (b * s + f) / e
+            if t < 0.0:
+                s, t = float(np.clip(-c / a, 0.0, 1.0)), 0.0
+            elif t > 1.0:
+                s, t = float(np.clip((b - c) / a, 0.0, 1.0)), 1.0
+    return float(np.linalg.norm(p + s * d1 - q - t * d2))
+
+
+def _clearance(a: Utility, b: Utility) -> float:
+    """Gap (m) between the surfaces of two pipes where their visible runs come closest."""
+    da, db = a.visible_length * a.direction, b.visible_length * b.direction
+    gap = _segment_distance(a.axis_point - 0.5 * da, da, b.axis_point - 0.5 * db, db)
+    return gap - a.radius - b.radius
+
+
 def _run_qa(
     geom: TrenchGeometry,
     utilities: list[Utility],
@@ -1149,7 +1367,7 @@ def _run_qa(
 
     for i, u1 in enumerate(utilities):
         for u2 in utilities[i + 1 :]:
-            gap = float(np.linalg.norm(u1.axis_point - u2.axis_point)) - u1.radius - u2.radius
+            gap = _clearance(u1, u2)
             add(
                 f"utility.{u1.id}-{u2.id}.clearance",
                 f"{u1.id}–{u2.id} clearance",

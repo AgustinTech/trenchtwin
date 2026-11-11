@@ -15,6 +15,8 @@ from trenchtwin.core._legacy.pipes import (
     _residuals,
     detect_pipes,
 )
+from trenchtwin.core._pipeline import _clearance
+from trenchtwin.model import Status, Utility
 from trenchtwin.synthetic import generate_trench
 
 DN110, DN160 = 0.055, 0.080
@@ -447,3 +449,122 @@ def test_utility_labels_cover_the_pipe_surface_not_material_inside_or_against_it
     assert np.mean(result.labels[: len(cloud.xyz)] == Label.UTILITY) > 0.5 * np.mean(
         analyze(cloud).labels == Label.UTILITY
     )
+
+
+@pytest.mark.parametrize(
+    ("angle", "radius", "lift"),
+    [(90.0, DN110, 0.7), (70.0, DN110, 0.6), (90.0, DN160, 0.0), (60.0, DN160, 0.3)],
+    ids=["DN110@90-hanging", "DN110@70-hanging", "DN160@90-on-floor", "DN160@60"],
+)
+def test_pipe_crossing_the_trench_is_found_with_its_size_angle_and_cover(angle, radius, lift):
+    """An existing pipe crossing the excavation at 55-90 deg was never fitted: the search
+    follows the trench axis to +-35 deg. The harness scenes std_05_cross (a DN110 at 70 deg,
+    0.6 m above the floor) and str_hanging (at 90 deg, 0.7 m) were missed."""
+    depth = 1.2
+    cloud, _ = shaped_trench(
+        length=6.0,
+        width=1.1,
+        depth=depth,
+        pipes=((radius, 0.0, -lift, angle),),
+        density=2500.0,
+        noise=0.006,
+        yaw_deg=-63.0,
+        seed=4,
+    )
+    utilities = analyze(cloud).utilities
+    assert len(utilities) == 1
+    pipe = utilities[0]
+    assert pipe.diameter_mm == pytest.approx(2000 * radius, abs=4.0)
+    assert pipe.crossing_angle_deg == pytest.approx(angle, abs=1.5)
+    assert pipe.cover == pytest.approx(depth - lift - 2 * radius, abs=0.01)
+
+
+def _utility(point, direction, radius, length):
+    d = np.asarray(direction, dtype=np.float64)
+    return Utility(
+        id="U",
+        kind="pipe",
+        axis_point=np.asarray(point, dtype=np.float64),
+        direction=d / np.linalg.norm(d),
+        radius=radius,
+        cover=1.0,
+        station=0.0,
+        crossing_angle_deg=0.0,
+        visible_length=length,
+        inliers=500,
+        rmse=0.004,
+        confidence=1.0,
+    )
+
+
+def test_clearance_is_the_gap_where_two_pipes_come_closest():
+    """It was taken between the midpoints: a DN110 crossing 0.12 m above a DN160 that lies
+    0.30 m off the centre line read 0.26 m, which passes the 0.20 m minimum."""
+    along = _utility((0.0, -0.30, 0.08), (1.0, 0.0, 0.0), DN160, 6.0)
+    crossing = _utility((0.0, 0.0, 0.335), (0.0, 1.0, 0.0), DN110, 1.1)
+    assert _clearance(along, crossing) == pytest.approx(0.12, abs=1e-9)
+    # parallel runs side by side: the gap between their surfaces
+    beside = _utility((0.5, 0.10, 0.08), (1.0, 0.0, 0.0), DN110, 2.0)
+    assert _clearance(along, beside) == pytest.approx(0.40 - DN160 - DN110, abs=1e-9)
+    # runs that do not overlap along their axes: the gap between their ends
+    ahead = _utility((5.0, -0.30, 0.08), (1.0, 0.0, 0.0), DN160, 2.0)
+    assert _clearance(along, ahead) == pytest.approx(1.0 - 2 * DN160, abs=1e-9)
+
+
+def test_pipe_crossing_above_one_along_the_floor_gives_both_and_their_true_clearance():
+    """Both runs of a str_hanging-like scene, and the clearance where they cross."""
+    cloud, _ = shaped_trench(
+        length=6.0,
+        width=1.1,
+        depth=1.2,
+        pipes=((DN160, -0.30, 0.0), (DN110, 0.0, -0.28, 90.0)),
+        density=2500.0,
+        noise=0.006,
+        yaw_deg=-63.0,
+        seed=5,
+    )
+    result = analyze(cloud)
+    assert sorted(u.diameter_mm for u in result.utilities) == pytest.approx([110, 160], abs=4.0)
+    check = next(c for c in result.qa if c.id.endswith(".clearance"))
+    assert check.value == pytest.approx(0.12, abs=0.015)
+    assert check.status != Status.PASS
+
+
+def test_large_pipe_crossing_between_the_two_searches_gives_no_wrong_pipe():
+    """A DN315 crossing a 0.65 m trench at 45 deg lies beyond both searches (35 deg about the
+    axis and about the cross direction). The cross search reported two pieces of it as a
+    184 mm and a 200 mm pipe at 80-90 deg. Whatever is reported must be the pipe itself."""
+    cloud, _ = shaped_trench(
+        length=6.0,
+        width=0.6487,
+        depth=1.1989,
+        floor_slope=0.03,
+        pipes=((0.1575, 0.0, 0.0, 45.0),),
+        density=2500.0,
+        noise=0.00456,
+        yaw_deg=130.009,
+        seed=159,
+    )
+    for pipe in analyze(cloud).utilities:
+        assert pipe.diameter_mm == pytest.approx(315.0, abs=10.0)
+        assert pipe.crossing_angle_deg == pytest.approx(45.0, abs=3.0)
+
+
+def test_pipe_lying_across_the_floor_at_a_step_gives_no_wrong_size():
+    """A DN110 lying across the floor 13 cm from a 0.2 m step (12 mm noise) was reported as a
+    148 mm pipe by the cross search, without a warning: the step's face and edge join its
+    arc. Whatever is reported must have the pipe's size."""
+    cloud, _ = shaped_trench(
+        length=7.0,
+        width=1.5397611951325811,
+        depth=1.1496055765932933,
+        floor_step=0.2,
+        floor_step_at=-0.1291996628583414,
+        pipes=((DN110, 0.0, 0.0, 75.0),),
+        density=2500.0,
+        noise=0.01173836365562626,
+        yaw_deg=51.56076959828541,
+        seed=533,
+    )
+    for pipe in analyze(cloud).utilities:
+        assert pipe.diameter_mm == pytest.approx(110.0, abs=10.0)
