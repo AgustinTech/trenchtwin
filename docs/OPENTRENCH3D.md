@@ -32,18 +32,22 @@ The entries below are relative to `OpenTrench3D/OpenTrench3D/` in the Kaggle arc
 | Test capture | Utility points | TrenchTwin precision / recall / IoU | CPU baseline precision / recall / IoU |
 |---|---:|---|---|
 | Heating Area 2 | 223,885 | — / 0.00% / 0.00% | 27.86% / 67.96% / 24.63% |
-| Water Area 4 | 125,683 | 99.90% / 11.71% / 11.71% | 25.53% / 50.30% / 20.39% |
+| Water Area 4 | 125,683 | 98.62% / 44.17% / 43.90% | 25.53% / 50.30% / 20.39% |
 | Water Area 5 | 128,943 | — / 0.00% / 0.00% | 29.48% / 69.67% / 26.13% |
-| Pooled counts | 478,511 | 99.90% / 3.08% / 3.08% | 27.78% / 63.78% / 24.00% |
+| Pooled counts | 478,511 | 98.62% / 11.60% / 11.58% | 27.78% / 63.78% / 24.00% |
 
-TrenchTwin recovered one run in Water Area 4, skipped fitting in Heating Area 2 and found no
+TrenchTwin recovered three runs in Water Area 4, skipped fitting in Heating Area 2 and found no
 supported run in Water Area 5. Dashes denote undefined precision with zero positive predictions.
-TrenchTwin matched 14,717 utility points with 14 false positives. The CPU baseline matched 305,206
+TrenchTwin matched 55,512 utility points with 778 false positives. Before the per-wall geometry
+engine was merged it recovered one of those runs (14,717 points, 14 false positives). The merged
+straight-pipe search rejects a cylinder with a 10 cm or wider core that encloses observed points
+(over 2% of its surface count) and labels only the pipe's surface layer. Both rules were set after
+inspecting Water Areas 1 and 4, so neither capture is held out for them. The CPU baseline matched 305,206
 utility points with 793,308 false positives. The CPU baseline stays in the research script. It
 produces candidate points and has no cylinder fitting or geometry export.
 
-On the ARM64 Mac, TrenchTwin's median analysis times were 161, 120 and 90 ms over nine runs
-per scan. The CPU baseline took 0.43–0.64 s per scan for one run of feature extraction and inference.
+On the ARM64 Mac, TrenchTwin's median analysis times were 220, 290 and 136 ms over three runs
+per scan (161, 120 and 90 ms before the merge). The CPU baseline took 0.43–0.64 s per scan for one run of feature extraction and inference.
 The timings exclude reading and writing PLY files.
 
 ## Reproduce
@@ -126,6 +130,11 @@ The REST API and engineering exports use the standard analysis.
 | Water Area 5 | 17,313 / 615 | 17,871 / 305 |
 | Water Area 2 (previous holdout, now development) | 0 / 0 | 3,852 / 0 |
 | Water Area 1 (new holdout) | 0 / 0 | 17,153 / 23 |
+
+After the per-wall geometry engine was merged, the standard analysis fits one run in Water Area 2
+(9,939 / 132 points), so the guided search is no longer attempted there. The other guided results
+stay within 0.3% of the table: 39,118 / 112 in Heating Area 2, 17,871 / 305 in Water Area 5 and
+17,432 / 23 in Water Area 1.
 
 Water Area 1 was selected before scoring as the first numbered file below 75 MB in that area.
 Its archive entry is `Water_Area_1/Area_1_Site_01.ply` under the same prefix as above. SHA-256

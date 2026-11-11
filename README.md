@@ -90,9 +90,18 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
 - On a floor undulating by ±1.5–5 cm along the trench (4–12 mm scan noise, 156 scenes), a
   pipe's diameter was up to 1 cm off in trenches 0.5 m or wider and up to 2.2 cm in narrower
   ones. No warning says so.
-- The floor is sampled every 0.25 m along the axis, and a station whose window straddles a
-  step in the floor takes the lower level. A floor stepping down by about 20 cm read up to
-  9 mm too deep on average (24 scenes with 6–22 cm steps).
+- The floor is sampled every 0.25 m along the axis. One step in the floor, vertical or a ramp
+  up to 1 m long, is modelled when it is 10 cm or more, both levels are seen over a metre each
+  and the foot of the walls agrees with them. On 40 scenes with 0.15–0.45 m steps and 12 with
+  0.3–0.45 m ramps over 0.15–0.8 m (6 mm noise, no pipes), mean depth was within 0.4 mm and
+  4.5 mm, and no pipe was reported. A smaller step, a second step, or a step without the wall
+  foot in view is sampled at the stations; a station whose window straddles it takes the
+  lower level.
+- A pipe 0.5–4 cm from a wall in a 10–13 mm noise scan makes the bottom width read about 2 mm
+  narrow (up to 5 mm, 48 scenes). A pipe within about 1 cm of a wall was missed in 10 of 72
+  scenes whose scan also held the wall directly behind it; no warning says so.
+- A floor falling 14% across the trench next to a wall battered 17° read 2 cm too deep
+  (one scene; cross-falls up to 12% next to vertical walls stay within about 6 mm).
 - Depth is measured from a plane fitted to the ground around the opening. Where the ground
   rises and falls by decimetres, the depth to the rim at the centre line differs from it by
   up to 3 cm (±10 cm relief).
