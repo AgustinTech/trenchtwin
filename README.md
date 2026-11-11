@@ -75,14 +75,18 @@ independent field measurements has yet to be established.
 
 Accuracy has been measured on synthetic scenes only, not yet on real phone scans.
 
-- Pipes are fitted when they cross the trench axis at up to 35° or at 55–90°. A second search
-  runs across the trench for crossing pipes, hanging or on the floor. Its rules were set on 60
-  synthetic scenes (DN110–DN315, 4–12 mm noise), where it found 42 of 42 pipes crossing at
-  60–90° (diameter within 5.5 mm, cover within 3 mm) and 4 of 7 at 55°. On 70 further scenes
-  (with along-trench pipes, battered walls, wavy and stepped floors, 3–15 mm noise) it found 47
-  of 55 crossing pipes and added no wrong pipe. Crossings at 35–55° are not reported, nor is a
-  crossing pipe lying against a floor step, and no warning says so. The search adds up to
-  0.17 s on the OpenTrench3D scans.
+- Pipes are fitted at any angle to the trench axis. The along-axis search reaches 35°; a
+  second search runs across the trench (55–90°) and two more with their axis at 45° either
+  side (35–55°), for crossing pipes hanging or on the floor. The rules of the one across were
+  set on 60 synthetic scenes (DN110–DN315, 4–12 mm noise), where it found 42 of 42 pipes
+  crossing at 60–90° (diameter within 5.5 mm, cover within 3 mm) and 4 of 7 at 55°. On 70
+  further scenes (with along-trench pipes, battered walls, wavy and stepped floors, 3–15 mm
+  noise) it found 47 of 55 crossing pipes and added no wrong pipe. Of 20 pipes crossing at
+  35–55° (DN110–DN315, 6 mm noise) 3 were found before the 45° searches and 20 with them
+  (diameter within 5 mm, angle within 0.1°); on 70 held-out scenes with pipes at 5–90° they
+  added 2 found pipes and no wrong one. A crossing pipe lying against a floor step is not
+  reported, and no warning says so. The search across adds up to 0.17 s on the OpenTrench3D
+  scans, the 45° searches 0.07–0.22 s more, and they found nothing more there.
 - When the scan noise is over a quarter of a pipe's radius (small ducts in a noisy scan), its
   diameter and cover may be a few centimetres off. The analysis warns about it.
 - A duct whose radius is under about 2.5 times the scan noise (DN50 at 10 mm noise, DN80 at

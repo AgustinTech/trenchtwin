@@ -479,6 +479,32 @@ def test_pipe_crossing_the_trench_is_found_with_its_size_angle_and_cover(angle, 
     assert pipe.cover == pytest.approx(depth - lift - 2 * radius, abs=0.01)
 
 
+@pytest.mark.parametrize(
+    ("angle", "radius", "lift"),
+    [(40.0, DN110, 0.0), (45.0, DN160, 0.5), (50.0, 0.1575, 0.3)],
+    ids=["DN110@40-on-floor", "DN160@45-hanging", "DN315@50"],
+)
+def test_pipe_crossing_the_trench_diagonally_is_found_with_its_size_angle_and_cover(
+    angle, radius, lift
+):
+    """A pipe crossing at 35-55 deg was in neither search: the along-axis one reaches 35 deg,
+    the one across the trench 55 deg. 3 of 20 such pipes (DN110-DN315) were found."""
+    depth = 1.4
+    cloud, _ = shaped_trench(
+        width=1.1,
+        depth=depth,
+        pipes=((radius, 0.0, -lift, angle),),
+        density=2500.0,
+        noise=0.006,
+        yaw_deg=-63.0,
+        seed=48,
+    )
+    (pipe,) = analyze(cloud).utilities
+    assert pipe.diameter_mm == pytest.approx(2000 * radius, abs=5.0)
+    assert pipe.crossing_angle_deg == pytest.approx(angle, abs=1.0)
+    assert pipe.cover == pytest.approx(depth - lift - 2 * radius, abs=0.01)
+
+
 def _utility(point, direction, radius, length):
     d = np.asarray(direction, dtype=np.float64)
     return Utility(

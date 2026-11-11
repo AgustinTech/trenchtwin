@@ -89,6 +89,8 @@ _MAX_WALL_INSET = 0.05
 #: line (a rough floor deviates from the line by a few centimetres).
 _PIPE_FLOOR_WINDOW = 0.04
 _CROSSING_MIN_DEG = 45.0  # crossing-search runs nearer the axis belong to the along-axis search
+_DIAGONAL_DEG = 45.0  # axis of the searches between the two, either side of the trench axis
+_DIAGONAL_ANGLES = (30.0, 60.0)  # crossing angles (deg) those searches report
 _CROSSING_MIN_SPAN = 0.8  # fraction of the wall-to-wall run a crossing pipe must be seen over
 _HALO_M = 0.10  # m, the space above a crossing run beside its surface
 _CROSSING_MAX_HALO = 0.25  # points there, as a fraction of the surface count, that reject it
@@ -713,6 +715,10 @@ def _detect_utilities(
 
     pipes = [pipe for pipe in pipes if not _encloses_material(pipe, xyz, det.noise)]
     pipes += _crossing_pipes(xyz, suv, in_trench, pipes, det, left, right, config, shape)
+    for side in (1.0, -1.0):  # pipes crossing at 35-55 deg, between the two searches above
+        pipes += _crossing_pipes(
+            xyz, suv, in_trench, pipes, det, left, right, config, shape, side * _DIAGONAL_DEG
+        )
     return _utilities_from_pipes(pipes, frame, length, det.ground)
 
 
@@ -726,14 +732,17 @@ def _crossing_pipes(
     right: WallLine,
     config: AnalysisConfig,
     shape: _FloorShape,
+    axis_deg: float = 90.0,
 ) -> list[LegacyPipe]:
-    """Pipes crossing the trench at 55-90 deg in plan, such as an existing utility that spans
-    the excavation.
+    """Pipes crossing the trench in plan, such as an existing utility that spans the
+    excavation: at 55-90 deg with the search axis across the trench (``axis_deg`` 90), at
+    35-55 deg with it at 45 deg either side of the trench axis.
 
-    The straight-pipe search fits pipes within 35 deg of its axis, so it runs a second time
-    with its axis across the trench, on the points the along-axis pipes leave unexplained. Its
-    centre line crosses the middle of the trench at the floor level most stations have; along
-    the trench the floor is given as its linear gradient. The heights are not shifted by the
+    The straight-pipe search fits pipes within 35 deg of its axis, so it runs again with its
+    axis at ``axis_deg`` to the trench axis, on the points the pipes found so far (``along``)
+    leave unexplained. Its centre line runs from wall to wall through the middle of the trench
+    at the floor level most stations have; across it the floor is given as its linear
+    gradient. The heights are not shifted by the
     floor's relief along the trench: a pipe lying across the floor reads as relief there, and
     shifting a crossing pipe's points by it would also bend its cross-section. Beyond a step
     of the floor, the search would take the other level for something standing on the floor,
@@ -769,21 +778,31 @@ def _crossing_pipes(
         return []
 
     width = float(left.a - right.a)
-    n_cl = max(2, round(width / 0.1) + 1)
+    cos_t, sin_t = math.cos(math.radians(axis_deg)), abs(math.sin(math.radians(axis_deg)))
+    n_cl = max(2, round(width / sin_t / 0.1) + 1)
     v_cl = np.linspace(float(right.a), float(left.a), n_cl)
-    centre_line = frame.from_frame(np.column_stack([np.zeros(n_cl), v_cl, np.zeros(n_cl)]))
-    centre_line[:, 2] = det.floor_z + level + shape.cross * (v_cl - shape.v_mid)
-    along_fall = det.floor_slope * np.asarray(frame.u, dtype=np.float64)[:2]
+    s_cl = v_cl * cos_t / sin_t * math.copysign(1.0, axis_deg)
+    centre_line = frame.from_frame(np.column_stack([s_cl, v_cl, np.zeros(n_cl)]))
+    centre_line[:, 2] = (
+        det.floor_z + level + det.floor_slope * s_cl + shape.cross * (v_cl - shape.v_mid)
+    )
+    # the floor's gradient across the centre line (along it, the centre line follows it)
+    u_xy, v_xy = (np.asarray(e, dtype=np.float64)[:2] for e in (frame.u, frame.v))
+    grad = det.floor_slope * u_xy + shape.cross * v_xy
+    line_xy = centre_line[-1, :2] - centre_line[0, :2]
+    line_xy /= np.linalg.norm(line_xy)
+    fall = grad - (grad @ line_xy) * line_xy
     trench = LegacyTrench(
         ground_z=det.ground_z_centre,
         floor_z=det.floor_z,
-        width=det.length,
-        length=width,
+        width=det.length * sin_t + width * abs(cos_t),
+        length=width / sin_t,
         centre_line=centre_line,
         mask=candidates,
         depth=det.ground_z_centre - det.floor_z,
-        floor_cross=(float(along_fall[0]), float(along_fall[1])),
+        floor_cross=(float(fall[0]), float(fall[1])),
     )
+    lo, hi = (_CROSSING_MIN_DEG, 90.0) if axis_deg == 90.0 else _DIAGONAL_ANGLES
     found = detect_pipes(
         LegacyCloud(points=xyz),
         trench,
@@ -796,7 +815,7 @@ def _crossing_pipes(
     kept: list[LegacyPipe] = []
     for crossing in found:
         angle = math.degrees(math.acos(min(abs(float(crossing.direction @ frame.u)), 1.0)))
-        if angle < _CROSSING_MIN_DEG:
+        if not lo <= angle <= hi:
             continue
         # a pipe that crosses the trench enters both walls: a run seen over part of the width
         # is a piece of something else (a large pipe at 35-55 deg came out as such pieces)
