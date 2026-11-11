@@ -49,3 +49,10 @@ Thumbs.db
 .claude/settings.local.json
 graphify-out/
 .code-review-graph/
+
+# Xcode / Swift (ios/)
+xcuserdata/
+DerivedData/
+.build/
+.swiftpm/
+*.xcresult
