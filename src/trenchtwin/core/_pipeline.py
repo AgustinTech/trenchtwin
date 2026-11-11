@@ -91,6 +91,10 @@ _PIPE_FLOOR_WINDOW = 0.04
 #: Largest share of a fitted cylinder's surface count observed inside it (an earth bank or a
 #: floor-wall corner fitted as a large pipe encloses material; a pipe is hollow to the scanner)
 _MAX_ENCLOSED = 0.02
+#: ... tested only where the cylinder's inner core is at least this wide (m, radius): a
+#: straight model departs from a pipe that bends with the floor or enters a wall obliquely by
+#: a few centimetres, and those departures must not reach the core
+_MIN_ENCLOSED_CORE = 0.10
 # m, largest bow shared by both walls before the straight axis is flagged
 _STRAIGHT_AXIS_TOL_M = 0.10
 
@@ -557,12 +561,14 @@ def _encloses_material(pipe: LegacyPipe, xyz: np.ndarray, noise: float) -> bool:
 
     Seen from outside, a pipe is a hollow shell. On OpenTrench3D scans, large cylinders fitted
     to earth banks enclosed 5-34 % of their shell count in points; every pipe of the synthetic
-    benchmark and every annotated pipe fit under 0.1 %. Too small a pipe for an inner core
-    clear of the noise is not tested.
+    benchmark and every annotated pipe fit under 0.1 %. A pipe whose inner core is narrower
+    than :data:`_MIN_ENCLOSED_CORE` is not tested: a DN110-160 that bends with a wavy floor, or
+    crosses the trench at 17-30 deg into the walls, left 3-31 % of its count inside its
+    straight model.
     """
     radius = float(pipe.radius)
     inner = radius - max(0.3 * radius, 3.0 * noise)
-    if inner <= 0.0:
+    if inner < _MIN_ENCLOSED_CORE:
         return False
     band = max(0.01, 2.5 * noise)
     start, end = np.asarray(pipe.start, dtype=np.float64), np.asarray(pipe.end, dtype=np.float64)
