@@ -13,10 +13,11 @@ import numpy as np
 from trenchtwin.api import _store
 
 _MAX_VERTICES = 400_000
+_MAX_FACES = 500_000
 
 
 def build_surface(scan_id: str, voxel_size: float = 0.008) -> tuple[Path, int, int]:
-    """Triangulate nearby samples in the scan's local frame with Open3D ball pivoting."""
+    """Mesh the scan's samples with Open3D screened Poisson, trimmed to the data."""
     if not math.isfinite(voxel_size) or voxel_size <= 0:
         raise ValueError("Voxel size must be finite and positive.")
     meta = _store.load_meta(scan_id) if _store.valid_id(scan_id) else None
@@ -36,17 +37,24 @@ def build_surface(scan_id: str, voxel_size: float = 0.008) -> tuple[Path, int, i
         sampled = points.voxel_down_sample(voxel_size)
     if len(sampled.points) < 20:
         raise ValueError("Too few samples at this voxel size.")
-    # Size the pivots from the actual sample spacing: a cloud sparser than the
-    # voxel would otherwise mesh as scattered triangles.
     spacing = max(voxel_size, float(np.median(sampled.compute_nearest_neighbor_distance())))
     sampled.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(radius=spacing * 4, max_nn=24))
     sampled.orient_normals_consistent_tangent_plane(12)
-    # Short pivots let discontinuities remain open rather than closing the excavation.
-    radii = o3d.utility.DoubleVector([spacing * 1.5, spacing * 2.3, spacing * 3.5])
-    mesh = o3d.geometry.TriangleMesh.create_from_point_cloud_ball_pivoting(sampled, radii)
-    # Ball pivoting leaves pinholes where samples are irregular; close those
-    # (up to 6 cm), which is far below the width of any excavation.
-    mesh = o3d.t.geometry.TriangleMesh.from_legacy(mesh).fill_holes(hole_size=0.06).to_legacy()
+    # Screened Poisson gives one continuous surface with interpolated colours (ball
+    # pivoting left pinholes wherever the samples were irregular). An octree cell near
+    # the sample spacing keeps the detail; depth 10 caps the size of the mesh.
+    extent = float(np.ptp(np.asarray(sampled.points), axis=0).max())
+    depth = min(10, max(6, math.ceil(math.log2(extent / spacing))))
+    # n_threads=1: the multithreaded solver aborted the process on a 250k-point scan.
+    mesh, _ = o3d.geometry.TriangleMesh.create_from_point_cloud_poisson(
+        sampled, depth=depth, n_threads=1
+    )
+    # Poisson closes every gap, including the open excavation and the space beyond the
+    # scan: drop the surface farther than four samples from the data.
+    gap = np.asarray(o3d.geometry.PointCloud(mesh.vertices).compute_point_cloud_distance(sampled))
+    mesh.remove_vertices_by_mask(gap > 4.0 * spacing)
+    if len(mesh.triangles) > _MAX_FACES:
+        mesh = mesh.simplify_quadric_decimation(_MAX_FACES)
     mesh.remove_degenerate_triangles()
     mesh.remove_duplicated_triangles()
     mesh.remove_unreferenced_vertices()

@@ -36,6 +36,10 @@ def test_surface_closes_a_scan_sampled_more_sparsely_than_the_voxel(
 
     mesh = o3d.io.read_triangle_mesh(str(path))
     assert faces > 0
-    # Voxel-sized pivots covered 17 % of it; the rest of the loss is the
-    # ragged outer edge of random samples (measured 95 %).
+    # Voxel-sized pivots covered 17 % of it.
     assert mesh.get_surface_area() > 0.93 * 4.0
+    # Watertight inside: only the outer rim stays open, no pinholes that read as dots.
+    tris = np.asarray(mesh.triangles)
+    edges = np.sort(np.concatenate([tris[:, [0, 1]], tris[:, [1, 2]], tris[:, [2, 0]]]), axis=1)
+    _, uses = np.unique(edges, axis=0, return_counts=True)
+    assert (uses == 1).mean() < 0.01
