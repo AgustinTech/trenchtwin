@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 
 import {
   buildScreenIndex, criticalStep, dampingForDt, easeInOutCubic, fitDistance, fitTarget, fromOrbit, homeDirection, occlusionFov,
-  pickPipeAlongRay, pipeViewDirection, pointSizePx, raySegmentDistance, revealTimeline, shortestAngle, nearestInIndex,
+  pickPipeAlongRay, pipeViewDirection, pointSizePx, releaseSweep, raySegmentDistance, revealTimeline, shortestAngle, nearestInIndex,
   spanProgress, springOmega, surfaceSweep, SURFACE_SWEEP_MS, sweepEase, toOrbit, topDirection, viewBasis, worldPerPixel,
 } from '../../src/trenchtwin/viewer/js/scenemath.js';
 
@@ -324,4 +324,24 @@ test('sweepEase: 0 → 1, monotonic, never stops dead in the middle', () => {
   }
   assert.ok(sweepEase(0.1) > 0.06, 'the front is moving early on');
   assert.ok(sweepEase(0.5) > 0.49 && sweepEase(0.5) < 0.51, 'symmetric');
+});
+
+test('releaseSweep carries the front velocity into the interruption and fades the highlight to zero', () => {
+  const t = 900;
+  const [f0, s0] = surfaceSweep(t);
+  const [r0, rs0] = releaseSweep(t, 0);
+  assert.equal(r0, f0);
+  assert.equal(rs0, s0);
+  // Same speed one millisecond on: no stop, no jump.
+  const live = surfaceSweep(t + 1)[0] - f0;
+  const released = releaseSweep(t, 1)[0] - r0;
+  assert.ok(Math.abs(released - live) < 0.02 * live, `${released} vs ${live}`);
+  // The front coasts forward, never backwards, and the highlight ends at 0.
+  let prev = r0;
+  for (let ms = 0; ms <= 1000; ms += 8) {
+    const [f, s] = releaseSweep(t, ms);
+    assert.ok(f >= prev - 1e-12 && s >= 0 && s <= 1);
+    prev = f;
+  }
+  assert.ok(releaseSweep(t, 1000)[1] < 0.01);
 });

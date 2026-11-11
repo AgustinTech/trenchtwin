@@ -15,7 +15,7 @@ import { CameraRig } from './camera.js';
 import { TOKENS } from './motion.js';
 import {
   buildScreenIndex, criticalStep, easeInOutCubic, fitDistance, fitTarget, homeDirection, nearestInIndex, occlusionFov,
-  pickPipeAlongRay, pipeViewDirection, revealTimeline, spanProgress, springOmega, surfaceSweep, SURFACE_SWEEP_MS,
+  pickPipeAlongRay, pipeViewDirection, releaseSweep, revealTimeline, spanProgress, springOmega, surfaceSweep, SURFACE_SWEEP_MS,
   sweepEase, toOrbit, topDirection, worldPerPixel,
 } from './scenemath.js';
 
@@ -1119,9 +1119,10 @@ export class TrenchScene {
     if (r.surface) {
       const sweep = this.content.surfaceSweep.value;
       if (r.release) {
-        const progress = spanProgress([0, TOKENS.fade * 1000], now - r.release.start);
-        if (progress === 1) { this.finishReveal(); return false; }
-        sweep.y = r.release.strength * (1 - easeInOutCubic(progress));
+        const since = now - r.release.start;
+        const [front, strength] = releaseSweep(r.release.t, since);
+        if (strength < 0.002) { this.finishReveal(); return false; }
+        sweep.set(front, strength);
       } else {
         if (t >= SURFACE_SWEEP_MS) { this.finishReveal(); return false; }
         sweep.set(...surfaceSweep(t));
@@ -1166,9 +1167,9 @@ export class TrenchScene {
     const r = this.revealAnim;
     if (!r?.surface || this.reduced) { this.finishReveal(); return; }
     if (r.release) return;
-    const strength = this.content.surfaceSweep.value.y;
-    if (!strength) { this.finishReveal(); return; }
-    r.release = { start: performance.now(), strength };
+    const start = performance.now();
+    if (!this.content.surfaceSweep.value.y) { this.finishReveal(); return; }
+    r.release = { start, t: Math.min(start - r.t0, SURFACE_SWEEP_MS) };
     this.requestRender();
   }
 

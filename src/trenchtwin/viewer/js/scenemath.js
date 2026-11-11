@@ -303,6 +303,24 @@ export function criticalStep(x, v, target, omega, dt) {
   return [target + (e + c * dt) * decay, (v - w * c * dt) * decay];
 }
 
+/**
+ * The sweep interrupted `sinceMs` after it was at `t`: the front keeps its
+ * speed and coasts to rest on a critically damped spring (no stop, no
+ * overshoot) while the highlight fades out on the same spring, from its own
+ * velocity. Returns [front, strength].
+ */
+export function releaseSweep(t, sinceMs, omega = springOmega(0.35)) {
+  const [front, strength] = surfaceSweep(t);
+  const [frontAhead, strengthAhead] = surfaceSweep(t + 1);
+  const dt = Math.max(sinceMs, 0) / 1000;
+  // Per-second velocities of the live sweep at the moment of release.
+  const vFront = (frontAhead - front) * 1000;
+  const vStrength = (strengthAhead - strength) * 1000;
+  const [x] = criticalStep(front, vFront, front + vFront / omega, omega, dt);
+  const [s] = criticalStep(strength, vStrength, 0, omega, dt);
+  return [x, Math.min(Math.max(s, 0), 1)];
+}
+
 // ── screen-space point index (picking and hover snapping) ───────────────────
 
 /**
