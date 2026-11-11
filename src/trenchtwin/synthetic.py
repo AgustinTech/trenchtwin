@@ -344,7 +344,47 @@ def generate_trench_labeled(
         "ground_normal": rot @ (np.array([-gu, -gv, 1.0]) / plan_to_surface),
         "n_outliers": n_out,
     }
-    return PointCloud(xyz=world), lab, truth
+    rgb = _soil_colours(local, lab, gu, gv, seed)
+    return PointCloud(xyz=world, rgb=rgb), lab, truth
+
+
+_TOPSOIL = np.array([92.0, 72.0, 52.0])
+_SUBSOIL = np.array([158.0, 124.0, 84.0])
+_SURFACE = np.array([118.0, 104.0, 86.0])
+_SAND = np.array([198.0, 176.0, 132.0])
+# Service colours of common pipes: sewer (orange), water (blue), telecom (green), gas (yellow).
+_PIPE_COLOURS = np.array(
+    [[214.0, 104.0, 44.0], [46.0, 98.0, 176.0], [64.0, 140.0, 72.0], [222.0, 184.0, 48.0]]
+)
+
+
+def _soil_colours(
+    local: np.ndarray, lab: np.ndarray, gu: float, gv: float, seed: int
+) -> np.ndarray:
+    """Photo-like RGB for a synthetic scene, from its labels and trench-frame positions.
+
+    Layered soil on the walls (dark topsoil over lighter subsoil), sand bedding on the
+    floor and service colours on the pipes, with seamless mottling and grain. A separate
+    random stream keeps the geometry identical to the uncoloured scene. The analysis
+    never reads RGB, so colours cannot leak the labels into it.
+    """
+    u, v, z = local.T
+    below = gu * u + gv * v - z  # depth under the local ground surface
+    topsoil = np.clip((below - 0.3) / 0.15, 0.0, 1.0)[:, None]
+    base = np.where(lab[:, None] == LABEL_WALL, _TOPSOIL + topsoil * (_SUBSOIL - _TOPSOIL), 128.0)
+    base[lab == LABEL_WALL] += 8.0 * np.sin(23.0 * below[lab == LABEL_WALL])[:, None]
+    base[lab == LABEL_GROUND] = _SURFACE
+    base[lab == LABEL_FLOOR] = _SAND
+    pipe = lab >= LABEL_PIPE_BASE
+    base[pipe] = _PIPE_COLOURS[(lab[pipe] - LABEL_PIPE_BASE) % len(_PIPE_COLOURS)]
+
+    rng = np.random.default_rng([seed, 0x5011])
+    mottle = np.sin(1.7 * u + 0.6 * v + 2.1 * z) * np.sin(0.9 * u - 1.3 * z + 0.4)
+    mottle += 0.5 * np.sin(4.3 * u + 3.1 * v - 2.7 * z)
+    grain = np.where(pipe, 4.0, 9.0) * rng.standard_normal(len(lab))
+    rgb = base * (1.0 + 0.06 * mottle)[:, None] + grain[:, None]
+    rgb += 3.0 * rng.standard_normal((len(lab), 3))
+    return np.clip(np.rint(rgb), 0, 255).astype(np.uint8)
 
 
 def generate_trench(
