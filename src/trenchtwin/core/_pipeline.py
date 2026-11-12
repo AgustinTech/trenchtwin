@@ -101,6 +101,10 @@ _MAX_ENCLOSED = 0.02
 _MIN_ENCLOSED_CORE = 0.10
 # m, largest bow shared by both walls before the straight axis is flagged
 _STRAIGHT_AXIS_TOL_M = 0.10
+#: Largest share of the trench opening seen covered at ground level before the scan is taken
+#: for something other than an open trench (see :func:`_covered_opening`)
+_MAX_COVERED_OPENING = 0.5
+_COVER_CELL = 0.05  # m, the plan cells the cover of the opening is counted in
 
 
 class AnalysisError(ValueError):
@@ -558,6 +562,36 @@ def _footprint_conflict(
     if shift_a * shift_b > 0 and min(abs(shift_a), abs(shift_b)) > max(0.15, 0.30 * width):
         return "The below-ground footprint bends away from the fitted straight axis."
     return None
+
+
+def _covered_opening(
+    suv: np.ndarray,
+    ground: GroundModel,
+    left: WallLine,
+    right: WallLine,
+    length: float,
+    floor_h0: float,
+    noise: float,
+) -> float:
+    """Share of the trench opening seen covered at ground level (a ceiling, lid or plate).
+
+    An open trench is seen through its opening, which holds no surface at the ground's level.
+    Counted over the inner 80 % of the opening (between the walls at the floor and at the
+    ground, whichever is narrower), in plan cells of :data:`_COVER_CELL`, as the share of the
+    cells holding points that hold some within ``max(0.05, 3 noise)`` of the ground. On the 7
+    OpenTrench3D scans it was at most 16 %, on 315 independent synthetic scenes 0; on an
+    indoor phone scan taken for a 2.5 m deep trench (the ceiling for its ground) it was 100 %.
+    """
+    lo = max(float(right.at(floor_h0)), float(right.at(0.0)))
+    hi = min(float(left.at(floor_h0)), float(left.at(0.0)))
+    half = 0.4 * (hi - lo)
+    u, v, h = suv.T
+    inner = (np.abs(u) < 0.4 * length) & (np.abs(v - 0.5 * (lo + hi)) < half)
+    if half <= 0.0 or not inner.any():
+        return 0.0
+    near = np.abs(h[inner] - ground.at(u[inner], v[inner])) < max(0.05, 3.0 * noise)
+    cells = np.floor(suv[inner, :2] / _COVER_CELL).astype(np.int64)
+    return len(np.unique(cells[near], axis=0)) / len(np.unique(cells, axis=0))
 
 
 def _encloses_material(pipe: LegacyPipe, xyz: np.ndarray, noise: float) -> bool:
@@ -1159,8 +1193,9 @@ def _run_qa(
     utilities: list[Utility],
     cs: CloudSummary,
     cfg: QAConfig,
-    utilities_skipped: bool = False,
+    utilities_skipped: str | None = None,
 ) -> list[QACheck]:
+    """QA checks; ``utilities_skipped`` is why the pipe search did not run, if it did not."""
     checks: list[QACheck] = []
 
     def _st(fail_cond: bool, warn_cond: bool = False) -> Status:
@@ -1331,7 +1366,7 @@ def _run_qa(
             "informational",
             "",
             Status.WARN,
-            "Pipe fitting was skipped because the scan did not support a single straight trench.",
+            f"Pipe fitting was skipped because the scan {utilities_skipped}.",
         )
     elif not utilities:
         add(
@@ -1506,7 +1541,12 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
 
     # Utilities run BEFORE the floor: the pipe neighbourhoods are excluded from the floor
     # points, so a pipe lying on the floor cannot lift the floor level (and depth/volume).
-    if footprint_conflict is None:
+    # Under a lid the scan is no open trench and no pipes are searched: an indoor scan passed
+    # for a 2.5 m deep trench, and two pipes were fitted to things on the room's floor.
+    covered = _covered_opening(suv, gm, left, right, length, floor_h0, det.noise)
+    if covered > _MAX_COVERED_OPENING:
+        utilities = []
+    elif footprint_conflict is None:
         utilities = _detect_utilities(xyz, suv, det, left, right, config, shape)
     else:
         utilities = _bend_utilities(xyz, det, config)
@@ -1617,9 +1657,26 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     cloud_summary = _cloud_summary(cloud, n_used)
     t1 = _tick("cloud_summary", t1)
 
-    qa = _run_qa(
-        geom, utilities, cloud_summary, config.qa, footprint_conflict is not None and not utilities
-    )
+    skipped = None
+    if covered > _MAX_COVERED_OPENING:
+        skipped = "did not show an open trench"
+    elif footprint_conflict is not None and not utilities:
+        skipped = "did not support a single straight trench"
+    qa = _run_qa(geom, utilities, cloud_summary, config.qa, skipped)
+    if covered > _MAX_COVERED_OPENING:
+        qa.append(
+            QACheck(
+                "geometry.open_top",
+                "Open trench",
+                Status.FAIL,
+                100.0 * covered,
+                f"≤ {100 * _MAX_COVERED_OPENING:.0f} % of the opening covered",
+                "%",
+                "Points cover the trench opening at ground level (a ceiling, lid or plate), so "
+                "the scan does not show an open trench. Treat the geometry and dimensions as "
+                "unverified.",
+            )
+        )
     if footprint_conflict is not None:
         qa.append(
             QACheck(

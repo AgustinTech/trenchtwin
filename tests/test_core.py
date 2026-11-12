@@ -90,6 +90,42 @@ def test_empty_trench_does_not_certify_utility_completeness():
     assert check.status == Status.WARN
 
 
+def _with_cover(cloud: PointCloud, truth: dict, share: float, seed: int) -> PointCloud:
+    """The scan plus a surface on the ground plane over ``share`` of the trench opening's
+    length (a ceiling, lid or plate), scanned as densely as the rest."""
+    rng = np.random.default_rng(seed)
+    n = int(1500 * share * truth["length"] * truth["width"])
+    u = rng.uniform(-truth["length"] / 2, (share - 0.5) * truth["length"], n)
+    v = rng.uniform(-truth["width"] / 2, truth["width"] / 2, n)
+    lid = truth["centre"] + np.outer(u, truth["axis"]) + np.outer(v, truth["lateral"])
+    normal = truth["ground_normal"]
+    lid[:, 2] -= (lid - truth["centre"]) @ normal / normal[2]
+    return PointCloud(xyz=np.vstack([cloud.xyz, lid + rng.normal(0.0, 0.003, lid.shape)]))
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+def test_a_trench_under_a_lid_is_not_searched_for_pipes(seed):
+    # A room scanned indoors passed for a 2.5 m deep trench (its ceiling for the ground) and two
+    # pipes were fitted to things on its floor: what is seen under a lid is no open trench.
+    cloud, truth = generate_trench(
+        length=5.0, width=1.0, depth=1.5, density=1500, tilt_deg=2.0, yaw_deg=30.0, seed=seed
+    )
+    result = analyze(_with_cover(cloud, truth, 1.0, seed))
+    checks = {check.id: check for check in result.qa}
+    assert result.utilities == []
+    assert result.pipe_fitting_skipped
+    assert checks["geometry.open_top"].status == Status.FAIL
+
+
+def test_a_plate_over_a_quarter_of_the_opening_does_not_stop_the_pipe_search():
+    cloud, truth = generate_trench(
+        length=5.0, width=1.0, depth=1.5, density=1500, tilt_deg=2.0, yaw_deg=30.0, seed=2
+    )
+    result = analyze(_with_cover(cloud, truth, 0.25, 2))
+    assert [pipe.diameter_mm for pipe in result.utilities] == pytest.approx([110], abs=5)
+    assert "geometry.open_top" not in {check.id for check in result.qa}
+
+
 def test_straight_pipe_labels_stop_at_the_observed_run():
     cloud, reference, truth = generate_trench_labeled(
         length=6.0, density=1800, yaw_deg=42, noise_std=0.003, seed=31
