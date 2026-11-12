@@ -111,7 +111,11 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   lower level.
   On 70 held-out scenes with 0.16–0.4 m steps (DN110–DN315 along the trench, pipes crossing
   above them at 60–90°, empty trenches; 0–15° walls, 3–15 mm noise) all 81 pipes were found,
-  diameter within 6 mm (mean 1.5 mm), and no wrong pipe was reported.
+  diameter within 6 mm (mean 1.6 mm), and no wrong pipe was reported. On 70 more such scenes
+  91 of 92 pipes were found (within 5 mm) and no wrong pipe; the one missed is a DN315 crossing
+  at 60° against the step. Before a level seen beside one wall only counted for a step, two
+  pipes side by side that hid half the floor left the step unmodelled there: 89 were found,
+  one 12 mm off, with one wrong pipe.
 - A pipe 0.5–4 cm from a wall in a 10–13 mm noise scan makes the bottom width read about 2 mm
   narrow (up to 5 mm, 48 scenes). A pipe within about 1 cm of a wall was missed in 10 of 72
   scenes whose scan also held the wall directly behind it; no warning says so. Of 108 DN110
