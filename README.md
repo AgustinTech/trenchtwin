@@ -11,7 +11,7 @@ Portfolio project for [sizeless.de](https://sizeless.de): smartphone-LiDAR trenc
 - **Georeferencing** — places a local phone scan in a projected CRS from a few control points (CSV): 2D similarity fit with per-point residuals, leave-one-out check residuals and outlier detection; see [docs/GEOREFERENCING.md](docs/GEOREFERENCING.md).
 - **Exports** — self-contained HTML report, JSON, GeoJSON (WGS84 via pyproj), DXF R2000, CSV (sections, profile, utilities), classified LAS/LAZ/PLY.
 - **REST API** — FastAPI, background analysis, binary point buffer for the viewer, all exports as downloads.
-- **3D viewer** — three.js web viewer (offline, phone-width layout, keyboard accessible): trench outline and pipe overlays, snapping two-point measure tool, cross-section at any station, QA panel, drag-and-drop upload with progress, export downloads; see [docs/viewer.md](docs/viewer.md).
+- **3D viewer** — three.js web viewer (offline, phone-width layout, keyboard accessible): trench outline and pipe overlays, snapping two-point measure tool, cross-section at any station, QA panel, drag-and-drop upload with progress, export downloads, and an optional colour surface for RGB scans; see [docs/viewer.md](docs/viewer.md).
 
 ## Quick start
 
