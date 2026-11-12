@@ -1,4 +1,5 @@
 import ARKit
+import Combine
 import RealityKit
 import SwiftUI
 import TrenchTwinKit
@@ -25,9 +26,41 @@ final class CaptureModel {
         ARWorldTrackingConfiguration.isSupported && ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth)
     }
 
+    /// How bright each piece of the coverage wireframe is. Pieces ARKit is refining right now
+    /// (where the camera points) light up quickly and stay lit; once the camera moves on they
+    /// settle slowly to a calm level. The bright lines follow the phone, and what is already
+    /// covered stays visible behind them. New pieces fade in the same way instead of popping on.
+    nonisolated enum CoverageGlow {
+        /// A refinement keeps a piece lit for this long. ARKit refines a piece in view at most
+        /// every `FrameReceiver.patchInterval`, so it stays lit between refinements.
+        static let hold: TimeInterval = FrameReceiver.patchInterval * 1.6
+        /// Time constants for lighting up and for settling, in seconds.
+        static let rise: TimeInterval = 0.12
+        static let fall: TimeInterval = 0.6
+        /// Opacity of covered surfaces the camera has moved away from.
+        static let settled: Float = 0.3
+
+        static func target(sinceRefined: TimeInterval) -> Float {
+            sinceRefined < hold ? 1 : settled
+        }
+
+        /// One frame of exponential smoothing toward `target`; never overshoots.
+        static func step(_ current: Float, toward target: Float, dt: TimeInterval) -> Float {
+            let tau = target > current ? rise : fall
+            return target + (current - target) * Float(exp(-dt / tau))
+        }
+    }
+
+    private struct OverlayPatch {
+        let entity: ModelEntity
+        var refined: TimeInterval
+        var opacity: Float = 0
+    }
+
     @ObservationIgnored private weak var view: ARView?
     @ObservationIgnored private let overlay = AnchorEntity(world: .zero)
-    @ObservationIgnored private var patches: [UUID: ModelEntity] = [:]
+    @ObservationIgnored private var patches: [UUID: OverlayPatch] = [:]
+    @ObservationIgnored private var frameUpdates: (any Cancellable)?
     /// Bumped when the overlay is cleared, so meshes still being built for it are dropped.
     @ObservationIgnored private var overlayGeneration = 0
     @ObservationIgnored private var receiver: FrameReceiver!
@@ -65,6 +98,9 @@ final class CaptureModel {
         view.session.delegate = receiver
         view.session.delegateQueue = receiver.queue
         view.scene.addAnchor(overlay)
+        frameUpdates = view.scene.subscribe(to: SceneEvents.Update.self) { [weak self] event in
+            self?.updateGlow(dt: event.deltaTime)
+        }
         run(options: [.resetTracking, .removeExistingAnchors])
     }
 
@@ -152,10 +188,22 @@ final class CaptureModel {
     /// stays readable underneath, and the mesh density itself shows how well an area is scanned.
     private static let coverageMaterial: RealityKit.Material = {
         var material = UnlitMaterial(color: .white)
-        material.blending = .transparent(opacity: 0.55)
+        material.blending = .transparent(opacity: 0.9)
         material.triangleFillMode = .lines
         return material
     }()
+
+    /// Runs every rendered frame; only touches pieces whose brightness changed visibly.
+    private func updateGlow(dt: TimeInterval) {
+        let now = ProcessInfo.processInfo.systemUptime
+        for (id, patch) in patches {
+            let target = CoverageGlow.target(sinceRefined: now - patch.refined)
+            let opacity = CoverageGlow.step(patch.opacity, toward: target, dt: dt)
+            guard abs(opacity - patch.opacity) > 0.002 else { continue }
+            patch.entity.components.set(OpacityComponent(opacity: opacity))
+            patches[id]?.opacity = opacity
+        }
+    }
 
     private func show(_ patch: SurfacePatch) async {
         guard phase == .recording || phase == .reviewing, !patch.indices.isEmpty else { return }
@@ -164,25 +212,28 @@ final class CaptureModel {
         descriptor.positions = MeshBuffers.Positions(patch.vertices)
         descriptor.primitives = .triangles(patch.indices)
         guard let mesh = try? await MeshResource(from: [descriptor]), generation == overlayGeneration else { return }
+        let now = ProcessInfo.processInfo.systemUptime
         let entity: ModelEntity
         if let existing = patches[patch.id] {
-            entity = existing
+            entity = existing.entity
             entity.model?.mesh = mesh
+            patches[patch.id]?.refined = now
         } else {
             entity = ModelEntity(mesh: mesh, materials: [Self.coverageMaterial])
-            patches[patch.id] = entity
+            entity.components.set(OpacityComponent(opacity: 0))
+            patches[patch.id] = OverlayPatch(entity: entity, refined: now)
             overlay.addChild(entity)
         }
         entity.transform = Transform(matrix: patch.transform)
     }
 
     private func remove(_ ids: [UUID]) {
-        for id in ids { patches.removeValue(forKey: id)?.removeFromParent() }
+        for id in ids { patches.removeValue(forKey: id)?.entity.removeFromParent() }
     }
 
     private func clearOverlay() {
         overlayGeneration += 1
-        for entity in patches.values { entity.removeFromParent() }
+        for patch in patches.values { patch.entity.removeFromParent() }
         patches = [:]
     }
 }
