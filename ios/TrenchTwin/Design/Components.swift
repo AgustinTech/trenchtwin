@@ -84,7 +84,7 @@ struct StatusBadge: View {
         .font(.caption.weight(.semibold))
         .padding(.horizontal, Space.s)
         .padding(.vertical, Space.xs)
-        .foregroundStyle(status.tint)
+        .foregroundStyle(status.ink)
         .background(status.tint.opacity(0.14), in: .capsule)
     }
 }

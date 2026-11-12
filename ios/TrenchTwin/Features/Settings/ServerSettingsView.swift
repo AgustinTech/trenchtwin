@@ -72,9 +72,9 @@ struct ServerSettingsView: View {
                 .foregroundStyle(.secondary)
             case .online(let version):
                 Label("Connected · TrenchTwin \(version)", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
+                    .foregroundStyle(Ink.green)
             case .offline(let message):
-                Label(message, systemImage: "wifi.exclamationmark").foregroundStyle(.orange)
+                Label(message, systemImage: "wifi.exclamationmark").foregroundStyle(Ink.orange)
             }
             Spacer()
             Button("Test") { apply(); Task { await store.checkConnection() } }

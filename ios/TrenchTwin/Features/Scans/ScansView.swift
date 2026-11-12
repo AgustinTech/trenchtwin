@@ -195,8 +195,8 @@ struct ConnectionButton: View {
     private var tint: Color {
         switch connection {
         case .unknown, .checking: .secondary
-        case .online: .green
-        case .offline: .orange
+        case .online: Ink.green
+        case .offline: Ink.orange
         }
     }
 }
@@ -208,7 +208,7 @@ struct ErrorBanner: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: Space.m) {
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Ink.orange)
             Text(message).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
             Button {
                 onDismiss()

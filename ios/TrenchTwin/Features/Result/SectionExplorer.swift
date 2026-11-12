@@ -136,7 +136,7 @@ struct SectionCanvas: View {
                 let circle = Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
                 context.fill(circle, with: .color(PointLabel.utility.color.opacity(0.85)))
                 context.draw(
-                    Text(pipe.id).font(.caption2.weight(.bold)).foregroundStyle(PointLabel.utility.color),
+                    Text(pipe.id).font(.caption2.weight(.bold)).foregroundStyle(Ink.orange),
                     at: CGPoint(x: c.x, y: c.y - r - 3), anchor: .bottom)
             }
         }

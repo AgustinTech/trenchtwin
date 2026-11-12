@@ -216,7 +216,7 @@ private struct HintPill: View {
             Text(hint.title)
         } icon: {
             Image(systemName: hint.symbol)
-                .foregroundStyle(hint.isWarning ? Color.orange : Color.primary)
+                .foregroundStyle(hint.isWarning ? Ink.orange : Color.primary)
         }
         .font(.subheadline.weight(.semibold))
         .multilineTextAlignment(.leading)
@@ -260,7 +260,7 @@ private struct FailureCard: View {
         VStack(spacing: Space.m) {
             Image(systemName: failure == .cameraDenied ? "camera.fill" : "exclamationmark.triangle.fill")
                 .font(.title)
-                .foregroundStyle(failure == .cameraDenied ? Color.secondary : Color.orange)
+                .foregroundStyle(failure == .cameraDenied ? Color.secondary : Ink.orange)
             Text(title).font(.headline)
             Text(message)
                 .font(.subheadline)

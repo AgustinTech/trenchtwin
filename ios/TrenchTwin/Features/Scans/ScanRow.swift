@@ -60,7 +60,7 @@ struct ScanRow: View {
         case .failed:
             Label(scan.error ?? String(localized: "Analysis failed"), systemImage: "exclamationmark.circle")
                 .font(.subheadline)
-                .foregroundStyle(.red)
+                .foregroundStyle(Ink.red)
                 .lineLimit(2)
         case .done:
             if let m = scan.metrics {
@@ -84,7 +84,7 @@ struct ScanRow: View {
                         Image(systemName: "circle.circle")
                     }
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(PointLabel.utility.color)
+                    .foregroundStyle(Ink.orange)
                 }
             }
             .padding(.top, 2)
@@ -107,7 +107,7 @@ struct UploadRow: View {
                 case .failed:
                     Image(systemName: "exclamationmark.icloud.fill")
                         .font(.title2)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(Ink.red)
                 }
             }
             .frame(width: 76, height: 64)
@@ -123,7 +123,7 @@ struct UploadRow: View {
                         .monospacedDigit()
                         .contentTransition(.numericText())
                 case .failed(let message):
-                    Text(message).font(.subheadline).foregroundStyle(.red).lineLimit(3)
+                    Text(message).font(.subheadline).foregroundStyle(Ink.red).lineLimit(3)
                     HStack {
                         Button("Try Again", action: onRetry)
                         Button("Remove", role: .destructive, action: onDismiss)

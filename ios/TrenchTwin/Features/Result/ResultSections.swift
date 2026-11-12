@@ -22,7 +22,7 @@ struct VerdictCard: View {
             HStack(alignment: .top, spacing: Space.m) {
                 Image(systemName: analysis.status.symbol)
                     .font(.title2)
-                    .foregroundStyle(analysis.status.tint)
+                    .foregroundStyle(analysis.status.ink)
                     .frame(width: 44, height: 44)
                     .background(analysis.status.tint.opacity(0.14), in: .circle)
                     .symbolEffect(.bounce, value: analysis.status)
@@ -157,7 +157,8 @@ private struct PipeRow: View {
                 Circle().fill(PointLabel.utility.color.opacity(isSelected ? 1 : 0.18))
                 Text(pipe.id)
                     .font(.caption.weight(.bold))
-                    .foregroundStyle(isSelected ? .white : PointLabel.utility.color)
+                    // Black on the full pipe orange: white would read at 2:1.
+                    .foregroundStyle(isSelected ? Color.black : Ink.orange)
             }
             .frame(width: 40, height: 40)
             // A two-character tag in a fixed disc: it stops growing before it overflows the disc.
@@ -203,7 +204,7 @@ struct QAChecksList: View {
                 if index > 0 { Divider().padding(.leading, 36) }
                 HStack(alignment: .top, spacing: Space.m) {
                     Image(systemName: check.status.symbol)
-                        .foregroundStyle(check.status.tint)
+                        .foregroundStyle(check.status.ink)
                         .frame(width: 24)
                         .accessibilityLabel(Text(check.status.title))
                     VStack(alignment: .leading, spacing: 2) {
@@ -215,7 +216,7 @@ struct QAChecksList: View {
                                 Text(Fmt.qaValue(value, unit: check.unit))
                                     .font(.subheadline)
                                     .monospacedDigit()
-                                    .foregroundStyle(check.status == .pass ? .secondary : check.status.tint)
+                                    .foregroundStyle(check.status == .pass ? .secondary : check.status.ink)
                                     // A figure must not wrap; the title can.
                                     .layoutPriority(1)
                             }
@@ -303,7 +304,7 @@ struct ExportsGrid: View {
                 }
             }
             if let error {
-                Text(error).font(.footnote).foregroundStyle(.red)
+                Text(error).font(.footnote).foregroundStyle(Ink.red)
             }
         }
         .sheet(item: $shared) { file in
