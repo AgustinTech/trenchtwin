@@ -16,6 +16,10 @@ public enum PLYWriter {
         case colorCountMismatch(points: Int, colors: Int)
     }
 
+    /// The frame `encode` writes, as the upload fields `up_axis` and `units` (z up, metres).
+    public static let upAxis = "z"
+    public static let units = "m"
+
     /// Bytes per vertex: 3 × float32, plus 3 × uint8 when colours are written.
     static func stride(hasColor: Bool) -> Int { hasColor ? 15 : 12 }
 

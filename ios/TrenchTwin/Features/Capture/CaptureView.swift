@@ -161,7 +161,8 @@ private struct LiDARCaptureView: View {
         Task {
             guard let url = await model.export() else { return }
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-            store.upload(file: url, name: trimmed.isEmpty ? Self.defaultName() : trimmed)
+            store.upload(
+                file: url, name: trimmed.isEmpty ? Self.defaultName() : trimmed, isCapture: true)
             dismiss()
         }
     }

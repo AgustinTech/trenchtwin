@@ -152,6 +152,24 @@ struct APIClientTests {
         #expect(text.contains("format binary_little_endian 1.0"))
         let boundary = contentType.replacingOccurrences(of: "multipart/form-data; boundary=", with: "")
         #expect(text.hasSuffix("--\(boundary)--\r\n"))
+        // Nothing said about the frame: the server detects it (imported files).
+        #expect(!text.contains("name=\"up_axis\""))
+        #expect(!text.contains("name=\"units\""))
+    }
+
+    @Test func uploadOfACaptureNamesItsFrame() async throws {
+        let cloud = FileManager.default.temporaryDirectory.appending(path: "cloud-\(UUID()).ply")
+        try PLYWriter.write(points: [SIMD3(1, 2, 3)], to: cloud)
+        defer { try? FileManager.default.removeItem(at: cloud) }
+
+        let session = StubTransport.session { _, _ in (202, summaryJSON(status: "processing")) }
+        _ = try await APIClient(baseURL: base, session: session).upload(
+            file: cloud, name: "Trench A", upAxis: PLYWriter.upAxis, units: PLYWriter.units)
+
+        let (_, body) = try #require(StubTransport.requests.first)
+        let text = String(decoding: try #require(body), as: UTF8.self)
+        #expect(text.contains("name=\"up_axis\"\r\n\r\nz\r\n"))
+        #expect(text.contains("name=\"units\"\r\n\r\nm\r\n"))
     }
 
     @Test func updatesStopWhenTheScanFinishes() async throws {

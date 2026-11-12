@@ -13,11 +13,14 @@ final class UploadJob: Identifiable {
     let id = UUID()
     let name: String
     let file: URL
+    /// Written by this app's capture (`PLYWriter`: z up, metres), so the server need not guess.
+    let isCapture: Bool
     var phase: Phase = .uploading(0)
 
-    init(name: String, file: URL) {
+    init(name: String, file: URL, isCapture: Bool = false) {
         self.name = name
         self.file = file
+        self.isCapture = isCapture
     }
 }
 
@@ -127,8 +130,8 @@ final class ScanStore {
 
     /// Uploads a cloud and then follows its analysis. Returns the job for progress display.
     @discardableResult
-    func upload(file: URL, name: String) -> UploadJob {
-        let job = UploadJob(name: name, file: file)
+    func upload(file: URL, name: String, isCapture: Bool = false) -> UploadJob {
+        let job = UploadJob(name: name, file: file, isCapture: isCapture)
         uploads.insert(job, at: 0)
         Task { await run(job) }
         return job
@@ -150,7 +153,11 @@ final class ScanStore {
             return
         }
         do {
-            let scan = try await client.upload(file: job.file, name: job.name) { fraction in
+            let scan = try await client.upload(
+                file: job.file, name: job.name,
+                upAxis: job.isCapture ? PLYWriter.upAxis : nil,
+                units: job.isCapture ? PLYWriter.units : nil
+            ) { fraction in
                 Task { @MainActor in
                     if case .uploading(let old) = job.phase, fraction > old { job.phase = .uploading(fraction) }
                 }

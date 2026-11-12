@@ -169,13 +169,21 @@ public struct APIClient: Sendable {
     }
 
     /// Uploads a point cloud (`POST /api/scans`). `progress` receives the sent fraction, 0...1.
+    ///
+    /// `upAxis` and `units` (API fields `up_axis`, `units`) say how the file is written. `nil`
+    /// leaves them to the server, which detects them from the geometry and refuses a scan that
+    /// does not show them (422 `ambiguous_scan`), so pass them whenever they are known.
     public func upload(
         file: URL,
         name: String?,
+        upAxis: String? = nil,
+        units: String? = nil,
         progress: @escaping @Sendable (Double) -> Void = { _ in }
     ) async throws -> Scan {
         var form = MultipartForm()
         if let name, !name.isEmpty { form.addField("name", name) }
+        if let upAxis { form.addField("up_axis", upAxis) }
+        if let units { form.addField("units", units) }
         form.setFile(field: "file", filename: file.lastPathComponent, contentsOf: file)
         let body = FileManager.default.temporaryDirectory
             .appending(path: "upload-\(UUID().uuidString).multipart")
