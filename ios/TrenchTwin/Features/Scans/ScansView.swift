@@ -214,8 +214,12 @@ struct ErrorBanner: View {
                 onDismiss()
             } label: {
                 Image(systemName: "xmark").font(.footnote.weight(.semibold))
+                    // A 13 pt glyph; the tap target is the 44 pt the HIG asks for.
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
             }
             .buttonStyle(.borderless)
+            .padding(-Space.m)
             .accessibilityLabel("Dismiss")
         }
         .card(padding: Space.m)
