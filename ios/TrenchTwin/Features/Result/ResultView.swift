@@ -225,10 +225,12 @@ struct ProcessingHero: View {
                 .frame(width: 200, height: 150)
             Text(isAnalysing ? "Analysing the trench…" : "Loading results…")
                 .font(.title3.weight(.semibold))
-            Text("Fitting walls and floor, searching for pipes and running the QA checks.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+            if isAnalysing {
+                Text("Fitting walls and floor, searching for pipes and running the QA checks.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 80)

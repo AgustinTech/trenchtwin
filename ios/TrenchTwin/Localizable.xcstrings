@@ -723,6 +723,16 @@
         }
       }
     },
+    "Loading trenches" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Cargando zanjas"
+          }
+        }
+      }
+    },
     "Measured by TrenchTwin %@ from %@ points. Accuracy is validated on synthetic scans only; check critical dimensions on site." : {
       "localizations" : {
         "en" : {
@@ -1035,6 +1045,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Servidor"
+          }
+        }
+      }
+    },
+    "Server Settings" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ajustes del servidor"
+          }
+        }
+      }
+    },
+    "Server Unavailable" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Servidor no disponible"
           }
         }
       }

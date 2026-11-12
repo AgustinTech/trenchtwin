@@ -95,6 +95,26 @@ struct APIClientTests {
         #expect(APIClient.isValidScanID(id) == valid)
     }
 
+    /// An unreachable server must not leave the scan list blank for URLSession's default minute.
+    @Test func healthAndListGiveUpSoonerThanOtherRequests() async throws {
+        let session = StubTransport.session { request, _ in
+            switch request.url?.path {
+            case "/api/health": (200, Data(#"{"status":"ok","version":"1"}"#.utf8))
+            case "/api/scans": (200, Data("[]".utf8))
+            default: (200, summaryJSON(status: "done"))
+            }
+        }
+        let client = APIClient(baseURL: base, session: session)
+        _ = try await client.health()
+        _ = try await client.scans()
+        _ = try await client.scan(id: "0123456789")
+        let timeouts = StubTransport.requests.map(\.0.timeoutInterval)
+        #expect(timeouts.count == 3)
+        #expect(timeouts[0] <= 15 && timeouts[1] <= 15)
+        // Analyses and exports can take the server a while: they keep the session's default.
+        #expect(timeouts[2] == 60)
+    }
+
     @Test func sectionSendsTheStation() async throws {
         let session = StubTransport.session { _, _ in
             (

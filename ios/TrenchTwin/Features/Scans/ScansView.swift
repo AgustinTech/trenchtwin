@@ -40,11 +40,20 @@ struct ScansView: View {
                         }
                         .riseTransition()
                     }
-                    if store.hasLoaded && store.scans.isEmpty && store.uploads.isEmpty {
-                        EmptyScansView(
-                            isOnline: store.client != nil && store.connection != .checking,
-                            onImport: { showImporter = true },
-                            onDemo: { Task { await store.startDemo() } })
+                    if !store.hasLoaded {
+                        LoadingScansView()
+                    } else if store.scans.isEmpty && store.uploads.isEmpty {
+                        // Offline, the list is unknown: "scan your first trench" would be wrong.
+                        if case .offline(let message) = store.connection {
+                            OfflineScansView(
+                                message: message, onRetry: { await store.refresh() },
+                                onSettings: { showSettings = true })
+                        } else {
+                            EmptyScansView(
+                                isOnline: store.client != nil && store.connection != .checking,
+                                onImport: { showImporter = true },
+                                onDemo: { Task { await store.startDemo() } })
+                        }
                     }
                 }
                 .padding(.horizontal, Space.l)
@@ -210,6 +219,65 @@ struct ErrorBanner: View {
             .accessibilityLabel("Dismiss")
         }
         .card(padding: Space.m)
+    }
+}
+
+/// Stand-in rows while the first list loads, so the screen is never blank.
+struct LoadingScansView: View {
+    var body: some View {
+        VStack(spacing: Space.m) {
+            ForEach(0..<3, id: \.self) { _ in
+                HStack(spacing: Space.l) {
+                    RoundedRectangle(cornerRadius: Radius.inner, style: .continuous)
+                        .fill(Color(.tertiarySystemFill))
+                        .frame(width: 76, height: 64)
+                    VStack(alignment: .leading, spacing: Space.xs) {
+                        Text(verbatim: "Trench name").font(.headline)
+                        Text(verbatim: "Depth 1.2 m  Width 0.6 m").font(.subheadline)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .card(padding: Space.m)
+            }
+        }
+        .redacted(reason: .placeholder)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Loading trenches")
+    }
+}
+
+/// The server didn't answer, so the list is unknown: say so and offer the two ways out.
+struct OfflineScansView: View {
+    let message: String
+    var onRetry: () async -> Void
+    var onSettings: () -> Void
+    @State private var isRetrying = false
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Server Unavailable", systemImage: "icloud.slash")
+        } description: {
+            Text(message)
+        } actions: {
+            Button {
+                Task {
+                    isRetrying = true
+                    await onRetry()
+                    isRetrying = false
+                }
+            } label: {
+                // The hidden title keeps the button's size, so nothing below it jumps.
+                Text("Try Again")
+                    .opacity(isRetrying ? 0 : 1)
+                    .overlay { if isRetrying { ProgressView() } }
+            }
+            .buttonStyle(.glass)
+            .disabled(isRetrying)
+            Button("Server Settings", action: onSettings)
+                .buttonStyle(.borderless)
+        }
+        .controlSize(.large)
+        .padding(.top, Space.xxl)
     }
 }
 

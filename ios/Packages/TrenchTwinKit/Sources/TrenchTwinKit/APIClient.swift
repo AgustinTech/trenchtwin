@@ -105,19 +105,28 @@ public struct APIClient: Sendable {
         }
     }
 
-    func get<T: Decodable>(_ type: T.Type, _ path: String, query: [URLQueryItem] = []) async throws -> T {
-        let (data, response) = try await session.data(from: url(path, query: query))
+    /// Seconds the health check and the scan list wait for a silent server. On a local network
+    /// both answer in well under a second, so an unreachable Mac shows up as offline quickly
+    /// instead of after URLSession's default minute.
+    static let probeTimeout: TimeInterval = 10
+
+    func get<T: Decodable>(
+        _ type: T.Type, _ path: String, query: [URLQueryItem] = [], timeout: TimeInterval? = nil
+    ) async throws -> T {
+        var request = URLRequest(url: url(path, query: query))
+        if let timeout { request.timeoutInterval = timeout }
+        let (data, response) = try await session.data(for: request)
         try Self.check(data, response)
         return try TrenchTwinJSON.decoder.decode(T.self, from: data)
     }
 
     public func health() async throws -> ServerHealth {
-        try await get(ServerHealth.self, "api/health")
+        try await get(ServerHealth.self, "api/health", timeout: Self.probeTimeout)
     }
 
     /// Scan summaries, newest first.
     public func scans() async throws -> [Scan] {
-        try await get([Scan].self, "api/scans")
+        try await get([Scan].self, "api/scans", timeout: Self.probeTimeout)
     }
 
     /// Summary plus `analysis` once the scan is done.

@@ -183,7 +183,7 @@ struct ProfileScrubber: View {
             AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { value in
                 AxisGridLine()
                 AxisValueLabel {
-                    if let d = value.as(Double.self) { Text(Fmt.number(0 - d, digits: 1)) }  // 0 - d avoids "-0"
+                    if let d = value.as(Double.self) { Text("\(Fmt.number(0 - d, digits: 1)) m") }  // 0 - d avoids "-0"
                 }
             }
         }
