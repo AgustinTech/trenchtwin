@@ -112,6 +112,29 @@ public struct Analysis: Codable, Sendable, Hashable {
         self.status = status
         self.warnings = warnings
     }
+
+    /// Why the server did not search for pipes.
+    public enum PipeSearchSkipReason: Sendable, Hashable {
+        /// A ceiling, lid or plate covers the opening: the scan shows no open trench.
+        case openingCovered
+        /// The footprint does not support a single straight trench.
+        case irregularFootprint
+        /// No failed geometry check says why.
+        case unstated
+    }
+
+    /// Why pipes were not searched, or `nil` when they were. The server reports a skipped
+    /// search as a `utilities.detected` check without a value, and the cause as a failed
+    /// geometry check.
+    public var pipeSearchSkipReason: PipeSearchSkipReason? {
+        guard qa.contains(where: { $0.id == "utilities.detected" && $0.value == nil }) else {
+            return nil
+        }
+        let failed = Set(qa.filter { $0.status == .fail }.map(\.id))
+        if failed.contains("geometry.open_top") { return .openingCovered }
+        if failed.contains("geometry.footprint") { return .irregularFootprint }
+        return .unstated
+    }
 }
 
 /// Orthonormal trench frame: `u` along the axis, `v` across it, `w` up.

@@ -110,17 +110,23 @@ struct MetricsGrid: View {
 struct PipesList: View {
     let utilities: [Utility]
     @Binding var selection: String?
-    var pipeSearchSkipped: Bool
+    var skipReason: Analysis.PipeSearchSkipReason?
+
+    private var emptyText: LocalizedStringKey {
+        switch skipReason {
+        case nil: "No pipes found in this trench."
+        case .openingCovered:
+            "Pipe search was skipped: something covers the opening, like a ceiling, lid or plate, so this isn't an open trench."
+        case .irregularFootprint:
+            "Pipe search was skipped: the trench outline is too irregular to fit pipes reliably."
+        case .unstated: "Pipe search was skipped. The QA checks below say why."
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             if utilities.isEmpty {
-                Label(
-                    pipeSearchSkipped
-                        ? "Pipe search was skipped: the trench outline is too irregular to fit pipes reliably."
-                        : "No pipes found in this trench.",
-                    systemImage: pipeSearchSkipped ? "exclamationmark.triangle" : "circle.dashed"
-                )
+                Label(emptyText, systemImage: skipReason == nil ? "circle.dashed" : "exclamationmark.triangle")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)

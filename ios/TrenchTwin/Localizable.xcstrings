@@ -939,6 +939,26 @@
         }
       }
     },
+    "Pipe search was skipped. The QA checks below say why." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se han buscado tuberías. Las comprobaciones de calidad de abajo dicen por qué."
+          }
+        }
+      }
+    },
+    "Pipe search was skipped: something covers the opening, like a ceiling, lid or plate, so this isn't an open trench." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se han buscado tuberías: algo cubre la abertura, como un techo, una tapa o una chapa, así que esto no es una zanja abierta."
+          }
+        }
+      }
+    },
     "Pipe search was skipped: the trench outline is too irregular to fit pipes reliably." : {
       "localizations" : {
         "es" : {

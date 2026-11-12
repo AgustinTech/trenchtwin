@@ -55,6 +55,29 @@ struct ModelsTests {
         #expect(TrenchTwinJSON.parseDate("yesterday") == nil)
     }
 
+    // The server marks a search that did not run with a null `utilities.detected` value, and
+    // says why with the geometry check that failed.
+    @Test(arguments: [
+        ("geometry.open_top", Analysis.PipeSearchSkipReason.openingCovered),
+        ("geometry.footprint", .irregularFootprint),
+        ("geometry.other", .unstated),
+    ])
+    func pipeSearchSkipReasonIsTheFailedGeometryCheck(
+        check: String, reason: Analysis.PipeSearchSkipReason
+    ) throws {
+        let scan = try TrenchTwinJSON.decoder.decode(Scan.self, from: fixture("scan_done.json"))
+        var analysis = try #require(scan.analysis)
+        #expect(analysis.pipeSearchSkipReason == nil)
+        analysis.qa = analysis.qa.map { check in
+            var check = check
+            if check.id == "utilities.detected" { check.value = nil }
+            return check
+        }
+        analysis.qa.append(
+            QACheck(id: check, title: "", status: .fail, value: nil, limit: "", unit: "", message: ""))
+        #expect(analysis.pipeSearchSkipReason == reason)
+    }
+
     @Test func qaStatusOrdersFromBestToWorst() {
         #expect(QAStatus.allCases.sorted() == [.pass, .warn, .fail])
         #expect([QAStatus.pass, .fail, .warn].max() == .fail)

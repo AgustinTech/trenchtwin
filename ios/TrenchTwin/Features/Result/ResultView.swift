@@ -85,7 +85,7 @@ struct ResultView: View {
                 .staggeredRise(4)
             PipesList(
                 utilities: analysis.utilities, selection: $selectedPipe,
-                pipeSearchSkipped: scan?.metrics?.pipeFittingSkipped ?? false
+                skipReason: analysis.pipeSearchSkipReason
             )
             .staggeredRise(4)
 
