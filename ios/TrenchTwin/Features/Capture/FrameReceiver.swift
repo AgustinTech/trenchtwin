@@ -7,6 +7,16 @@ nonisolated struct CaptureStatus: Sendable, Equatable {
     var hint: CaptureHint = .startTracking
     var pointCount = 0
     var isFull = false
+    /// Share of the cloud's capacity in use, 0...1.
+    var fill: Double = 0
+    /// Metres from the camera to what the centre of the view points at.
+    var distance: Float?
+    /// Where the centre of the view meets the surface, in ARKit's world.
+    var aim: SIMD3<Float>?
+    /// Length covered along the trench so far, in metres.
+    var length: Float = 0
+    /// Time spent recording this capture.
+    var recordedSeconds = 0
 }
 
 /// A piece of ARKit's reconstructed surface, copied out of its anchor for the coverage overlay.
@@ -27,6 +37,12 @@ nonisolated final class FrameReceiver: NSObject, ARSessionDelegate, Sendable {
         var debouncer = HintDebouncer()
         var isRecording = false
         var medianDepth: Float?
+        var centreDepth: Float?
+        var aim: SIMD3<Float>?
+        var length: Float = 0
+        var lengthCount = 0
+        var recorded: TimeInterval = 0
+        var lastFrameTime: TimeInterval?
         var lastDepthTime: TimeInterval = 0
         var lastStatusTime: TimeInterval = 0
         var lastPatchTimes: [UUID: TimeInterval] = [:]
@@ -42,17 +58,20 @@ nonisolated final class FrameReceiver: NSObject, ARSessionDelegate, Sendable {
     let queue = DispatchQueue(label: "io.trenchtwin.capture", qos: .userInitiated)
     private let state = Mutex(State())
     private let onStatus: @Sendable (CaptureStatus) -> Void
+    private let onCloud: @Sendable (CloudDelta) -> Void
     private let onPatch: @Sendable (SurfacePatch) -> Void
     private let onRemovePatches: @Sendable ([UUID]) -> Void
     private let onFailure: @Sendable (any Error) -> Void
 
     init(
         onStatus: @escaping @Sendable (CaptureStatus) -> Void,
+        onCloud: @escaping @Sendable (CloudDelta) -> Void,
         onPatch: @escaping @Sendable (SurfacePatch) -> Void,
         onRemovePatches: @escaping @Sendable ([UUID]) -> Void,
         onFailure: @escaping @Sendable (any Error) -> Void
     ) {
         self.onStatus = onStatus
+        self.onCloud = onCloud
         self.onPatch = onPatch
         self.onRemovePatches = onRemovePatches
         self.onFailure = onFailure
@@ -67,6 +86,9 @@ nonisolated final class FrameReceiver: NSObject, ARSessionDelegate, Sendable {
         state.withLock {
             $0.cloud.removeAll()
             $0.lastPatchTimes = [:]
+            $0.length = 0
+            $0.lengthCount = 0
+            $0.recorded = 0
         }
     }
 
@@ -81,34 +103,63 @@ nonisolated final class FrameReceiver: NSObject, ARSessionDelegate, Sendable {
         let time = frame.timestamp
         let camera = frame.camera
         let tracking = TrackingQuality(camera.trackingState)
-        let position = SIMD3(camera.transform.columns.3.x, camera.transform.columns.3.y, camera.transform.columns.3.z)
+        let pose = camera.transform
+        let position = SIMD3(pose.columns.3.x, pose.columns.3.y, pose.columns.3.z)
+        let forward = -SIMD3(pose.columns.2.x, pose.columns.2.y, pose.columns.2.z)
         let (isRecording, isDue) = state.withLock { s in
             s.motion.update(position: position, time: time)
+            // A long gap (an interruption) doesn't count as recording time.
+            if s.isRecording, let last = s.lastFrameTime { s.recorded += min(max(time - last, 0), 0.25) }
+            s.lastFrameTime = time
             let isDue = time - s.lastDepthTime >= Self.depthInterval
             if isDue { s.lastDepthTime = time }
             return (s.isRecording, isDue)
         }
 
         var median: Float?
+        var centre: Float?
         var points: [ColoredPoint] = []
         if isDue, tracking == .normal, let data = frame.sceneDepth, let depth = DepthFrame(data, camera: camera) {
             median = depth.medianDepth()
+            centre = depth.centreDepth()
             if isRecording {
                 points = CameraImage.colour(depth.samples(), from: frame.capturedImage)
             }
         }
 
-        let status: CaptureStatus? = state.withLock { s in
-            if isDue { s.medianDepth = median }
-            if !points.isEmpty { s.cloud.insert(points) }
-            guard time - s.lastStatusTime >= Self.statusInterval else { return nil }
+        let (delta, status) = state.withLock { s -> (CloudDelta?, CaptureStatus?) in
+            if isDue {
+                s.medianDepth = median
+                s.centreDepth = centre
+                // At the centre of the view the depth runs along the viewing axis.
+                s.aim = centre.map { position + forward * $0 }
+            }
+            var delta: CloudDelta?
+            if !points.isEmpty {
+                let start = s.cloud.count
+                var touched: [Int32] = []
+                s.cloud.insert(points, touched: &touched)
+                delta = CloudDelta(
+                    start: start, added: Array(s.cloud.positions[start...]), touched: touched,
+                    observations: touched.map { s.cloud.observations[Int($0)] })
+            }
+            guard time - s.lastStatusTime >= Self.statusInterval else { return (delta, nil) }
             s.lastStatusTime = time
+            if s.cloud.count != s.lengthCount {
+                // At most ~20 000 points, so this stays cheap as the cloud grows.
+                s.length = ScanExtent.length(of: s.cloud.positions, step: max(s.cloud.count / 20_000, 1))
+                s.lengthCount = s.cloud.count
+            }
             let hint = CaptureGuidance.hint(
                 tracking: tracking, speed: s.motion.speed, medianDepth: s.medianDepth,
                 isRecording: s.isRecording, isFull: s.cloud.isFull)
-            return CaptureStatus(
-                hint: s.debouncer.update(hint, at: time), pointCount: s.cloud.count, isFull: s.cloud.isFull)
+            let status = CaptureStatus(
+                hint: s.debouncer.update(hint, at: time), pointCount: s.cloud.count, isFull: s.cloud.isFull,
+                fill: Double(s.cloud.count) / Double(s.cloud.capacity), distance: s.centreDepth, aim: s.aim,
+                length: s.length, recordedSeconds: Int(s.recorded))
+            return (delta, status)
         }
+        if let delta { onCloud(delta) }
         if let status { onStatus(status) }
     }
 

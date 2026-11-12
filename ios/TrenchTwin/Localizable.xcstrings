@@ -1,6 +1,16 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ %2$@"
+          }
+        }
+      }
+    },
     "%@ long, %@ deep, %lld pipes" : {
       "localizations" : {
         "en" : {
@@ -203,6 +213,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No se puede conectar con el servidor. Comprueba que está en marcha y en la misma red Wi‑Fi."
+          }
+        }
+      }
+    },
+    "Capacity used" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Capacidad usada"
           }
         }
       }
@@ -483,6 +503,16 @@
         }
       }
     },
+    "Distance to surface" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Distancia a la superficie"
+          }
+        }
+      }
+    },
     "Done" : {
       "localizations" : {
         "es" : {
@@ -549,6 +579,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Exportar"
+          }
+        }
+      }
+    },
+    "Export PLY" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exportar PLY"
           }
         }
       }
@@ -1129,6 +1169,16 @@
         }
       }
     },
+    "Start" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Inicio"
+          }
+        }
+      }
+    },
     "Start over" : {
       "localizations" : {
         "es" : {
@@ -1209,6 +1259,16 @@
         }
       }
     },
+    "The raw points, for CloudCompare or other point-cloud software." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Los puntos tal cual, para CloudCompare u otro programa de nubes de puntos."
+          }
+        }
+      }
+    },
     "The scan and its results are removed from the server." : {
       "localizations" : {
         "es" : {
@@ -1245,6 +1305,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Este iPhone no tiene conexión."
+          }
+        }
+      }
+    },
+    "Time" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tiempo"
           }
         }
       }

@@ -24,6 +24,7 @@ private struct LiDARCaptureView: View {
     @Environment(ScanStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var model = CaptureModel()
     @State private var name = LiDARCaptureView.defaultName()
     @State private var confirmDiscard = false
@@ -41,6 +42,16 @@ private struct LiDARCaptureView: View {
                 .ignoresSafeArea()
                 .accessibilityHidden(true)
 
+            StartMarkerLayer(model: model)
+
+            if model.phase == .ready || model.phase == .recording {
+                // Centred on the whole screen, as the camera image is.
+                Reticle(hint: model.status.hint, distance: model.status.distance)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .ignoresSafeArea()
+                    .transition(.opacity)
+            }
+
             VStack(spacing: Space.m) {
                 topBar
                 if case .failed(let failure) = model.phase {
@@ -50,6 +61,10 @@ private struct LiDARCaptureView: View {
                     HintPill(hint: model.status.hint)
                 }
                 Spacer()
+                if model.phase == .recording || model.status.pointCount > 0 {
+                    TelemetryPanel(status: model.status, isRecording: model.phase == .recording)
+                        .riseTransition()
+                }
                 bottomBar
             }
             .padding(.horizontal, Space.l)
@@ -57,11 +72,13 @@ private struct LiDARCaptureView: View {
             .motion(Motion.smooth, value: model.phase)
             .motion(Motion.snappy, value: model.status.hint)
         }
+        // Over the camera, like the Camera app: dark glass and light text whatever the appearance.
+        .environment(\.colorScheme, .dark)
         .persistentSystemOverlays(.hidden)
         .sheet(isPresented: isReviewing) {
             CaptureReviewSheet(
                 name: $name, pointCount: model.status.pointCount, isExporting: model.phase == .exporting,
-                onUpload: upload, onKeepScanning: model.keepScanning, onDiscard: model.discard)
+                plyFile: model.plyFile(name: name), onUpload: upload, onKeepScanning: model.keepScanning, onDiscard: model.discard)
         }
         .confirmationDialog("Discard this capture?", isPresented: $confirmDiscard, titleVisibility: .visible) {
             Button("Discard Capture", role: .destructive) { model.discard() }
@@ -84,6 +101,7 @@ private struct LiDARCaptureView: View {
         .onChange(of: model.status.hint) { _, hint in
             if hint.isWarning { AccessibilityNotification.Announcement(String(localized: hint.title)).post() }
         }
+        .onChange(of: reduceMotion, initial: true) { _, reduces in model.setReducesMotion(reduces) }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
@@ -105,11 +123,6 @@ private struct LiDARCaptureView: View {
             .accessibilityLabel("Close")
 
             Spacer()
-
-            if model.phase == .recording || model.status.pointCount > 0 {
-                PointCountBadge(count: model.status.pointCount, isFull: model.status.isFull)
-                    .transition(.opacity)
-            }
         }
     }
 
@@ -229,24 +242,226 @@ private struct HintPill: View {
     }
 }
 
-private struct PointCountBadge: View {
-    let count: Int
-    let isFull: Bool
+// MARK: - HUD
+
+/// Corner brackets at the centre of the view, where the distance is measured. They close in as
+/// the capture gets going and turn orange when the surface is too near or too far.
+private struct Reticle: View {
+    let hint: CaptureHint
+    let distance: Float?
+
+    private enum Mode { case searching, outOfRange, ready, scanning }
+
+    private var mode: Mode {
+        switch hint {
+        case .moveCloser, .moveBack: .outOfRange
+        case .ready, .full: .ready
+        case .scanning: .scanning
+        case .startTracking, .relocalize, .slowDown, .lowDetail: .searching
+        }
+    }
+
+    private var side: CGFloat {
+        switch mode {
+        case .searching: 92
+        case .outOfRange: 80
+        case .ready: 68
+        case .scanning: 60
+        }
+    }
+
+    /// Always over the camera image, so fixed colours rather than light/dark ones.
+    private var tint: Color { mode == .outOfRange ? .orange : .white }
 
     var body: some View {
-        Label {
-            Text("\(count.formatted(.number.notation(.compactName))) points")
-                .monospacedDigit()
-                .contentTransition(.numericText(value: Double(count)))
-        } icon: {
-            Image(systemName: isFull ? "checkmark.circle.fill" : "circle.dotted.circle")
+        ZStack {
+            CornerBrackets()
+                .stroke(tint, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+                .frame(width: side, height: side)
+                .opacity(mode == .searching ? 0.5 : 1)
+            Circle()
+                .fill(tint)
+                .frame(width: 4, height: 4)
+                .opacity(mode == .searching ? 0 : 1)
+            if let distance, mode != .searching {
+                Text(Fmt.metresText(Double(distance)))
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(tint)
+                    .contentTransition(.numericText(value: Double(distance)))
+                    .fixedSize()
+                    .offset(y: side / 2 + 16)
+            }
         }
-        .font(.subheadline.weight(.semibold))
-        .padding(.horizontal, Space.m)
-        .frame(height: 44)
-        .glassEffect(.regular, in: .capsule)
-        .motion(Motion.snappy, value: count)
+        .shadow(color: .black.opacity(0.4), radius: 3)
+        // Sized with the brackets around it; VoiceOver reads the distance in full.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+        .motion(Motion.snappy, value: mode)
+        .motion(Motion.fade, value: distance)
+        .allowsHitTesting(false)
+        .accessibilityElement()
+        .accessibilityLabel("Distance to surface")
+        .accessibilityValue(distance.map { Fmt.metresSpoken(Double($0)) } ?? "")
+        .accessibilityAddTraits(.updatesFrequently)
+        .accessibilityHidden(distance == nil || mode == .searching)
+    }
+}
+
+private nonisolated struct CornerBrackets: Shape {
+    func path(in rect: CGRect) -> Path {
+        let arm = min(rect.width, rect.height) * 0.22
+        var path = Path()
+        for (corner, dx, dy) in [
+            (CGPoint(x: rect.minX, y: rect.minY), 1.0, 1.0), (CGPoint(x: rect.maxX, y: rect.minY), -1.0, 1.0),
+            (CGPoint(x: rect.minX, y: rect.maxY), 1.0, -1.0), (CGPoint(x: rect.maxX, y: rect.maxY), -1.0, -1.0),
+        ] {
+            path.move(to: CGPoint(x: corner.x + dx * arm, y: corner.y))
+            path.addLine(to: corner)
+            path.addLine(to: CGPoint(x: corner.x, y: corner.y + dy * arm))
+        }
+        return path
+    }
+}
+
+/// Marks where recording started, pinned to that spot in the world as the phone moves.
+private struct StartMarkerLayer: View {
+    let model: CaptureModel
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear
+            if let point = model.startMarker {
+                StartMarker()
+                    .position(point)
+                    .transition(.opacity)
+            }
+        }
+        .ignoresSafeArea()
+        .animation(Motion.fade, value: model.startMarker == nil)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct StartMarker: View {
+    var body: some View {
+        ZStack {
+            Circle()
+                .strokeBorder(.white, lineWidth: 2)
+                .frame(width: 14, height: 14)
+            Circle()
+                .fill(.cyan)
+                .frame(width: 5, height: 5)
+            Text("Start")
+                .font(.caption2.weight(.bold))
+                .textCase(.uppercase)
+                .tracking(0.6)
+                .foregroundStyle(.white)
+                .padding(.horizontal, Space.s)
+                .padding(.vertical, 3)
+                .background(.black.opacity(0.5), in: .capsule)
+                .fixedSize()
+                .offset(y: -22)
+        }
+        .shadow(color: .black.opacity(0.3), radius: 2)
+    }
+}
+
+/// What the capture holds so far: recording time, length along the trench, points, and how
+/// much room is left.
+private struct TelemetryPanel: View {
+    let status: CaptureStatus
+    let isRecording: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.m) {
+            HStack(alignment: .top, spacing: Space.l) {
+                Readout(title: "Time", value: Duration.seconds(status.recordedSeconds).formatted(.time(pattern: .minuteSecond))) {
+                    RecordingDot(isActive: isRecording)
+                }
+                Readout(title: "Length", value: Fmt.metresText(Double(status.length)))
+                Readout(title: "Points", value: status.pointCount.formatted(.number.notation(.compactName)))
+            }
+            CapacityBar(fill: status.fill)
+        }
+        .padding(Space.l)
+        .glassEffect(.regular, in: .rect(cornerRadius: Radius.card))
+        // A HUD over the camera: it stays one row, so it never covers the view; at accessibility
+        // sizes a long press shows each reading enlarged.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+}
+
+private struct Readout<Badge: View>: View {
+    let title: LocalizedStringResource
+    let value: String
+    @ViewBuilder var badge: Badge
+
+    init(title: LocalizedStringResource, value: String, @ViewBuilder badge: () -> Badge = { EmptyView() }) {
+        self.title = title
+        self.value = value
+        self.badge = badge()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: Space.xs) {
+                badge
+                Text(title)
+                    .font(.caption2.weight(.semibold))
+                    .textCase(.uppercase)
+                    .tracking(0.6)
+                    .foregroundStyle(.secondary)
+            }
+            Text(value)
+                .font(.title3.weight(.semibold))
+                .monospacedDigit()
+                .contentTransition(.numericText())
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+        .accessibilityShowsLargeContentViewer { Text("\(Text(title)) \(value)") }
+    }
+}
+
+private struct RecordingDot: View {
+    let isActive: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dimmed = false
+
+    var body: some View {
+        Circle()
+            .fill(isActive ? Color.red : Color.secondary)
+            .frame(width: 7, height: 7)
+            .opacity(dimmed ? 0.35 : 1)
+            .onChange(of: isActive && !reduceMotion, initial: true) { _, pulses in
+                withAnimation(pulses ? .easeInOut(duration: 0.8).repeatForever() : Motion.fade) { dimmed = pulses }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// How much of the cloud's capacity is used; at the end, the capture is full.
+private struct CapacityBar: View {
+    let fill: Double
+
+    var body: some View {
+        Capsule()
+            .fill(.white.opacity(0.18))
+            .frame(height: 3)
+            .overlay(alignment: .leading) {
+                GeometryReader { geo in
+                    Capsule()
+                        .fill(.cyan)
+                        .frame(width: max(geo.size.width * min(fill, 1), fill > 0 ? 3 : 0))
+                }
+            }
+            .motion(Motion.smooth, value: fill)
+            .accessibilityElement()
+            .accessibilityLabel("Capacity used")
+            .accessibilityValue(Text(min(fill, 1), format: .percent.precision(.fractionLength(0))))
     }
 }
 
@@ -304,6 +519,7 @@ private struct CaptureReviewSheet: View {
     @Binding var name: String
     let pointCount: Int
     let isExporting: Bool
+    let plyFile: PLYFile
     var onUpload: () -> Void
     var onKeepScanning: () -> Void
     var onDiscard: () -> Void
@@ -320,6 +536,14 @@ private struct CaptureReviewSheet: View {
                     LabeledContent("Points", value: pointCount.formatted(.number))
                 } footer: {
                     Text("The cloud goes to the TrenchTwin server on your network, which measures the trench and looks for pipes.")
+                }
+                Section {
+                    ShareLink(item: plyFile, preview: SharePreview(Text(verbatim: "\(plyFile.name).ply"))) {
+                        Label("Export PLY", systemImage: "square.and.arrow.up")
+                    }
+                    .disabled(pointCount == 0)
+                } footer: {
+                    Text("The raw points, for CloudCompare or other point-cloud software.")
                 }
                 Section {
                     Button("Discard Capture", role: .destructive) { confirmDiscard = true }
