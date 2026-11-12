@@ -644,6 +644,19 @@ def _best_cylinder(
             x = _refine_cylinder(
                 q[fit_idx], u[fit_idx], circle, lim.tol, r_bounds, shear, _TIGHT_SCHEDULE
             )
+            if x is not None and x[1] - x[2] < bottom_min:
+                # At 16 mm noise that gate (4 cm) still reaches the crown of a DN110 5 cm away
+                # (both pipes of such a pair were lost); refit on the hypothesis's own span
+                own = np.abs(q[fit_idx, 0] - circle[0]) <= circle[2] + lim.tol
+                x = _refine_cylinder(
+                    q[fit_idx][own],
+                    u[fit_idx][own],
+                    circle,
+                    lim.tol,
+                    r_bounds,
+                    shear,
+                    _TIGHT_SCHEDULE,
+                )
         if x is None:
             continue
         refined.append(x)

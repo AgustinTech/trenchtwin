@@ -54,6 +54,26 @@ def test_two_pipes_2cm_apart_are_both_sized_right(radius, noise):
         assert pipe.diameter_mm == pytest.approx(2000 * radius, abs=10.0)
 
 
+def test_two_small_pipes_5cm_apart_at_16mm_noise_are_both_found():
+    """The refinement gates of one DN110 (4-9 cm at 16 mm noise) reached the crown of another
+    5 cm away and both fits ran off to one circle through the two crowns: the pair was lost in
+    12 of 12 scenes, while one DN110 alone was found in 6 of 6."""
+    half = DN110 + 0.025
+    cloud, _ = shaped_trench(
+        width=0.85,
+        depth=1.3,
+        pipes=((DN110, -0.046 - half), (DN110, -0.046 + half)),
+        density=2500.0,
+        noise=0.016,
+        yaw_deg=7.4,
+        seed=700,
+    )
+    pipes = analyze(cloud).utilities
+    assert len(pipes) == 2
+    for pipe in pipes:
+        assert pipe.diameter_mm == pytest.approx(110.0, abs=12.0)
+
+
 @pytest.mark.parametrize("seed", [0, 3, 4, 8])
 def test_small_pipe_next_to_larger_one_is_found_and_sized_at_20mm_noise(seed):
     """Regression: at 20 mm noise the floor-layer noise was inflated by the pipes lying on it
