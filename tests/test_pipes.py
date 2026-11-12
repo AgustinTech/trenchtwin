@@ -693,3 +693,54 @@ def test_pipe_lying_across_the_floor_at_a_step_gives_no_wrong_size():
     )
     for pipe in analyze(cloud).utilities:
         assert pipe.diameter_mm == pytest.approx(110.0, abs=10.0)
+
+
+@pytest.mark.parametrize(
+    ("scene", "diameter", "angle"),
+    [
+        # a DN315 resting on the upper level, over a 0.33 m step 0.25 m from its middle
+        (
+            {
+                "width": 1.5795601849768057,
+                "depth": 1.2824944620030365,
+                "batter_l_deg": 8.0,
+                "batter_r_deg": 8.0,
+                "floor_step": 0.33482448522087793,
+                "floor_step_at": 0.2501108953553782,
+                "floor_slope": 0.02,
+                "pipes": ((0.1575, 0.0, 0.0, 60.0),),
+                "noise": 0.009815150759554855,
+                "yaw_deg": 61.03780258044317,
+                "seed": 959,
+            },
+            315.0,
+            60.0,
+        ),
+        # a DN160 on the lower level, against the face of a 0.28 m step
+        (
+            {
+                "width": 1.1879907639847378,
+                "depth": 1.6242219194755314,
+                "batter_l_deg": 8.0,
+                "batter_r_deg": 8.0,
+                "floor_step": 0.2804314068177036,
+                "floor_step_at": -0.005507546305215135,
+                "floor_slope": -0.02,
+                "pipes": ((DN160, 0.0, 0.2804314068177036, 90.0),),
+                "noise": 0.0033635898301442183,
+                "yaw_deg": 20.670942941098403,
+                "seed": 3074,
+            },
+            160.0,
+            90.0,
+        ),
+    ],
+)
+def test_pipe_crossing_at_a_floor_step_is_found(scene, diameter, angle):
+    """A pipe crossing the trench at a floor step was not reported: every run of the cross
+    search there was taken for the step's face and edge (on 80 such scenes, 17 pipes found)."""
+    cloud, _ = shaped_trench(length=7.0, density=2500.0, **scene)
+    pipes = analyze(cloud).utilities
+    assert len(pipes) == 1
+    assert pipes[0].diameter_mm == pytest.approx(diameter, abs=10.0)
+    assert pipes[0].crossing_angle_deg == pytest.approx(angle, abs=3.0)

@@ -748,7 +748,10 @@ def _crossing_pipes(
     floor's relief along the trench: a pipe lying across the floor reads as relief there, and
     shifting a crossing pipe's points by it would also bend its cross-section. Beyond a step
     of the floor, the search would take the other level for something standing on the floor,
-    so that level's layer is left out.
+    so that level's layer is left out, and so is the step's face up to the upper level's layer:
+    its face and edge joined the arc of a pipe crossing there (a DN110 lying 13 cm from a 0.2 m
+    step came out 148 mm). Rejecting every run beside a step instead lost most pipes crossing
+    there (17 of 80 found on synthetic scenes, 53 with the face left out).
 
     A crossing run is one trench width long, so it must show its crown and flanks at several
     stations (strict support) and be seen from wall to wall. A run that would pass through
@@ -775,6 +778,14 @@ def _crossing_pipes(
         candidates &= ~(
             (np.abs(step - level) > max(0.02, 3.0 * det.noise))
             & (xyz[:, 2] < floor_here + max(0.03, 4.0 * det.noise))
+        )
+        lo_u = min(shape.step.u0, shape.step.u1) - band
+        hi_u = max(shape.step.u0, shape.step.u1) + band
+        upper = float(np.max(shape.step.offset(np.array([lo_u, hi_u]))))
+        candidates &= ~(
+            (u > lo_u)
+            & (u < hi_u)
+            & (xyz[:, 2] < floor_here - step + upper + max(0.03, 4.0 * det.noise))
         )
     if candidates.sum() < config.utility_min_points:
         return []
@@ -829,8 +840,6 @@ def _crossing_pipes(
         # material inside it is tested between the walls, which the pipe enters at both ends
         if _encloses_material(crossing, xyz[in_trench], det.noise):
             continue
-        if _against_step(crossing, det, shape, band):
-            continue
         others = np.zeros(len(xyz), dtype=bool)
         for other in found:
             if other is not crossing:
@@ -841,30 +850,6 @@ def _crossing_pipes(
             continue
         kept.append(crossing)
     return kept
-
-
-def _against_step(pipe: LegacyPipe, det: _Detection, shape: _FloorShape, band: float) -> bool:
-    """Whether a crossing run lies against a step of the floor, below its upper level.
-
-    There the step's face and edge join the pipe's arc (a DN110 lying 13 cm from a 0.2 m step
-    came out 148 mm), so the cross search does not report it.
-    """
-    step = shape.step
-    if step is None:
-        return False
-    ends = det.frame.to_frame(np.vstack([pipe.start, pipe.end]))
-    radius = float(pipe.radius)
-    zone_lo, zone_hi = min(step.u0, step.u1) - radius - band, max(step.u0, step.u1) + radius + band
-    if float(np.max(ends[:, 0])) < zone_lo or float(np.min(ends[:, 0])) > zone_hi:
-        return False
-    upper = float(np.max(step.offset(np.array([zone_lo, zone_hi]))))
-    station = float(np.mean(ends[:, 0]))
-    floor_mid = (
-        det.floor_z
-        + det.floor_slope * station
-        + float(np.interp(station, shape.stations_u, shape.relief))
-    )
-    return float(pipe.axis_point[2]) - radius < floor_mid + upper + band
 
 
 def _crowded(pipe: LegacyPipe, xyz: np.ndarray, noise: float) -> bool:

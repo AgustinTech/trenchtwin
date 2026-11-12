@@ -84,9 +84,14 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   noise) it found 47 of 55 crossing pipes and added no wrong pipe. Of 20 pipes crossing at
   35–55° (DN110–DN315, 6 mm noise) 3 were found before the 45° searches and 20 with them
   (diameter within 5 mm, angle within 0.1°); on 70 held-out scenes with pipes at 5–90° they
-  added 2 found pipes and no wrong one. A crossing pipe lying against a floor step is not
-  reported, and no warning says so. The search across adds up to 0.17 s on the OpenTrench3D
-  scans, the 45° searches 0.07–0.22 s more, and they found nothing more there.
+  added 2 found pipes and no wrong one. Of 80 pipes crossing at 60–90° at a 0.15–0.4 m floor
+  step (DN110–DN315 resting on the upper level or on the lower one, 3–15 mm noise) 53 were
+  found, diameter within 7 mm: 36 of the 41 on the upper level and 17 of the 39 on the lower
+  one; 17 were while every run beside a step was dropped, before only the step's face was left
+  out of the search. In 3 of those scenes a DN200 or DN315 crossing at 60° was reported as one
+  or two along-trench pieces at 34–36° (74–159 mm), and no warning says so. The search across
+  adds up to 0.17 s on the OpenTrench3D scans, the 45° searches 0.07–0.22 s more, and they
+  found nothing more there.
 - When the scan noise is over a quarter of a pipe's radius (small ducts in a noisy scan), its
   diameter and cover may be a few centimetres off. The analysis warns about it.
 - A duct whose radius is under about 2.5 times the scan noise (DN50 at 10 mm noise, DN80 at
@@ -112,10 +117,9 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   On 70 held-out scenes with 0.16–0.4 m steps (DN110–DN315 along the trench, pipes crossing
   above them at 60–90°, empty trenches; 0–15° walls, 3–15 mm noise) all 81 pipes were found,
   diameter within 6 mm (mean 1.6 mm), and no wrong pipe was reported. On 70 more such scenes
-  91 of 92 pipes were found (within 5 mm) and no wrong pipe; the one missed is a DN315 crossing
-  at 60° against the step. Before a level seen beside one wall only counted for a step, two
-  pipes side by side that hid half the floor left the step unmodelled there: 89 were found,
-  one 12 mm off, with one wrong pipe.
+  all 92 pipes were found (within 5 mm) and no wrong pipe. Before a level seen beside one wall
+  only counted for a step, two pipes side by side that hid half the floor left the step
+  unmodelled there: 89 were found, one 12 mm off, with one wrong pipe.
 - A pipe 0.5–4 cm from a wall in a 10–13 mm noise scan makes the bottom width read about 2 mm
   narrow (up to 5 mm, 48 scenes). A pipe within about 1 cm of a wall was missed in 10 of 72
   scenes whose scan also held the wall directly behind it; no warning says so. Of 108 DN110
