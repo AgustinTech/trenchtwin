@@ -79,14 +79,26 @@ independent field measurements has yet to be established.
 
 Accuracy has been measured on synthetic scenes only, not yet on real phone scans.
 
-- Pipes are fitted when they cross the trench axis at up to 35° or at 55–90°. A second search
-  runs across the trench for crossing pipes, hanging or on the floor. Its rules were set on 60
-  synthetic scenes (DN110–DN315, 4–12 mm noise), where it found 42 of 42 pipes crossing at
-  60–90° (diameter within 5.5 mm, cover within 3 mm) and 4 of 7 at 55°. On 70 further scenes
-  (with along-trench pipes, battered walls, wavy and stepped floors, 3–15 mm noise) it found 47
-  of 55 crossing pipes and added no wrong pipe. Crossings at 35–55° are not reported, nor is a
-  crossing pipe lying against a floor step, and no warning says so. The search adds up to
-  0.17 s on the OpenTrench3D scans.
+- Pipes are fitted at any angle to the trench axis. The along-axis search reaches 35°; a
+  second search runs across the trench (55–90°) and two more with their axis at 45° either
+  side (35–55°), for crossing pipes hanging or on the floor. The rules of the one across were
+  set on 60 synthetic scenes (DN110–DN315, 4–12 mm noise), where it found 42 of 42 pipes
+  crossing at 60–90° (diameter within 5.5 mm, cover within 3 mm) and 4 of 7 at 55°. On 70
+  further scenes (with along-trench pipes, battered walls, wavy and stepped floors, 3–15 mm
+  noise) it found 47 of 55 crossing pipes and added no wrong pipe. Of 20 pipes crossing at
+  35–55° (DN110–DN315, 6 mm noise) 3 were found before the 45° searches and 20 with them
+  (diameter within 5 mm, angle within 0.1°); on 70 held-out scenes with pipes at 5–90° they
+  added 2 found pipes and no wrong one. Of 80 pipes crossing at 60–90° at a 0.15–0.4 m floor
+  step (DN110–DN315 resting on the upper level or on the lower one, 3–15 mm noise) 56 were
+  found, diameter within 7 mm: 39 of the 41 on the upper level and 17 of the 39 on the lower
+  one (17 of the 23 seen over at least half their run, none of the 16 running mostly under the
+  upper level), and no wrong pipe was reported. A pipe lying across the floor a few centimetres
+  from a step can be taken for its edge, and the step is then modelled at the pipe. 17 were
+  found while every run beside a step was dropped, before only the step's face was left out of
+  the search; and before an along-trench run at that search's limit with the rest of a pipe
+  beside it was dropped, a DN200 or DN315 crossing at 60° came out in 3 scenes as one or two
+  pieces at 34–36° (74–159 mm). The search across adds up to 0.17 s on the OpenTrench3D scans,
+  the 45° searches 0.07–0.22 s more, and they found nothing more there.
 - When the scan noise is over a quarter of a pipe's radius (small ducts in a noisy scan), its
   diameter and cover may be a few centimetres off. The analysis warns about it.
 - A duct whose radius is under about 2.5 times the scan noise (DN50 at 10 mm noise, DN80 at
@@ -99,7 +111,9 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   level could not be checked against the foot of the walls.
 - On a floor undulating by ±1.5–5 cm along the trench (4–12 mm scan noise, 156 scenes), a
   pipe's diameter was up to 1 cm off in trenches 0.5 m or wider and up to 2.2 cm in narrower
-  ones. No warning says so.
+  ones. No warning says so. A duct bending with such a floor (51 scenes, DN110–DN250, 4–12 mm
+  noise) was within 5 mm in the 42 trenches 0.5 m or wider; in 0.4 m trenches a DN240 bending
+  with a ±5 cm wave was missed at 8 and 12 mm noise.
 - The floor is sampled every 0.25 m along the axis. One step in the floor, vertical or a ramp
   up to 1 m long, is modelled when it is 10 cm or more, both levels are seen over a metre each
   and the foot of the walls agrees with them. On 40 scenes with 0.15–0.45 m steps and 12 with
@@ -109,10 +123,27 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   lower level.
   On 70 held-out scenes with 0.16–0.4 m steps (DN110–DN315 along the trench, pipes crossing
   above them at 60–90°, empty trenches; 0–15° walls, 3–15 mm noise) all 81 pipes were found,
-  diameter within 6 mm (mean 1.5 mm), and no wrong pipe was reported.
+  diameter within 6 mm (mean 1.6 mm), and no wrong pipe was reported. On 70 more such scenes
+  all 92 pipes were found (within 5 mm) and no wrong pipe. Before a level seen beside one wall
+  only counted for a step, two pipes side by side that hid half the floor left the step
+  unmodelled there: 89 were found, one 12 mm off, with one wrong pipe.
 - A pipe 0.5–4 cm from a wall in a 10–13 mm noise scan makes the bottom width read about 2 mm
   narrow (up to 5 mm, 48 scenes). A pipe within about 1 cm of a wall was missed in 10 of 72
-  scenes whose scan also held the wall directly behind it; no warning says so.
+  scenes whose scan also held the wall directly behind it; no warning says so. Of 108 DN110
+  or DN160 lying on the floor 0.5–2 cm from a wall (6–13 mm noise), 105 were sized within
+  10 % (at least 1 cm) and three came out 17–55 mm small. Before a free fit with its bottom
+  above the floor stopped passing for a pipe sunk in its bedding, 83 were (a DN110 at 10 mm
+  noise came out 89–98 mm).
+- Two pipes side by side were tested in 144 scenes (DN110 or DN160 pairs touching, 2 cm or
+  5 cm apart, 6–16 mm noise). 260 of the 288 pipes were sized within 10 % (at least 1 cm), and
+  7 came out more than 15 mm off. Before each pipe was refitted without the points it shares
+  with the other, and a fit that cut into the floor was retried on the hypothesis's own width,
+  the counts were 205 and 34 (a DN110 pair 5 cm apart at 16 mm noise was lost in 12 of 12
+  scenes). Up to 10 mm noise every pipe of the 72 pairs was found, 2 mm small to 5 mm large.
+  Two DN110 at 13–16 mm noise that touch or lie 2 cm apart were often taken as one 118–165 mm
+  pipe, found with a 71–75 mm piece beside one of them, found up to 18 mm too large, or
+  missed (and a DN160 pair 2 cm apart at 16 mm noise once as one 199 mm pipe). At 16 mm the
+  DN110 diameters are reported as uncertain; at 13 mm no warning says so.
 - A floor falling 14% across the trench next to a wall battered 17° read 2 cm too deep
   (one scene; cross-falls up to 12% next to vertical walls stay within about 6 mm).
 - Depth is measured from a plane fitted to the ground around the opening. Where the ground
@@ -123,6 +154,10 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   centimetres off (9 cm for a 0.37 m trench bowing 57 cm over 9 m).
 - In a pit about as wide as it is long, the axis is ambiguous, so length and width may be
   swapped. The analysis warns about it.
+- On the OpenTrench3D photogrammetry captures, which frame the trench closely, the ground around
+  the opening is small and uneven and the plane fitted to it changes with the random seed, and
+  so do the pipes found: in one test capture a pipe was found at four of eight seeds (see
+  [docs/OPENTRENCH3D.md](docs/OPENTRENCH3D.md)). No warning says so.
 
 ## Requirements
 

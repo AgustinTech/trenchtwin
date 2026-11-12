@@ -122,6 +122,25 @@ def test_a_pipe_bending_with_a_long_floor_wave_keeps_its_size(noise: float) -> N
     assert [u.diameter_mm for u in an.utilities] == pytest.approx([110.0], abs=8.0)
 
 
+def test_the_pipe_search_runs_again_while_the_floor_beside_the_pipes_keeps_changing() -> None:
+    # The floor profile is measured again with the pipes found on it, and the pipe search
+    # then runs on its relief. A duct bending with the floor hides the floor beside it until
+    # it is fitted right, so the relief that profile told was still partial: the search took
+    # the duct for a stiff 83 mm pipe, and only the profile measured after it saw the floor
+    # at the station that decides it.
+    cloud, _ = shaped_trench(
+        width=0.6,
+        floor_wave=0.035,
+        floor_wavelength=3.0,
+        pipes=((0.055, 0.1),),
+        pipes_bend=True,
+        noise=0.005,
+        seed=307,
+    )
+    an = analyze(cloud, AnalysisConfig())
+    assert [u.diameter_mm for u in an.utilities] == pytest.approx([110.0], abs=8.0)
+
+
 def test_the_second_pipe_search_does_not_lose_ducts_the_first_one_found() -> None:
     # Regression: two DN64 ducts covering a 0.5 m floor at 14 mm noise were found by the
     # first pipe search; the floor measured beside them then departed from the line by a few
@@ -273,6 +292,65 @@ def test_a_pipe_along_a_stepped_floor_keeps_its_size(scene: dict, radius: float)
     cloud, _ = shaped_trench(**_STEP_SCENE, floor_step=0.35, **scene)
     (along,) = [u for u in analyze(cloud).utilities if u.crossing_angle_deg < 10.0]
     assert along.radius == pytest.approx(radius, abs=0.004)
+
+
+@pytest.mark.parametrize(
+    ("width", "depth", "batter", "step", "at", "pipes", "noise", "yaw", "seed"),
+    [
+        (
+            0.6942,
+            1.3543,
+            8.0,
+            0.299,
+            -0.186,
+            ((0.1575, 0.1389), (0.08, -0.1943)),
+            0.0068,
+            101.8,
+            909,
+        ),
+        (
+            0.8992,
+            1.9334,
+            15.0,
+            0.2559,
+            -0.9835,
+            ((0.055, -0.2362), (0.1575, 0.2346)),
+            0.0061,
+            41.8,
+            936,
+        ),
+    ],
+)
+def test_a_floor_step_beside_two_pipes_is_modelled(
+    width: float,
+    depth: float,
+    batter: float,
+    step: float,
+    at: float,
+    pipes: tuple[tuple[float, float], ...],
+    noise: float,
+    yaw: float,
+    seed: int,
+) -> None:
+    # Regression: two pipes side by side hid one half of the floor, and a station's level was
+    # kept only where seen on both halves, so the step was not modelled and the pipe search
+    # followed it as relief: a DN160 beside a DN315 was lost, a DN110 came out 98 mm.
+    cloud, _ = shaped_trench(
+        length=7.0,
+        width=width,
+        depth=depth,
+        batter_l_deg=batter,
+        batter_r_deg=batter,
+        floor_step=step,
+        floor_step_at=at,
+        pipes=pipes,
+        density=2500.0,
+        noise=noise,
+        yaw_deg=yaw,
+        seed=seed,
+    )
+    found = sorted(u.diameter_mm for u in analyze(cloud).utilities)
+    assert found == pytest.approx(sorted(2000.0 * r for r, _ in pipes), abs=8.0)
 
 
 def test_a_large_pipe_crossing_a_stepped_floor_is_found_and_no_pipe_along_it() -> None:

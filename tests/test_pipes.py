@@ -11,6 +11,7 @@ from trenchtwin.core._legacy.models import PointCloud, Trench
 from trenchtwin.core._legacy.pipes import (
     _floor_layer,
     _Limits,
+    _lm_cylinder,
     _local_floor,
     _residuals,
     detect_pipes,
@@ -29,6 +30,67 @@ def _match(result, truth):
         d = [np.linalg.norm(u.axis_point - p["axis_point"]) for u in result.utilities]
         out.append(result.utilities[int(np.argmin(d))] if d and min(d) < 0.08 else None)
     return out
+
+
+@pytest.mark.parametrize(
+    ("radius", "noise"), [(DN110, 0.010), (DN160, 0.010)], ids=["DN110", "DN160"]
+)
+def test_two_pipes_2cm_apart_are_both_sized_right(radius, noise):
+    """The first of two pipes side by side was fitted with its neighbour's flank in its band
+    and came out 14-35 mm too large (12 of 24 such pipes at 10 mm noise)."""
+    half = radius + 0.01  # 2 cm between the two surfaces
+    cloud, _ = shaped_trench(
+        width=0.85,
+        depth=1.3,
+        pipes=((radius, -0.046 - half), (radius, -0.046 + half)),
+        density=2500.0,
+        noise=noise,
+        yaw_deg=7.4,
+        seed=700,
+    )
+    pipes = analyze(cloud).utilities
+    assert len(pipes) == 2
+    for pipe in pipes:
+        assert pipe.diameter_mm == pytest.approx(2000 * radius, abs=10.0)
+
+
+def test_two_touching_pipes_at_10mm_noise_are_not_sized_small():
+    """Each of two pipes side by side was refitted without the points about as near to the
+    other: that took its points scattered towards the other pipe and kept those scattered
+    inwards, and two DN160 that touch came out 151 mm at 10 mm noise."""
+    cloud, _ = shaped_trench(
+        width=0.805,
+        depth=1.3,
+        pipes=((DN160, 0.09 - DN160), (DN160, 0.09 + DN160)),
+        density=2500.0,
+        noise=0.01,
+        yaw_deg=25.9,
+        seed=701,
+    )
+    pipes = analyze(cloud).utilities
+    assert len(pipes) == 2
+    for pipe in pipes:
+        assert pipe.diameter_mm == pytest.approx(160.0, abs=5.0)
+
+
+def test_two_small_pipes_5cm_apart_at_16mm_noise_are_both_found():
+    """The refinement gates of one DN110 (4-9 cm at 16 mm noise) reached the crown of another
+    5 cm away and both fits ran off to one circle through the two crowns: the pair was lost in
+    12 of 12 scenes, while one DN110 alone was found in 6 of 6."""
+    half = DN110 + 0.025
+    cloud, _ = shaped_trench(
+        width=0.85,
+        depth=1.3,
+        pipes=((DN110, -0.046 - half), (DN110, -0.046 + half)),
+        density=2500.0,
+        noise=0.016,
+        yaw_deg=7.4,
+        seed=700,
+    )
+    pipes = analyze(cloud).utilities
+    assert len(pipes) == 2
+    for pipe in pipes:
+        assert pipe.diameter_mm == pytest.approx(110.0, abs=12.0)
 
 
 @pytest.mark.parametrize("seed", [0, 3, 4, 8])
@@ -144,6 +206,22 @@ def test_cylinder_residual_is_perpendicular_to_an_oblique_axis():
     assert np.abs(res).max() < 1e-9
 
 
+def test_a_circle_fit_through_a_straight_line_is_abandoned_once_its_radius_runs_off():
+    """A flat slice of floor pulls the circle towards a line; an arc is fitted as before."""
+    rng = np.random.default_rng(3)
+    n = 600
+    u = rng.uniform(0.0, 3.0, n)
+    x0 = np.array([0.0, -0.1, 0.1, 0.0, 0.0])
+    line = np.column_stack([rng.uniform(-0.4, 0.4, n), 0.003 * rng.standard_normal(n)])
+    assert np.isnan(_lm_cylinder(line, u, x0, False, r_max=0.8)).all()
+    t = rng.uniform(0.3, math.pi - 0.3, n)
+    arc = np.column_stack([0.1 * np.cos(t), 0.1 * np.sin(t)])
+    arc += 0.003 * rng.standard_normal((n, 2))
+    capped = _lm_cylinder(arc, u, x0, False, r_max=0.8)
+    assert capped[2] == pytest.approx(0.1, abs=0.002)
+    assert np.array_equal(capped, _lm_cylinder(arc, u, x0, False))
+
+
 def test_hanging_pipe_at_20mm_noise_is_not_pulled_onto_the_floor():
     """The resting-on-the-floor model is for crowns seen at high noise, not for hanging pipes."""
     depth = 1.4
@@ -210,6 +288,27 @@ def test_pipe_bedded_into_the_floor_keeps_its_size_at_10mm_noise(bed):
         found.append([u.diameter_mm for u in analyze(cloud).utilities])
     assert all(len(d) == 1 for d in found)
     assert [d[0] for d in found] == pytest.approx([110.0] * 3, abs=8.0)
+
+
+@pytest.mark.parametrize(
+    ("width", "yaw", "side"), [(0.98, 48.6, -1), (0.91, 171.1, 1), (0.76, 53.7, -1)]
+)
+def test_pipe_on_the_floor_1cm_from_a_wall_keeps_its_size_at_10mm_noise(width, yaw, side):
+    """Regression: the wall inset cuts off the pipe's side facing the wall, the free circle on
+    the rest came out with its bottom 12-19 mm above the floor and 91-98 mm across, and that
+    bottom passed for one lying in its bedding, so the resting cylinder was not preferred."""
+    cloud, _ = shaped_trench(
+        width=width,
+        depth=1.3,
+        pipes=((DN110, side * (width / 2 - DN110 - 0.01)),),
+        density=2500.0,
+        noise=0.01,
+        yaw_deg=yaw,
+        seed=900,
+    )
+    found = [u.diameter_mm for u in analyze(cloud).utilities]
+    assert len(found) == 1
+    assert found[0] == pytest.approx(110.0, abs=8.0)
 
 
 @pytest.mark.parametrize(
@@ -479,6 +578,32 @@ def test_pipe_crossing_the_trench_is_found_with_its_size_angle_and_cover(angle, 
     assert pipe.cover == pytest.approx(depth - lift - 2 * radius, abs=0.01)
 
 
+@pytest.mark.parametrize(
+    ("angle", "radius", "lift"),
+    [(40.0, DN110, 0.0), (45.0, DN160, 0.5), (50.0, 0.1575, 0.3)],
+    ids=["DN110@40-on-floor", "DN160@45-hanging", "DN315@50"],
+)
+def test_pipe_crossing_the_trench_diagonally_is_found_with_its_size_angle_and_cover(
+    angle, radius, lift
+):
+    """A pipe crossing at 35-55 deg was in neither search: the along-axis one reaches 35 deg,
+    the one across the trench 55 deg. 3 of 20 such pipes (DN110-DN315) were found."""
+    depth = 1.4
+    cloud, _ = shaped_trench(
+        width=1.1,
+        depth=depth,
+        pipes=((radius, 0.0, -lift, angle),),
+        density=2500.0,
+        noise=0.006,
+        yaw_deg=-63.0,
+        seed=48,
+    )
+    (pipe,) = analyze(cloud).utilities
+    assert pipe.diameter_mm == pytest.approx(2000 * radius, abs=5.0)
+    assert pipe.crossing_angle_deg == pytest.approx(angle, abs=1.0)
+    assert pipe.cover == pytest.approx(depth - lift - 2 * radius, abs=0.01)
+
+
 def _utility(point, direction, radius, length):
     d = np.asarray(direction, dtype=np.float64)
     return Utility(
@@ -568,3 +693,96 @@ def test_pipe_lying_across_the_floor_at_a_step_gives_no_wrong_size():
     )
     for pipe in analyze(cloud).utilities:
         assert pipe.diameter_mm == pytest.approx(110.0, abs=10.0)
+
+
+@pytest.mark.parametrize(
+    ("scene", "diameter", "angle"),
+    [
+        # a DN315 resting on the upper level, over a 0.33 m step 0.25 m from its middle
+        (
+            {
+                "width": 1.5795601849768057,
+                "depth": 1.2824944620030365,
+                "batter_l_deg": 8.0,
+                "batter_r_deg": 8.0,
+                "floor_step": 0.33482448522087793,
+                "floor_step_at": 0.2501108953553782,
+                "floor_slope": 0.02,
+                "pipes": ((0.1575, 0.0, 0.0, 60.0),),
+                "noise": 0.009815150759554855,
+                "yaw_deg": 61.03780258044317,
+                "seed": 959,
+            },
+            315.0,
+            60.0,
+        ),
+        # a DN160 on the lower level, against the face of a 0.28 m step
+        (
+            {
+                "width": 1.1879907639847378,
+                "depth": 1.6242219194755314,
+                "batter_l_deg": 8.0,
+                "batter_r_deg": 8.0,
+                "floor_step": 0.2804314068177036,
+                "floor_step_at": -0.005507546305215135,
+                "floor_slope": -0.02,
+                "pipes": ((DN160, 0.0, 0.2804314068177036, 90.0),),
+                "noise": 0.0033635898301442183,
+                "yaw_deg": 20.670942941098403,
+                "seed": 3074,
+            },
+            160.0,
+            90.0,
+        ),
+    ],
+)
+def test_pipe_crossing_at_a_floor_step_is_found(scene, diameter, angle):
+    """A pipe crossing the trench at a floor step was not reported: every run of the cross
+    search there was taken for the step's face and edge (on 80 such scenes, 17 pipes found)."""
+    cloud, _ = shaped_trench(length=7.0, density=2500.0, **scene)
+    pipes = analyze(cloud).utilities
+    assert len(pipes) == 1
+    assert pipes[0].diameter_mm == pytest.approx(diameter, abs=10.0)
+    assert pipes[0].crossing_angle_deg == pytest.approx(angle, abs=3.0)
+
+
+@pytest.mark.parametrize(
+    ("scene", "diameter"),
+    [
+        (
+            {
+                "width": 1.2531721040394692,
+                "depth": 1.1258584386703687,
+                "floor_step": 0.20654426174406443,
+                "floor_step_at": 0.15242544999212204,
+                "pipes": ((0.1575, 0.0, 0.0, 60.0),),
+                "noise": 0.00679830393735089,
+                "yaw_deg": 104.19777793454983,
+                "seed": 3032,
+            },
+            315.0,
+        ),
+        (
+            {
+                "width": 0.7398171981801402,
+                "depth": 1.021702182521226,
+                "floor_step": 0.2207795697805025,
+                "floor_step_at": 0.35482739791153295,
+                "pipes": ((0.1, 0.0, 0.0, 60.0),),
+                "noise": 0.003471474472980404,
+                "yaw_deg": 171.28820813870388,
+                "seed": 3010,
+            },
+            200.0,
+        ),
+    ],
+)
+def test_pipe_crossing_at_60_deg_is_not_taken_for_pieces_along_the_trench(scene, diameter):
+    """A DN315 or DN200 crossing at 60 deg was reported as one or two pieces at 34-35 deg
+    (74-159 mm): the along-trench search fitted them at its 35 deg limit, and the cross search
+    then dropped the pipe itself, which passes through them."""
+    cloud, _ = shaped_trench(length=7.0, density=2500.0, **scene)
+    pipes = analyze(cloud).utilities
+    assert len(pipes) == 1
+    assert pipes[0].diameter_mm == pytest.approx(diameter, abs=10.0)
+    assert pipes[0].crossing_angle_deg == pytest.approx(60.0, abs=3.0)

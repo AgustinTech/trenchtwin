@@ -46,9 +46,23 @@ inspecting Water Areas 1 and 4, so neither capture is held out for them. The CPU
 utility points with 793,308 false positives. The CPU baseline stays in the research script. It
 produces candidate points and has no cylinder fitting or geometry export.
 
-On the ARM64 Mac, TrenchTwin's median analysis times were 225, 462 and 210 ms over three runs
-per scan. They were 220, 290 and 136 ms before the search for pipes crossing the trench was added,
-which found nothing new on these scans, and 161, 120 and 90 ms before the per-wall geometry merge. The CPU baseline took 0.43–0.64 s per scan for one run of feature extraction and inference.
+These results use the default seed, and they depend on it. The trench frame starts from a ground
+plane fitted by random sampling, and in these captures, which frame the trench closely, the ground
+around it is small and uneven (one side of Water Area 1 lies 0.6 m higher, and Heating Area 1 is a
+bent, V-shaped trench). Over seeds 0–7, Water Area 4 matched 40,125–55,575 utility points (454–796
+false positives), Water Area 5 matched 5,475–5,503 points at four seeds (449–460 false positives)
+and none at the other four, and Heating Area 2 none at any seed. Water Area 2 stayed at
+9,938–9,940 points (132 false positives). Nothing was found at two seeds in Water Area 3, four in
+Heating Area 1 and two in Water Area 1, and at two other seeds Water Area 1 had 15,964 and 22,752
+false positives (76% and 73% precision). Drawing 3,000 planes instead of 300 and keeping the
+best-supported one among the highest steadied Water Areas 3, 4 and 5, but Water Area 1 then found
+nothing at seven of eight seeds, so the rule was not adopted.
+
+On the ARM64 Mac, TrenchTwin's median analysis times were 204, 414 and 239 ms over nine runs
+per scan. The searches for pipes crossing the trench (across it and at 45° either side) found
+nothing new on these scans; before the first of them was added the times were 220, 290 and 136 ms,
+and before the per-wall geometry merge 161, 120 and 90 ms. The CPU baseline took 0.43–0.64 s per
+scan for one run of feature extraction and inference.
 The timings exclude reading and writing PLY files.
 
 ## Reproduce

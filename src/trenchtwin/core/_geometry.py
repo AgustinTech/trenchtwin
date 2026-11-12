@@ -962,8 +962,10 @@ def find_floor_step(
     the profile, was fitted as pipes.
 
     Each station's level is the lowest dense layer between the walls within
-    :data:`_STEP_BAND` of the detector line, kept only where it is seen on both halves of the
-    floor (a pipe or a wall fragment is not). A step is two levels, each a straight line of
+    :data:`_STEP_BAND` of the detector line, kept only where it is seen beside one wall or the
+    other (a pipe crown or a wall fragment is not). Seen on both halves only, it was lost where
+    two pipes side by side hide one half (a DN160 beside a DN315: the step was then followed as
+    relief, and the DN160 lost). A step is two levels, each a straight line of
     the same slope over at least :data:`_STEP_PLATEAU` stations, that differ by
     :data:`_STEP_MIN` or more, with at most :data:`_STEP_RAMP_MAX` between them. The foot of
     the walls must agree with both levels: a pipe ending in the middle of the trench raises
@@ -996,7 +998,7 @@ def find_floor_step(
         level = _lowest_layer(hs[lo[i] : hi[i]], noise)
         near = np.abs(hs[lo[i] : hi[i]] - level) < tol
         vw = vs[lo[i] : hi[i]]
-        if (near & (vw < v_mid - side)).sum() >= 5 and (near & (vw > v_mid + side)).sum() >= 5:
+        if (near & (vw < v_mid - side)).sum() >= 5 or (near & (vw > v_mid + side)).sum() >= 5:
             levels[i] = level
     idx = np.flatnonzero(np.isfinite(levels))
     n = idx.size

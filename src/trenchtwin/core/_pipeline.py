@@ -69,6 +69,8 @@ _RELIEF_STATIONS = 3
 #: The pipe search runs again when the relief measured beside the pipes departs from the one
 #: it followed by more than this many scan-noise sigmas somewhere.
 _RELIEF_REDO = 1.0
+#: ... and again while it keeps changing, this many times at most.
+_RELIEF_REDOS = 2
 #: The trench is reported as curved when its walls bow more than this (m) off a straight line
 #: over its length (the sagitta): every measurement uses one straight axis.
 _MAX_BOW = 0.1
@@ -89,9 +91,12 @@ _MAX_WALL_INSET = 0.05
 #: line (a rough floor deviates from the line by a few centimetres).
 _PIPE_FLOOR_WINDOW = 0.04
 _CROSSING_MIN_DEG = 45.0  # crossing-search runs nearer the axis belong to the along-axis search
+_DIAGONAL_DEG = 45.0  # axis of the searches between the two, either side of the trench axis
+_DIAGONAL_ANGLES = (30.0, 60.0)  # crossing angles (deg) those searches report
 _CROSSING_MIN_SPAN = 0.8  # fraction of the wall-to-wall run a crossing pipe must be seen over
 _HALO_M = 0.10  # m, the space above a crossing run beside its surface
 _CROSSING_MAX_HALO = 0.25  # points there, as a fraction of the surface count, that reject it
+_STEEP_ALONG_DEG = 30.0  # along-axis runs this steep or more are tested for crowding too
 #: Largest share of a fitted cylinder's surface count observed inside it (an earth bank or a
 #: floor-wall corner fitted as a large pipe encloses material; a pipe is hollow to the scanner)
 _MAX_ENCLOSED = 0.02
@@ -746,7 +751,28 @@ def _detect_utilities(
     )
 
     pipes = [pipe for pipe in pipes if not _encloses_material(pipe, xyz, det.noise)]
+    # a run near the search's 35 deg limit may be a piece of a pipe crossing more steeply,
+    # fitted at that limit (a DN315 at 60 deg came out as a 159 mm run at 35 deg, and the cross
+    # search then dropped the pipe itself, which passes through it): like a crossing run, it is
+    # dropped when the rest of that pipe crowds the space beside it
+    band = max(0.02, 3.0 * det.noise)
+    pieces = []
+    for pipe in pipes:
+        angle = math.degrees(math.acos(min(abs(float(pipe.direction @ frame.u)), 1.0)))
+        if angle < _STEEP_ALONG_DEG:
+            continue
+        others = np.zeros(len(xyz), dtype=bool)
+        for other in pipes:
+            if other is not pipe:
+                others |= _near_axis(other, xyz, other.radius + band)
+        if _crowded(pipe, xyz[in_trench & ~others], det.noise):
+            pieces.append(pipe)
+    pipes = [pipe for pipe in pipes if not any(pipe is piece for piece in pieces)]
     pipes += _crossing_pipes(xyz, suv, in_trench, pipes, det, left, right, config, shape)
+    for side in (1.0, -1.0):  # pipes crossing at 35-55 deg, between the two searches above
+        pipes += _crossing_pipes(
+            xyz, suv, in_trench, pipes, det, left, right, config, shape, side * _DIAGONAL_DEG
+        )
     return _utilities_from_pipes(pipes, frame, length, det.ground)
 
 
@@ -760,18 +786,24 @@ def _crossing_pipes(
     right: WallLine,
     config: AnalysisConfig,
     shape: _FloorShape,
+    axis_deg: float = 90.0,
 ) -> list[LegacyPipe]:
-    """Pipes crossing the trench at 55-90 deg in plan, such as an existing utility that spans
-    the excavation.
+    """Pipes crossing the trench in plan, such as an existing utility that spans the
+    excavation: at 55-90 deg with the search axis across the trench (``axis_deg`` 90), at
+    35-55 deg with it at 45 deg either side of the trench axis.
 
-    The straight-pipe search fits pipes within 35 deg of its axis, so it runs a second time
-    with its axis across the trench, on the points the along-axis pipes leave unexplained. Its
-    centre line crosses the middle of the trench at the floor level most stations have; along
-    the trench the floor is given as its linear gradient. The heights are not shifted by the
+    The straight-pipe search fits pipes within 35 deg of its axis, so it runs again with its
+    axis at ``axis_deg`` to the trench axis, on the points the pipes found so far (``along``)
+    leave unexplained. Its centre line runs from wall to wall through the middle of the trench
+    at the floor level most stations have; across it the floor is given as its linear
+    gradient. The heights are not shifted by the
     floor's relief along the trench: a pipe lying across the floor reads as relief there, and
     shifting a crossing pipe's points by it would also bend its cross-section. Beyond a step
     of the floor, the search would take the other level for something standing on the floor,
-    so that level's layer is left out.
+    so that level's layer is left out, and so is the step's face up to the upper level's layer:
+    its face and edge joined the arc of a pipe crossing there (a DN110 lying 13 cm from a 0.2 m
+    step came out 148 mm). Rejecting every run beside a step instead lost most pipes crossing
+    there (17 of 80 found on synthetic scenes, 53 with the face left out).
 
     A crossing run is one trench width long, so it must show its crown and flanks at several
     stations (strict support) and be seen from wall to wall. A run that would pass through
@@ -799,25 +831,43 @@ def _crossing_pipes(
             (np.abs(step - level) > max(0.02, 3.0 * det.noise))
             & (xyz[:, 2] < floor_here + max(0.03, 4.0 * det.noise))
         )
+        lo_u = min(shape.step.u0, shape.step.u1) - band
+        hi_u = max(shape.step.u0, shape.step.u1) + band
+        upper = float(np.max(shape.step.offset(np.array([lo_u, hi_u]))))
+        candidates &= ~(
+            (u > lo_u)
+            & (u < hi_u)
+            & (xyz[:, 2] < floor_here - step + upper + max(0.03, 4.0 * det.noise))
+        )
     if candidates.sum() < config.utility_min_points:
         return []
 
     width = float(left.a - right.a)
-    n_cl = max(2, round(width / 0.1) + 1)
+    cos_t, sin_t = math.cos(math.radians(axis_deg)), abs(math.sin(math.radians(axis_deg)))
+    n_cl = max(2, round(width / sin_t / 0.1) + 1)
     v_cl = np.linspace(float(right.a), float(left.a), n_cl)
-    centre_line = frame.from_frame(np.column_stack([np.zeros(n_cl), v_cl, np.zeros(n_cl)]))
-    centre_line[:, 2] = det.floor_z + level + shape.cross * (v_cl - shape.v_mid)
-    along_fall = det.floor_slope * np.asarray(frame.u, dtype=np.float64)[:2]
+    s_cl = v_cl * cos_t / sin_t * math.copysign(1.0, axis_deg)
+    centre_line = frame.from_frame(np.column_stack([s_cl, v_cl, np.zeros(n_cl)]))
+    centre_line[:, 2] = (
+        det.floor_z + level + det.floor_slope * s_cl + shape.cross * (v_cl - shape.v_mid)
+    )
+    # the floor's gradient across the centre line (along it, the centre line follows it)
+    u_xy, v_xy = (np.asarray(e, dtype=np.float64)[:2] for e in (frame.u, frame.v))
+    grad = det.floor_slope * u_xy + shape.cross * v_xy
+    line_xy = centre_line[-1, :2] - centre_line[0, :2]
+    line_xy /= np.linalg.norm(line_xy)
+    fall = grad - (grad @ line_xy) * line_xy
     trench = LegacyTrench(
         ground_z=det.ground_z_centre,
         floor_z=det.floor_z,
-        width=det.length,
-        length=width,
+        width=det.length * sin_t + width * abs(cos_t),
+        length=width / sin_t,
         centre_line=centre_line,
         mask=candidates,
         depth=det.ground_z_centre - det.floor_z,
-        floor_cross=(float(along_fall[0]), float(along_fall[1])),
+        floor_cross=(float(fall[0]), float(fall[1])),
     )
+    lo, hi = (_CROSSING_MIN_DEG, 90.0) if axis_deg == 90.0 else _DIAGONAL_ANGLES
     found = detect_pipes(
         LegacyCloud(points=xyz),
         trench,
@@ -830,7 +880,7 @@ def _crossing_pipes(
     kept: list[LegacyPipe] = []
     for crossing in found:
         angle = math.degrees(math.acos(min(abs(float(crossing.direction @ frame.u)), 1.0)))
-        if angle < _CROSSING_MIN_DEG:
+        if not lo <= angle <= hi:
             continue
         # a pipe that crosses the trench enters both walls: a run seen over part of the width
         # is a piece of something else (a large pipe at 35-55 deg came out as such pieces)
@@ -841,8 +891,6 @@ def _crossing_pipes(
             continue
         # material inside it is tested between the walls, which the pipe enters at both ends
         if _encloses_material(crossing, xyz[in_trench], det.noise):
-            continue
-        if _against_step(crossing, det, shape, band):
             continue
         others = np.zeros(len(xyz), dtype=bool)
         for other in found:
@@ -856,37 +904,15 @@ def _crossing_pipes(
     return kept
 
 
-def _against_step(pipe: LegacyPipe, det: _Detection, shape: _FloorShape, band: float) -> bool:
-    """Whether a crossing run lies against a step of the floor, below its upper level.
-
-    There the step's face and edge join the pipe's arc (a DN110 lying 13 cm from a 0.2 m step
-    came out 148 mm), so the cross search does not report it.
-    """
-    step = shape.step
-    if step is None:
-        return False
-    ends = det.frame.to_frame(np.vstack([pipe.start, pipe.end]))
-    radius = float(pipe.radius)
-    zone_lo, zone_hi = min(step.u0, step.u1) - radius - band, max(step.u0, step.u1) + radius + band
-    if float(np.max(ends[:, 0])) < zone_lo or float(np.min(ends[:, 0])) > zone_hi:
-        return False
-    upper = float(np.max(step.offset(np.array([zone_lo, zone_hi]))))
-    station = float(np.mean(ends[:, 0]))
-    floor_mid = (
-        det.floor_z
-        + det.floor_slope * station
-        + float(np.interp(station, shape.stations_u, shape.relief))
-    )
-    return float(pipe.axis_point[2]) - radius < floor_mid + upper + band
-
-
 def _crowded(pipe: LegacyPipe, xyz: np.ndarray, noise: float) -> bool:
     """Whether points crowd the space just above a fitted run, beside its surface.
 
     Beside a pipe there is air. Beside a piece of a larger object fitted at the wrong angle
     lies the rest of that object: on 46 synthetic crossing pipes at 55-90 deg the points within
     :data:`_HALO_M` above the axis (off the surface) were at most 1.4 % of the surface count,
-    beside a wrong 222 mm piece of a DN315 at 45 deg 169 %.
+    beside a wrong 222 mm piece of a DN315 at 45 deg 169 %. On the along-axis runs steeper than
+    :data:`_STEEP_ALONG_DEG` in the synthetic sweeps, at most 0.3 % beside a pipe and 67-190 %
+    beside pieces of DN200 and DN315 crossing at 60 deg.
     """
     band = max(0.01, 2.5 * noise)
     radius = float(pipe.radius)
@@ -1569,12 +1595,17 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     # trench it sees no relief from wall to wall. When the floor measured beside the pipes
     # undulates where the pipe search took it flat, the search runs again on that relief (a
     # pipe resting on the crests of a wavy floor was otherwise fitted down to its mean level).
+    # A duct bending with the floor hides it until the duct is fitted right, so the profile
+    # measured beside it may tell more relief once more (a DN110 came out 83 and 88 mm after
+    # one search): the search runs again while the relief changes, twice at most.
     line0 = (floor_h0, det.floor_slope)
-    relief = _relief_beside_pipes(
-        _without_step(floor, shape), stations_u, length, line0, det.noise, shape.relief
-    )
-    redo = np.max(np.abs(relief - shape.relief)) > _RELIEF_REDO * det.noise
-    if footprint_conflict is None and utilities and redo:
+    for _ in range(_RELIEF_REDOS):
+        relief = _relief_beside_pipes(
+            _without_step(floor, shape), stations_u, length, line0, det.noise, shape.relief
+        )
+        redo = np.max(np.abs(relief - shape.relief)) > _RELIEF_REDO * det.noise
+        if not (footprint_conflict is None and utilities and redo):
+            break
         shape = replace(shape, relief=relief)
         utilities = _detect_utilities(xyz, suv, det, left, right, config, shape)
         pipes_f = _pipes_in_frame(utilities, frame)

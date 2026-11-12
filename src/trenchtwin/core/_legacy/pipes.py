@@ -46,11 +46,12 @@ The pipes are returned sorted by lateral offset (``v`` of the axis midpoint); th
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy import ndimage
-from scipy.optimize import least_squares
+from scipy.optimize import leastsq
 
 from .models import Pipe, PointCloud, Trench
 
@@ -86,6 +87,7 @@ _SHEAR_CELL_M = 0.01  # occupancy cell of the shear search
 _SHEAR_EVAL = 20_000  # points used by the shear search (evenly thinned)
 _GATE_SCHEDULE = (2.0, 1.5, 1.2, 1.0, 1.0, 1.0, 1.0)  # refinement gates, in units of tol
 _TIGHT_SCHEDULE = (1.0,) * 7  # gates of the retry that stays on its hypothesis
+_RUNAWAY_RADIUS = 2.0  # a fit is abandoned once its radius is this times the largest kept one
 _REST_SLACK = 0.03  # the resting cylinder is used unless the free one has > 3 % more support
 _BEDDING_TOL = 0.02  # m, a free fit whose bottom is this close to the floor is taken as resting
 _DENSITY_CELL_M = 0.1  # cell of the floor occupancy grid that measures the scan density
@@ -130,8 +132,8 @@ def _mad_sigma(x: np.ndarray) -> float:
 def _axis_frame(centre_line: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Origin and orthonormal frame ``(axis, lateral, up)`` of the trench centre line.
 
-    ``axis`` points from the first to the last centre-line sample (including the floor slope),
-    ``lateral = cross(z, axis)`` is horizontal and ``up = cross(axis, lateral)`` is perpendicular to
+    ``axis`` is the direction of the least-squares line through the centre-line samples
+    (including the floor slope), pointing from the first towards the last, ``lateral = cross(z, axis)`` is horizontal and ``up = cross(axis, lateral)`` is perpendicular to
     both; ``(axis, lateral, up)`` is right-handed.
     """
     cl = np.asarray(centre_line, dtype=np.float64)
@@ -343,27 +345,79 @@ def _residuals(x: np.ndarray, q: np.ndarray, u: np.ndarray) -> np.ndarray:
     return np.hypot(s * (q[:, 0] - x[0] - x[3] * u), q[:, 1] - x[1] - x[4] * u) - x[2]
 
 
-def _lm_cylinder(q: np.ndarray, u: np.ndarray, x0: np.ndarray, drift: bool) -> np.ndarray:
-    """Geometric least-squares fit of the circle (and optionally its drift along ``u``)."""
-    n_par = 5 if drift else 3
+def _foot(x: np.ndarray, q: np.ndarray, u: np.ndarray) -> np.ndarray:
+    """The points ``(v, w)`` moved along the radius onto the surface of the cylinder ``x``
+    (see :func:`_residuals`): where on it each point lies, whatever its own scatter."""
+    s = 1.0 / math.sqrt(1.0 + float(x[3]) ** 2)
+    dv, dw = s * (q[:, 0] - x[0] - x[3] * u), q[:, 1] - x[1] - x[4] * u
+    scale = x[2] / np.maximum(np.hypot(dv, dw), 1e-12)
+    return np.column_stack([x[0] + x[3] * u + dv * scale / s, x[1] + x[4] * u + dw * scale])
 
-    def split(p: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+
+def _lm(
+    fun: Callable[[np.ndarray], np.ndarray],
+    jac: Callable[[np.ndarray], np.ndarray],
+    p0: np.ndarray,
+) -> np.ndarray:
+    """Levenberg-Marquardt (MINPACK ``lmder``) least squares of ``fun`` from ``p0``.
+
+    The same call, tolerances and scaling as ``least_squares(fun, p0, jac=jac, method="lm",
+    max_nfev=200)`` in SciPy 1.16 or later and the same result, without that function's
+    per-call wrapping and its extra Jacobian evaluation: 0.39 against 0.45 ms for a typical
+    700-point fit. Before 1.16 ``least_squares`` scaled the parameters by a fixed unit instead
+    of by the Jacobian, so the fits depended on the SciPy installed; these do not.
+    """
+    return np.asarray(
+        leastsq(fun, p0, Dfun=jac, full_output=True, ftol=1e-8, xtol=1e-8, gtol=1e-8, maxfev=200)[0]
+    )
+
+
+class _RunawayFit(Exception):
+    """The radius of a least-squares fit ran past its limit (see :func:`_lm_cylinder`)."""
+
+
+def _lm_cylinder(
+    q: np.ndarray, u: np.ndarray, x0: np.ndarray, drift: bool, r_max: float = math.inf
+) -> np.ndarray:
+    """Geometric least-squares fit of the circle (and optionally its drift along ``u``).
+
+    Points that do not lie on an arc (a slice of floor or wall) pull the circle towards a
+    straight line: its radius grows without bound, to tens of metres, and the fit runs to its
+    evaluation limit (on the seven OpenTrench3D scans 51 of 3951 fits used over 100 evaluations
+    and 346 of the 1134 ms spent fitting). Once the radius passes ``r_max`` the fit is abandoned
+    and the parameters are NaN, which :func:`_sane` rejects as it would the radius. No fit of a
+    cylinder that was kept there went above 0.61 of the largest radius kept.
+    """
+    n_par = 5 if drift else 3
+    # MINPACK asks for the Jacobian at the point it has just evaluated: the terms of the last
+    # evaluation are kept for it (the same arithmetic, so the same result)
+    last_p = [b""]  # the parameters' bytes: an exact match, cheaper to test than the arrays
+    last: list[np.ndarray] = []
+
+    def terms(p: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, np.ndarray]:
+        key = p.tobytes()
+        if key == last_p[0]:
+            return last[0], last[1], last[2], float(last[3]), last[4]
         dv, dw = q[:, 0] - p[0], q[:, 1] - p[1]
         s = 1.0
         if drift:
             dv = dv - p[3] * u
             dw = dw - p[4] * u
             s = 1.0 / math.sqrt(1.0 + float(p[3]) ** 2)
-        return dv, dw, s
+        dvs = s * dv
+        dist = np.hypot(dvs, dw)
+        last_p[0] = key
+        last[:] = [dv, dw, dvs, np.float64(s), dist]
+        return dv, dw, dvs, s, dist
 
     def fun(p: np.ndarray) -> np.ndarray:
-        dv, dw, s = split(p)
-        return np.hypot(s * dv, dw) - p[2]
+        if p[2] > r_max:
+            raise _RunawayFit
+        return terms(p)[4] - p[2]
 
     def jac(p: np.ndarray) -> np.ndarray:
-        dv, dw, s = split(p)
-        dvs = s * dv
-        rho = np.maximum(np.hypot(dvs, dw), 1e-12)
+        dv, dw, dvs, s, dist = terms(p)
+        rho = np.maximum(dist, 1e-12)
         jac_m = np.empty((len(q), n_par))
         jac_m[:, 0] = -s * dvs / rho
         jac_m[:, 1] = -dw / rho
@@ -374,9 +428,12 @@ def _lm_cylinder(q: np.ndarray, u: np.ndarray, x0: np.ndarray, drift: bool) -> n
             jac_m[:, 4] = -dw / rho * u
         return jac_m
 
-    sol = least_squares(fun, x0[:n_par], jac=jac, method="lm", max_nfev=200)
+    try:
+        sol = _lm(fun, jac, x0[:n_par])
+    except _RunawayFit:
+        return np.full(5, np.nan)
     out = np.zeros(5)
-    out[:n_par] = sol.x
+    out[:n_par] = sol
     return out
 
 
@@ -410,16 +467,17 @@ def _refine_cylinder(
     """
     x = np.array([circle[0], circle[1], circle[2], shear, 0.0])
     inl = np.zeros(len(q), dtype=bool)
+    r_max = _RUNAWAY_RADIUS * r_bounds[1]
     for k, factor in enumerate(schedule):
         inl_new = np.abs(_residuals(x, q, u)) < factor * tol
         if int(inl_new.sum()) < 8:
             return None
         use_drift = (k >= 1 or shear != 0.0) and float(np.ptp(u[inl_new])) > 0.5
-        x_new = _lm_cylinder(q[inl_new], u[inl_new], x, use_drift)
+        x_new = _lm_cylinder(q[inl_new], u[inl_new], x, use_drift, r_max)
         if not _sane(x_new, r_bounds):
             return None
         if use_drift and _drift_too_large(x_new):
-            x_new = _lm_cylinder(q[inl_new], u[inl_new], x, False)
+            x_new = _lm_cylinder(q[inl_new], u[inl_new], x, False, r_max)
             if not _sane(x_new, r_bounds):
                 return None
         converged = k >= 3 and np.array_equal(inl_new, inl) and np.abs(x_new - x).max() < 1e-5
@@ -603,6 +661,19 @@ def _best_cylinder(
             x = _refine_cylinder(
                 q[fit_idx], u[fit_idx], circle, lim.tol, r_bounds, shear, _TIGHT_SCHEDULE
             )
+            if x is not None and x[1] - x[2] < bottom_min:
+                # At 16 mm noise that gate (4 cm) still reaches the crown of a DN110 5 cm away
+                # (both pipes of such a pair were lost); refit on the hypothesis's own span
+                own = np.abs(q[fit_idx, 0] - circle[0]) <= circle[2] + lim.tol
+                x = _refine_cylinder(
+                    q[fit_idx][own],
+                    u[fit_idx][own],
+                    circle,
+                    lim.tol,
+                    r_bounds,
+                    shear,
+                    _TIGHT_SCHEDULE,
+                )
         if x is None:
             continue
         refined.append(x)
@@ -657,8 +728,7 @@ def _lm_resting(q: np.ndarray, u: np.ndarray, x0: np.ndarray, floor: float) -> n
         )
 
     p0 = np.array([x0[0], x0[2], x0[3]])
-    sol = least_squares(fun, p0, jac=jac, method="lm", max_nfev=200)
-    cv, r, dv = sol.x
+    cv, r, dv = _lm(fun, jac, p0)
     return np.array([cv, floor + r, r, dv, 0.0])
 
 
@@ -684,11 +754,14 @@ def _prefer_resting(
     An F test on the free fit's own inliers was tried first: those inliers are selected by the
     free model and truncated at the candidate cut, so at high noise the free fit always won.
 
-    A free fit whose bottom already lies on the floor, or a little into its bedding (within
-    ``max(1.5 sigma, _BEDDING_TOL)``), is kept: it agrees with the resting model and also
-    measures how far the pipe sits in its bed, which the resting model would turn into a
-    smaller radius (a DN110 bedded 1 cm deep came out 103 mm). The free fits that go wrong on
-    a crown at high noise put the bottom several sigmas below or above the floor.
+    A free fit whose bottom already lies on the floor, or a little into its bedding (up to
+    ``max(sigma, _BEDDING_TOL)`` below it, or half a sigma above), is kept: it agrees with the
+    resting model and also measures how far the pipe sits in its bed, which the resting model
+    would turn into a smaller radius (a DN110 bedded 1 cm deep came out 103 mm). The free fits
+    that go wrong on a crown at high noise put the bottom several sigmas below or above the
+    floor, and so does one whose arc is cut off at a wall as well as at the candidate cut: a
+    DN110 1 cm from a wall at 10 mm noise came out 91-98 mm with its bottom 12-19 mm up, which
+    passed for bedding while the tolerance was the same above the floor as below it.
     """
     if lim.cut - lim.floor < 0.5 * x[2]:
         return x  # the candidates reach well below the crown: the free fit is well posed
@@ -696,7 +769,7 @@ def _prefer_resting(
     if int(inl.sum()) < 8:
         return x
     floor = _local_floor(x, lim) + _crest(u[inl], lim)
-    bedded = abs(float(x[1] - x[2]) - floor) <= max(lim.sigma, _BEDDING_TOL)
+    bedded = -max(lim.sigma, _BEDDING_TOL) <= float(x[1] - x[2]) - floor <= 0.5 * lim.sigma
     drift = bool(x[3] != 0.0 or x[4] != 0.0)
     xr = _lm_resting(q[inl], u[inl], x, floor)
     if not drift:
@@ -943,7 +1016,7 @@ def _search(
     if len(kept) < len(fits):  # the survivors may have lost points to the dropped fragments
         kept = [_polish(x, m, q, uu, lim) for x, m in kept]
         kept = [(x, m) for x, m in kept if _support_ratio(x, uu[m], len(m), lim) >= _MIN_SUPPORT]
-    return kept
+    return _share_out(kept, q, uu, lim)
 
 
 def _total_score(
@@ -1092,6 +1165,56 @@ def detect_pipes(
     found = [_make_pipe(x, q[m], uu[m], (origin, axis, lateral, up), u_range) for x, m in kept]
     found.sort(key=lambda item: item[0])
     return [pipe for _, pipe in found]
+
+
+def _share_out(
+    fits: list[tuple[np.ndarray, np.ndarray]], q: np.ndarray, u: np.ndarray, lim: _Limits
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Refit cylinders that share points on the points nearer their own surface.
+
+    The first of two pipes side by side is fitted while its neighbour is still there: within
+    its inlier band (2.5 noise sigmas) lie the neighbour's flank and the floor between them,
+    and its circle grows towards them (a DN110 2 cm from another came out 140 mm at 10 mm
+    noise, while the second, fitted on what the first left, came out right). Each cylinder
+    whose band shares points with another one's is refitted, a few times, without the points
+    whose foot on its surface lies within the other one's band, and without those nearer the
+    other surface: the stretch of surface the two bands share (the valley between two pipes
+    that touch) is left to neither, as either circle grows into it. The stretch is told by
+    where on the surface a point lies, not by its own distance to either: leaving out the
+    points about as near to both took the ones scattered towards the other pipe and kept those
+    scattered inwards, and a DN160 touching another came out 150-156 mm at 10 mm noise. A
+    cylinder that shares no point is left as it is.
+    """
+    if len(fits) < 2:
+        return fits
+    r_bounds = (0.5 * lim.r_lo, 2.0 * lim.r_hi)
+    fits = list(fits)
+    for _ in range(3):
+        res = np.abs(np.array([_residuals(x, q, u) for x, _ in fits]))
+        changed = False
+        for k, (x, _) in enumerate(fits):
+            band = res[k] < lim.tol
+            other = np.delete(res, k, axis=0).min(axis=0)
+            shared = band & (other < lim.tol)
+            if not shared.any():
+                continue
+            foot = _foot(x, q, u)
+            near = np.min(
+                [np.abs(_residuals(y, foot, u)) for j, (y, _) in enumerate(fits) if j != k], axis=0
+            )
+            own = np.flatnonzero(band & (near >= lim.tol) & (other >= res[k]))
+            if own.size < 8:
+                continue
+            drift = float(np.ptp(u[own])) > 0.5
+            x_new = _lm_cylinder(q[own], u[own], x, drift)
+            if not _sane(x_new, r_bounds) or _drift_too_large(x_new):
+                continue
+            x_new = _prefer_resting(x_new, q[own], u[own], lim, r_bounds)
+            fits[k] = (x_new, own)
+            changed = True
+        if not changed:
+            break
+    return fits
 
 
 def _polish(
