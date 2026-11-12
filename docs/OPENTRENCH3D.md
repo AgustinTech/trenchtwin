@@ -58,7 +58,7 @@ false positives (76% and 73% precision). Drawing 3,000 planes instead of 300 and
 best-supported one among the highest steadied Water Areas 3, 4 and 5, but Water Area 1 then found
 nothing at seven of eight seeds, so the rule was not adopted.
 
-On the ARM64 Mac, TrenchTwin's median analysis times were 214, 470 and 261 ms over nine runs
+On the ARM64 Mac, TrenchTwin's median analysis times were 204, 414 and 239 ms over nine runs
 per scan. The searches for pipes crossing the trench (across it and at 45° either side) found
 nothing new on these scans; before the first of them was added the times were 220, 290 and 136 ms,
 and before the per-wall geometry merge 161, 120 and 90 ms. The CPU baseline took 0.43–0.64 s per
