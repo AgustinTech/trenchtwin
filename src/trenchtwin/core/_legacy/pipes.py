@@ -391,11 +391,13 @@ def _lm_cylinder(
     n_par = 5 if drift else 3
     # MINPACK asks for the Jacobian at the point it has just evaluated: the terms of the last
     # evaluation are kept for it (the same arithmetic, so the same result)
+    last_p = [b""]  # the parameters' bytes: an exact match, cheaper to test than the arrays
     last: list[np.ndarray] = []
 
     def terms(p: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, np.ndarray]:
-        if last and np.array_equal(last[0], p):
-            return last[1], last[2], last[3], float(last[4]), last[5]
+        key = p.tobytes()
+        if key == last_p[0]:
+            return last[0], last[1], last[2], float(last[3]), last[4]
         dv, dw = q[:, 0] - p[0], q[:, 1] - p[1]
         s = 1.0
         if drift:
@@ -404,7 +406,8 @@ def _lm_cylinder(
             s = 1.0 / math.sqrt(1.0 + float(p[3]) ** 2)
         dvs = s * dv
         dist = np.hypot(dvs, dw)
-        last[:] = [p.copy(), dv, dw, dvs, np.float64(s), dist]
+        last_p[0] = key
+        last[:] = [dv, dw, dvs, np.float64(s), dist]
         return dv, dw, dvs, s, dist
 
     def fun(p: np.ndarray) -> np.ndarray:
