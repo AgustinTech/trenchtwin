@@ -69,6 +69,8 @@ _RELIEF_STATIONS = 3
 #: The pipe search runs again when the relief measured beside the pipes departs from the one
 #: it followed by more than this many scan-noise sigmas somewhere.
 _RELIEF_REDO = 1.0
+#: ... and again while it keeps changing, this many times at most.
+_RELIEF_REDOS = 2
 #: The trench is reported as curved when its walls bow more than this (m) off a straight line
 #: over its length (the sagitta): every measurement uses one straight axis.
 _MAX_BOW = 0.1
@@ -1548,12 +1550,17 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     # trench it sees no relief from wall to wall. When the floor measured beside the pipes
     # undulates where the pipe search took it flat, the search runs again on that relief (a
     # pipe resting on the crests of a wavy floor was otherwise fitted down to its mean level).
+    # A duct bending with the floor hides it until the duct is fitted right, so the profile
+    # measured beside it may tell more relief once more (a DN110 came out 83 and 88 mm after
+    # one search): the search runs again while the relief changes, twice at most.
     line0 = (floor_h0, det.floor_slope)
-    relief = _relief_beside_pipes(
-        _without_step(floor, shape), stations_u, length, line0, det.noise, shape.relief
-    )
-    redo = np.max(np.abs(relief - shape.relief)) > _RELIEF_REDO * det.noise
-    if footprint_conflict is None and utilities and redo:
+    for _ in range(_RELIEF_REDOS):
+        relief = _relief_beside_pipes(
+            _without_step(floor, shape), stations_u, length, line0, det.noise, shape.relief
+        )
+        redo = np.max(np.abs(relief - shape.relief)) > _RELIEF_REDO * det.noise
+        if not (footprint_conflict is None and utilities and redo):
+            break
         shape = replace(shape, relief=relief)
         utilities = _detect_utilities(xyz, suv, det, left, right, config, shape)
         pipes_f = _pipes_in_frame(utilities, frame)

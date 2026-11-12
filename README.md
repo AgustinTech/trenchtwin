@@ -99,7 +99,9 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   level could not be checked against the foot of the walls.
 - On a floor undulating by ±1.5–5 cm along the trench (4–12 mm scan noise, 156 scenes), a
   pipe's diameter was up to 1 cm off in trenches 0.5 m or wider and up to 2.2 cm in narrower
-  ones. No warning says so.
+  ones. No warning says so. A duct bending with such a floor (51 scenes, DN110–DN250, 4–12 mm
+  noise) was within 5 mm in the 42 trenches 0.5 m or wider; in 0.4 m trenches a DN240 bending
+  with a ±5 cm wave was missed at 8 and 12 mm noise.
 - The floor is sampled every 0.25 m along the axis. One step in the floor, vertical or a ramp
   up to 1 m long, is modelled when it is 10 cm or more, both levels are seen over a metre each
   and the foot of the walls agrees with them. On 40 scenes with 0.15–0.45 m steps and 12 with

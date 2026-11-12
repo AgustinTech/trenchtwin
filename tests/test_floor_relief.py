@@ -122,6 +122,25 @@ def test_a_pipe_bending_with_a_long_floor_wave_keeps_its_size(noise: float) -> N
     assert [u.diameter_mm for u in an.utilities] == pytest.approx([110.0], abs=8.0)
 
 
+def test_the_pipe_search_runs_again_while_the_floor_beside_the_pipes_keeps_changing() -> None:
+    # The floor profile is measured again with the pipes found on it, and the pipe search
+    # then runs on its relief. A duct bending with the floor hides the floor beside it until
+    # it is fitted right, so the relief that profile told was still partial: the search took
+    # the duct for a stiff 83 mm pipe, and only the profile measured after it saw the floor
+    # at the station that decides it.
+    cloud, _ = shaped_trench(
+        width=0.6,
+        floor_wave=0.035,
+        floor_wavelength=3.0,
+        pipes=((0.055, 0.1),),
+        pipes_bend=True,
+        noise=0.005,
+        seed=307,
+    )
+    an = analyze(cloud, AnalysisConfig())
+    assert [u.diameter_mm for u in an.utilities] == pytest.approx([110.0], abs=8.0)
+
+
 def test_the_second_pipe_search_does_not_lose_ducts_the_first_one_found() -> None:
     # Regression: two DN64 ducts covering a 0.5 m floor at 14 mm noise were found by the
     # first pipe search; the floor measured beside them then departed from the line by a few
