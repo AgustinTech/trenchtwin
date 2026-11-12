@@ -22,7 +22,7 @@ struct ScanRow: View {
         AdaptiveStack(spacing: Space.l) {
             TrenchGlyph(
                 spec: scan.sectionSpec, pipes: scan.metrics?.utilities ?? 0,
-                isAnalysing: !scan.isFinished, tint: scan.status == .failed ? .secondary : .accentColor
+                isAnalysing: !scan.isFinished, tint: scan.status == .failed ? .secondary : .primary
             )
             .frame(width: 76, height: 64)
             .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: Radius.inner, style: .continuous))

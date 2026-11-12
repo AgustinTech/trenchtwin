@@ -15,6 +15,9 @@ nonisolated struct TrenchSectionShape: Shape {
     var spec: SectionShapeSpec
     /// Ground shown on each side of the trench, as a fraction of the top width.
     var shoulder: Double = 0.35
+    /// Whether the path runs along the ground beside the cut. Without it the path is the cut
+    /// alone (walls and floor); the layout keeps the shoulders' room either way.
+    var showsShoulders = true
     /// Rect to lay the section out in; nil uses the whole frame SwiftUI proposes.
     var frame: CGRect?
 
@@ -43,23 +46,51 @@ nonisolated struct TrenchSectionShape: Shape {
         let floorY = groundY + spec.depth * scale
         let shoulderWidth = spec.widthTop * shoulder * scale
         var path = Path()
-        path.move(to: CGPoint(x: cx - halfTop - shoulderWidth, y: groundY))
-        path.addLine(to: CGPoint(x: cx - halfTop, y: groundY))
+        if showsShoulders {
+            path.move(to: CGPoint(x: cx - halfTop - shoulderWidth, y: groundY))
+            path.addLine(to: CGPoint(x: cx - halfTop, y: groundY))
+        } else {
+            path.move(to: CGPoint(x: cx - halfTop, y: groundY))
+        }
         path.addLine(to: CGPoint(x: cx - halfBottom, y: floorY))
         path.addLine(to: CGPoint(x: cx + halfBottom, y: floorY))
         path.addLine(to: CGPoint(x: cx + halfTop, y: groundY))
-        path.addLine(to: CGPoint(x: cx + halfTop + shoulderWidth, y: groundY))
+        if showsShoulders {
+            path.addLine(to: CGPoint(x: cx + halfTop + shoulderWidth, y: groundY))
+        }
         return path
+    }
+
+    /// Rects for up to three pipes drawn as rings of `lineWidth` resting on the floor: spread
+    /// across it, clear of the walls and of each other, as large as the floor allows (4.5 pt
+    /// radius at most, so a wide trench doesn't get balloons).
+    func pipeRings(count: Int, lineWidth: CGFloat, in rect: CGRect) -> [CGRect] {
+        let n = min(max(count, 0), 3)
+        guard n > 0 else { return [] }
+        let (scale, cx, groundY) = layout(in: rect)
+        let floorY = groundY + spec.depth * scale
+        let gap: CGFloat = 0.8  // between rings, in radii
+        let room = spec.widthBottom * scale - 2 * (1.5 * lineWidth + 1.5)
+        let r = min(max(room / (2 * CGFloat(n) + gap * CGFloat(n - 1)), 1.5), 4.5)
+        let pitch = r * (2 + gap)
+        let cy = floorY - lineWidth - 0.5 - r
+        return (0..<n).map { i in
+            let x = cx + (CGFloat(i) - CGFloat(n - 1) / 2) * pitch
+            return CGRect(x: x - r, y: cy - r, width: 2 * r, height: 2 * r)
+        }
     }
 }
 
-/// Thumbnail of a scan: its real cross-section proportions, the pipes as dots, and a
-/// sweeping scan line while the analysis runs.
+/// Thumbnail of a scan, drawn the way a section is on a drawing: the ground as a faint mass
+/// and hairline, the cut to scale in one fine line, the pipes as rings on its floor. While the
+/// analysis runs a scan pass traces the cut instead.
 struct TrenchGlyph: View {
     var spec: SectionShapeSpec
     var pipes: Int = 0
     var isAnalysing = false
-    var tint: Color = .accentColor
+    var tint: Color = .primary
+
+    static let lineWidth: CGFloat = 1.25
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -67,27 +98,23 @@ struct TrenchGlyph: View {
         GeometryReader { proxy in
             // More room above than below, so the cut reads as a hole in the ground.
             let rect = CGRect(x: 6, y: 14, width: proxy.size.width - 12, height: proxy.size.height - 22)
-            let shape = TrenchSectionShape(spec: spec, frame: rect)
-            let (scale, cx, groundY) = shape.layout(in: rect)
+            let cut = TrenchSectionShape(spec: spec, showsShoulders: false, frame: rect)
+            let line = Self.lineWidth
             ZStack {
                 SoilShape(spec: spec, rect: rect)
-                    .fill(Color(hex: 0xA2845E).opacity(isAnalysing ? 0.12 : 0.22))
-                // While analysing only a ghost of the outline shows; the scan pass traces it.
-                shape
-                    .stroke(
-                        isAnalysing ? AnyShapeStyle(Color.primary.opacity(0.14)) : AnyShapeStyle(tint),
-                        style: StrokeStyle(lineWidth: isAnalysing ? 1.5 : 2.5, lineCap: .round, lineJoin: .round))
-                // Pipes resting near the floor, spaced across the bottom width.
-                let floorY = groundY + spec.depth * scale
-                let r = max(3, min(spec.widthBottom * scale / 8, 7))
-                ForEach(0..<min(pipes, 3), id: \.self) { i in
-                    let span = spec.widthBottom * scale * 0.5
-                    let x = pipes == 1 ? cx : cx - span / 2 + span * CGFloat(i) / CGFloat(min(pipes, 3) - 1)
-                    Circle()
-                        .fill(PointLabel.utility.color)
-                        .frame(width: r * 2, height: r * 2)
-                        .position(x: x, y: floorY - r - 3)
+                    .fill(Color.primary.opacity(isAnalysing ? 0.03 : 0.05))
+                GroundLine(spec: spec, rect: rect)
+                    .stroke(Color.primary.opacity(0.2), lineWidth: 1)
+                // While analysing only a ghost of the cut shows; the scan pass traces it.
+                cut.stroke(
+                    isAnalysing ? Color.primary.opacity(0.14) : tint,
+                    style: StrokeStyle(lineWidth: isAnalysing ? 1 : line, lineCap: .round, lineJoin: .round))
+                Path { path in
+                    for ring in cut.pipeRings(count: pipes, lineWidth: line, in: rect) {
+                        path.addEllipse(in: ring)
+                    }
                 }
+                .stroke(Ink.orange, lineWidth: line)  // the "2 pipes" label's orange, legible on light tiles
                 if isAnalysing {
                     ScanPass(spec: spec, rect: rect, reduceMotion: reduceMotion)
                 }
@@ -119,6 +146,23 @@ private struct SoilShape: Shape {
         path.addLine(to: CGPoint(x: bounds.maxX, y: bounds.maxY))
         path.addLine(to: CGPoint(x: bounds.minX, y: bounds.maxY))
         path.closeSubpath()
+        return path
+    }
+}
+
+/// The ground surface on each side of the cut, from the edges of the view to the cut's rim.
+private struct GroundLine: Shape {
+    var spec: SectionShapeSpec
+    var rect: CGRect
+
+    nonisolated func path(in bounds: CGRect) -> Path {
+        let (scale, cx, groundY) = TrenchSectionShape(spec: spec).layout(in: rect)
+        let halfTop = spec.widthTop / 2 * scale
+        var path = Path()
+        path.move(to: CGPoint(x: bounds.minX, y: groundY))
+        path.addLine(to: CGPoint(x: cx - halfTop, y: groundY))
+        path.move(to: CGPoint(x: cx + halfTop, y: groundY))
+        path.addLine(to: CGPoint(x: bounds.maxX, y: groundY))
         return path
     }
 }
