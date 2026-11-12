@@ -72,6 +72,13 @@ final class ScanStore {
         return url
     }
 
+    /// `trenchtwin://scan/<id>` -> id, when the id is valid.
+    static func scanID(fromDeepLink url: URL) -> String? {
+        guard url.scheme == "trenchtwin", url.host() == "scan" else { return nil }
+        let id = url.lastPathComponent
+        return APIClient.isValidScanID(id) ? id : nil
+    }
+
     func checkConnection() async {
         guard let client else {
             connection = .offline(String(localized: "Enter a server address such as 192.168.1.20:8000."))

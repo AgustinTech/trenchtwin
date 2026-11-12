@@ -4,6 +4,18 @@
 <dict>
 	<!-- The TrenchTwin API runs on a Mac on the same network over plain HTTP.
 	     Local networking only; every other host still requires HTTPS. -->
+	<!-- trenchtwin://scan/<id> opens a scan's result. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>io.trenchtwin.TrenchTwin</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>trenchtwin</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

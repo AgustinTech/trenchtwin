@@ -80,6 +80,9 @@ struct ScansView: View {
             }
         }
         .task { await store.refresh() }
+        .onOpenURL { url in
+            if let id = ScanStore.scanID(fromDeepLink: url) { path = [id] }
+        }
         .sensoryFeedback(.success, trigger: store.finishedCount)
         .sheet(isPresented: $showSettings) { ServerSettingsView() }
         .fullScreenCover(isPresented: $showCapture) { CaptureView() }
