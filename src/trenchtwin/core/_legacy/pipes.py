@@ -132,8 +132,8 @@ def _mad_sigma(x: np.ndarray) -> float:
 def _axis_frame(centre_line: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Origin and orthonormal frame ``(axis, lateral, up)`` of the trench centre line.
 
-    ``axis`` points from the first to the last centre-line sample (including the floor slope),
-    ``lateral = cross(z, axis)`` is horizontal and ``up = cross(axis, lateral)`` is perpendicular to
+    ``axis`` is the direction of the least-squares line through the centre-line samples
+    (including the floor slope), pointing from the first towards the last, ``lateral = cross(z, axis)`` is horizontal and ``up = cross(axis, lateral)`` is perpendicular to
     both; ``(axis, lateral, up)`` is right-handed.
     """
     cl = np.asarray(centre_line, dtype=np.float64)
