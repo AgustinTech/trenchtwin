@@ -216,4 +216,164 @@ struct CloudRendererTests {
         add(renderer, [[0, 0, -1]], observations: [1], at: 0)
         #expect(renderer.count == 1)
     }
+
+    // MARK: Wireframe
+
+    /// A rectangle facing the camera at depth `z`, as two triangles sharing a diagonal.
+    static func rectangle(x: ClosedRange<Float>, y: ClosedRange<Float>, z: Float) -> SurfacePatch {
+        SurfacePatch(
+            id: UUID(), transform: matrix_identity_float4x4,
+            vertices: [[x.lowerBound, y.lowerBound, z], [x.upperBound, y.lowerBound, z],
+                       [x.lowerBound, y.upperBound, z], [x.upperBound, y.upperBound, z]],
+            indices: [0, 1, 2, 2, 1, 3])
+    }
+
+    /// Frames at 60 Hz from `start` for `seconds`; returns the last.
+    func run(_ renderer: CloudRenderer, from start: TimeInterval, seconds: TimeInterval) throws -> Frame {
+        var frame = try render(renderer, at: start)
+        for i in 1...max(Int(seconds * 60), 1) {
+            frame = try render(renderer, at: start + Double(i) / 60)
+        }
+        return frame
+    }
+
+    func brightness(_ c: SIMD4<UInt8>) -> Int { (Int(c.x) + Int(c.y) + Int(c.z)) / 3 }
+
+    @Test func edgesAreListedOnceEach() {
+        let edges = CloudRenderer.edges(of: [0, 1, 2, 2, 1, 3])
+        #expect(edges.count == 5)
+        #expect(Set(edges.map { [$0.x, $0.y] }) == [[0, 1], [1, 2], [0, 2], [1, 3], [2, 3]])
+    }
+
+    /// Lines run along the edges, glowing cyan around where the camera points, and the inside
+    /// of each triangle stays clear.
+    @Test func linesTraceTheEdgesOfTheSurface() throws {
+        let renderer = try makeRenderer()
+        renderer.setRecording(true)
+        renderer.setAim([0, 0, -1])
+        renderer.setPatch(Self.rectangle(x: -0.3...0.3, y: -0.3...0.3, z: -1), now: 0)
+        let frame = try run(renderer, from: 0, seconds: 0.5)
+
+        let background = frame.at(5, 5)
+        let edge = Self.pixel(of: [-0.3, 0, -1])
+        let lit = (0..<5).map { frame.at(edge.x - 2 + $0, edge.y) }.max { brightness($0) < brightness($1) }!
+        #expect(brightness(lit) > brightness(background) + 40, "\(lit) vs \(background)")
+        #expect(Int(lit.x) > Int(lit.z) + 40, "lines in focus are cyan: \(lit)")
+        let inside = Self.pixel(of: [-0.12, -0.12, -1])
+        #expect(abs(brightness(frame.at(inside.x, inside.y)) - brightness(background)) <= 2)
+    }
+
+    /// Only the surface around the aim is in focus; covered surface elsewhere stays quiet, so
+    /// the view never fills with glowing mesh.
+    @Test func linesAwayFromTheAimAreQuiet() throws {
+        let renderer = try makeRenderer()
+        renderer.setRecording(true)
+        renderer.setAim([0, 0, -1])
+        renderer.setPatch(Self.rectangle(x: -0.3...0.3, y: -0.3...0.3, z: -1), now: 0)
+        renderer.setPatch(Self.rectangle(x: 1.0...1.6, y: -0.3...0.3, z: -2.5), now: 0)
+        let frame = try run(renderer, from: 0, seconds: 0.5)
+
+        func brightest(_ p: SIMD3<Float>) -> SIMD4<UInt8> {
+            let at = Self.pixel(of: p)
+            return (-2...2).map { frame.at(at.x + $0, at.y) }.max { brightness($0) < brightness($1) }!
+        }
+        let near = brightest([-0.3, 0.1, -1])
+        let away = brightest([1.0, 0.1, -2.5])
+        let background = brightness(frame.at(5, 5))
+        #expect(brightness(away) > background + 10, "still visible: \(away)")
+        #expect(brightness(near) > brightness(away) + 30, "\(near) vs \(away)")
+        #expect(Int(near.x) - Int(near.z) > Int(away.x) - Int(away.z) + 30, "only the focus is cyan")
+    }
+
+    @Test func newPiecesFadeIn() throws {
+        let renderer = try makeRenderer()
+        renderer.setRecording(true)
+        renderer.setPatch(Self.rectangle(x: -0.3...0.3, y: -0.3...0.3, z: -1), now: 10)
+        let frame = try render(renderer, at: 10)
+        let edge = Self.pixel(of: [-0.3, 0, -1])
+        #expect(abs(brightness(frame.at(edge.x, edge.y)) - brightness(frame.at(5, 5))) <= 2)
+    }
+
+    /// The wireframe reads as a surface: a line behind a nearer piece is hidden, and shows
+    /// again beside it.
+    @Test func linesBehindASurfaceAreHidden() throws {
+        let renderer = try makeRenderer()
+        renderer.setRecording(true)
+        renderer.setPatch(Self.rectangle(x: -0.3...0.3, y: -0.3...0.3, z: -1), now: 0)
+        renderer.setPatch(Self.rectangle(x: -1.2...1.2, y: -0.1...0.1, z: -2), now: 0)
+        let frame = try run(renderer, from: 0, seconds: 0.5)
+        let background = brightness(frame.at(5, 5))
+
+        func peak(_ p: SIMD3<Float>) -> Int {
+            let at = Self.pixel(of: p)
+            return (-2...2).map { brightness(frame.at(at.x, at.y + $0)) }.max()!
+        }
+        #expect(peak([0.4, 0.1, -2]) <= background + 3, "hidden behind the near piece")
+        #expect(peak([1.0, 0.1, -2]) > background + 15, "visible beside it")
+    }
+
+    /// Points measured earlier don't shine through a surface that is now in front of them.
+    @Test func pointsBehindASurfaceAreHidden() throws {
+        let renderer = try makeRenderer()
+        renderer.setRecording(true)
+        renderer.setPatch(Self.rectangle(x: -0.3...0.3, y: -0.3...0.3, z: -1), now: 0)
+        let hidden: SIMD3<Float> = [0.1, 0.1, -2]
+        let beside: SIMD3<Float> = [1.0, 0, -2]
+        add(renderer, [hidden, beside], observations: [1, 1], at: 0)
+        let frame = try run(renderer, from: 0, seconds: 0.5)
+        let background = Int(frame.at(5, 5).x)
+        let h = Self.pixel(of: hidden)
+        let v = Self.pixel(of: beside)
+        #expect(abs(Int(frame.at(h.x, h.y).x) - background) <= 3, "\(frame.at(h.x, h.y))")
+        #expect(Int(frame.at(v.x, v.y).x) > background + 40, "\(frame.at(v.x, v.y))")
+    }
+
+    @Test func piecesAreKeptOnlyWhileRecording() throws {
+        let renderer = try makeRenderer()
+        let piece = Self.rectangle(x: -0.3...0.3, y: -0.3...0.3, z: -1)
+        renderer.setPatch(piece)
+        #expect(renderer.patchCount == 0)
+        renderer.setRecording(true)
+        renderer.setPatch(piece)
+        renderer.setPatch(piece)  // refined: replaced, not added
+        #expect(renderer.patchCount == 1)
+        renderer.removePatches([piece.id])
+        #expect(renderer.patchCount == 0)
+        renderer.setPatch(piece)
+        renderer.reset()
+        #expect(renderer.patchCount == 0)
+    }
+
+    @Test func depthConventionIsReadFromTheProjection() {
+        #expect(!CloudRenderer.hasReversedDepth(Self.projection))
+        // Same field of view with near at depth 1 and far at 0.
+        var reversed = Self.projection
+        reversed.columns.2.z = 0.05 / (100 - 0.05)
+        reversed.columns.3.z = 100 * 0.05 / (100 - 0.05)
+        #expect(CloudRenderer.hasReversedDepth(reversed))
+    }
+
+    // MARK: Finishing sweep
+
+    /// Stopping sends one wide sweep over the whole capture, from where the camera pointed.
+    func finishFrame(animates: Bool) throws -> (Frame, far: (x: Int, y: Int)) {
+        let renderer = try makeRenderer()
+        renderer.setAnimatesWave(animates)
+        let aim: SIMD3<Float> = [0, 0, -2]
+        let far: SIMD3<Float> = [-2.5, 0, -4]  // 3.2 m from the aim
+        add(renderer, [aim, far], observations: [1, 1], at: 0)
+        renderer.setAim(aim)
+        renderer.setRecording(true, now: 0)
+        _ = try render(renderer, at: 1)
+        renderer.setRecording(false, now: 2)
+        let frame = try render(renderer, at: 2 + 3.2 / Double(CloudRenderer.finishWave.speed))
+        return (frame, Self.pixel(of: far))
+    }
+
+    @Test func stoppingSweepsOverEverything() throws {
+        let (swept, far) = try finishFrame(animates: true)
+        let (still, _) = try finishFrame(animates: false)
+        #expect(Int(swept.red(near: far)) > Int(still.red(near: far)) + 60)
+    }
 }
+

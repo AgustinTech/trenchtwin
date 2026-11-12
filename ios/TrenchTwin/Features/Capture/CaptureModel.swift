@@ -5,7 +5,7 @@ import SwiftUI
 import TrenchTwinKit
 import UniformTypeIdentifiers
 
-/// Drives one LiDAR capture: the AR session, recording, the coverage overlay and the export.
+/// Drives one LiDAR capture: the AR session, recording, the live view and the export.
 @Observable
 final class CaptureModel {
     enum Failure: Equatable {
@@ -31,45 +31,11 @@ final class CaptureModel {
         ARWorldTrackingConfiguration.isSupported && ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth)
     }
 
-    /// How bright each piece of the coverage wireframe is. Pieces ARKit is refining right now
-    /// (where the camera points) light up quickly and stay lit; once the camera moves on they
-    /// settle slowly to a calm level. The bright lines follow the phone, and what is already
-    /// covered stays visible behind them. New pieces fade in the same way instead of popping on.
-    nonisolated enum CoverageGlow {
-        /// A refinement keeps a piece lit for this long. ARKit refines a piece in view at most
-        /// every `FrameReceiver.patchInterval`, so it stays lit between refinements.
-        static let hold: TimeInterval = FrameReceiver.patchInterval * 1.6
-        /// Time constants for lighting up and for settling, in seconds.
-        static let rise: TimeInterval = 0.12
-        static let fall: TimeInterval = 0.6
-        /// Opacity of covered surfaces the camera has moved away from.
-        static let settled: Float = 0.3
-
-        static func target(sinceRefined: TimeInterval) -> Float {
-            sinceRefined < hold ? 1 : settled
-        }
-
-        /// One frame of exponential smoothing toward `target`; never overshoots.
-        static func step(_ current: Float, toward target: Float, dt: TimeInterval) -> Float {
-            let tau = target > current ? rise : fall
-            return target + (current - target) * Float(exp(-dt / tau))
-        }
-    }
-
-    private struct OverlayPatch {
-        let entity: ModelEntity
-        var refined: TimeInterval
-        var opacity: Float = 0
-    }
-
     @ObservationIgnored private weak var view: ARView?
-    @ObservationIgnored private let overlay = AnchorEntity(world: .zero)
-    @ObservationIgnored private var patches: [UUID: OverlayPatch] = [:]
     @ObservationIgnored private var frameUpdates: (any Cancellable)?
-    /// Bumped when the overlay is cleared, so meshes still being built for it are dropped.
-    @ObservationIgnored private var overlayGeneration = 0
+    @ObservationIgnored private var hasPostProcess = false
     @ObservationIgnored private var receiver: FrameReceiver!
-    /// The live point cloud over the camera image; `nil` without Metal.
+    /// The live wireframe and point cloud over the camera image; `nil` without Metal.
     @ObservationIgnored private let renderer = CloudRenderer(capacity: FrameReceiver.capacity)
 
     init() {
@@ -79,14 +45,8 @@ final class CaptureModel {
                 Task { @MainActor in self.apply(status) }
             },
             onCloud: { [renderer] delta in renderer?.apply(delta) },
-            onPatch: { [weak self] patch in
-                guard let self else { return }
-                Task { @MainActor in await self.show(patch) }
-            },
-            onRemovePatches: { [weak self] ids in
-                guard let self else { return }
-                Task { @MainActor in self.remove(ids) }
-            },
+            onPatch: { [renderer] patch in renderer?.setPatch(patch) },
+            onRemovePatches: { [renderer] ids in renderer?.removePatches(ids) },
             onFailure: { [weak self] error in
                 guard let self else { return }
                 Task { @MainActor in self.fail(error) }
@@ -105,15 +65,16 @@ final class CaptureModel {
         self.view = view
         view.session.delegate = receiver
         view.session.delegateQueue = receiver.queue
-        view.scene.addAnchor(overlay)
-        if let renderer {
-            // Not main-actor: RealityKit decides which thread renders.
-            view.renderCallbacks.postProcess = { @Sendable context in renderer.draw(context) }
-        }
-        frameUpdates = view.scene.subscribe(to: SceneEvents.Update.self) { [weak self, weak view] event in
+        frameUpdates = view.scene.subscribe(to: SceneEvents.Update.self) { [weak self, weak view] _ in
             guard let self, let view else { return }
+            if let renderer, !hasPostProcess {
+                // On the first frame, not before: RealityKit's setter traps if the scene's camera
+                // isn't fully set up yet (seen in the Simulator with a camera added just before).
+                // Not main-actor: RealityKit decides which thread renders.
+                view.renderCallbacks.postProcess = { @Sendable context in renderer.draw(context) }
+                hasPostProcess = true
+            }
             renderer?.setCamera(view.cameraTransform.matrix)
-            updateGlow(dt: event.deltaTime)
             updateStartMarker(in: view)
         }
         run(options: [.resetTracking, .removeExistingAnchors])
@@ -232,57 +193,7 @@ final class CaptureModel {
         }
     }
 
-    /// Covered surfaces as a fine white wireframe (as RoomPlan draws them): the camera image
-    /// stays readable underneath, and the mesh density itself shows how well an area is scanned.
-    private static let coverageMaterial: RealityKit.Material = {
-        var material = UnlitMaterial(color: .white)
-        material.blending = .transparent(opacity: 0.9)
-        material.triangleFillMode = .lines
-        return material
-    }()
-
-    /// Runs every rendered frame; only touches pieces whose brightness changed visibly.
-    private func updateGlow(dt: TimeInterval) {
-        let now = ProcessInfo.processInfo.systemUptime
-        for (id, patch) in patches {
-            let target = CoverageGlow.target(sinceRefined: now - patch.refined)
-            let opacity = CoverageGlow.step(patch.opacity, toward: target, dt: dt)
-            guard abs(opacity - patch.opacity) > 0.002 else { continue }
-            patch.entity.components.set(OpacityComponent(opacity: opacity))
-            patches[id]?.opacity = opacity
-        }
-    }
-
-    private func show(_ patch: SurfacePatch) async {
-        guard phase == .recording || phase == .reviewing, !patch.indices.isEmpty else { return }
-        let generation = overlayGeneration
-        var descriptor = MeshDescriptor(name: "coverage")
-        descriptor.positions = MeshBuffers.Positions(patch.vertices)
-        descriptor.primitives = .triangles(patch.indices)
-        guard let mesh = try? await MeshResource(from: [descriptor]), generation == overlayGeneration else { return }
-        let now = ProcessInfo.processInfo.systemUptime
-        let entity: ModelEntity
-        if let existing = patches[patch.id] {
-            entity = existing.entity
-            entity.model?.mesh = mesh
-            patches[patch.id]?.refined = now
-        } else {
-            entity = ModelEntity(mesh: mesh, materials: [Self.coverageMaterial])
-            entity.components.set(OpacityComponent(opacity: 0))
-            patches[patch.id] = OverlayPatch(entity: entity, refined: now)
-            overlay.addChild(entity)
-        }
-        entity.transform = Transform(matrix: patch.transform)
-    }
-
-    private func remove(_ ids: [UUID]) {
-        for id in ids { patches.removeValue(forKey: id)?.entity.removeFromParent() }
-    }
-
     private func clearOverlay() {
-        overlayGeneration += 1
-        for patch in patches.values { patch.entity.removeFromParent() }
-        patches = [:]
         renderer?.reset()
         startPoint = nil
         startMarker = nil

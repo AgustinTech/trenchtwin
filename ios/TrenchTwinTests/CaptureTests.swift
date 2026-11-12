@@ -35,7 +35,7 @@ struct CaptureWordingTests {
 
 @Suite("Coverage overlay")
 struct CoverageGlowTests {
-    typealias Glow = CaptureModel.CoverageGlow
+    typealias Glow = CoverageGlow
 
     /// Opacity after `seconds` of 60 Hz frames heading for `target`.
     func run(from start: Float, toward target: Float, seconds: Double) -> Float {
