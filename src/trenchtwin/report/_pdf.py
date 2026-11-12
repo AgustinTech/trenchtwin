@@ -1155,13 +1155,22 @@ def _fit_title(title: str, width: float) -> tuple[str, float, bool]:
     longer title is cut at a word and ends in an ellipsis. Returns the text (WinAnsi-safe),
     the font size and whether it was shortened (the document properties keep it whole)."""
     text = _safe(title)
+
+    def fits_at(candidate: str, size: float) -> bool:
+        # simpleSplit never breaks a word, but the paragraph does: a word wider than the
+        # column would take more lines than counted here.
+        lines = simpleSplit(candidate, _FB, size, width)
+        return len(lines) <= _TITLE_LINES and all(
+            stringWidth(line, _FB, size) <= width for line in lines
+        )
+
     for size in _TITLE_SIZES:
-        if len(simpleSplit(text, _FB, size, width)) <= _TITLE_LINES:
+        if fits_at(text, size):
             return text, size, False
     size = _TITLE_SIZES[-1]
 
     def fits(candidate: str) -> bool:
-        return len(simpleSplit(candidate + "…", _FB, size, width)) <= _TITLE_LINES
+        return fits_at(candidate + "…", size)
 
     words = text.split(" ")
     lo, hi = 0, len(words)  # the longest prefix of whole words that fits with the ellipsis
@@ -1252,7 +1261,7 @@ def _kpis(analysis: Analysis, st: dict[str, ParagraphStyle]) -> Table:
     g = analysis.geometry
     tiles = [
         ("Length", _num(g.length, 2, "m")),
-        ("Width top / bottom", f"{_num(g.width_top, 2)} / {_num(g.width_bottom, 2, 'm')}"),
+        ("Width top / bottom", f"{_num(g.width_top, 2)} / {_num(g.width_bottom, 2)} m"),
         ("Mean depth", _num(g.depth_mean, 2, "m")),
         ("Excavated volume", _num(g.volume, 2, "m³")),
         ("Utilities", str(len(analysis.utilities))),
