@@ -54,6 +54,25 @@ def test_two_pipes_2cm_apart_are_both_sized_right(radius, noise):
         assert pipe.diameter_mm == pytest.approx(2000 * radius, abs=10.0)
 
 
+def test_two_touching_pipes_at_10mm_noise_are_not_sized_small():
+    """Each of two pipes side by side was refitted without the points about as near to the
+    other: that took its points scattered towards the other pipe and kept those scattered
+    inwards, and two DN160 that touch came out 151 mm at 10 mm noise."""
+    cloud, _ = shaped_trench(
+        width=0.805,
+        depth=1.3,
+        pipes=((DN160, 0.09 - DN160), (DN160, 0.09 + DN160)),
+        density=2500.0,
+        noise=0.01,
+        yaw_deg=25.9,
+        seed=701,
+    )
+    pipes = analyze(cloud).utilities
+    assert len(pipes) == 2
+    for pipe in pipes:
+        assert pipe.diameter_mm == pytest.approx(160.0, abs=5.0)
+
+
 def test_two_small_pipes_5cm_apart_at_16mm_noise_are_both_found():
     """The refinement gates of one DN110 (4-9 cm at 16 mm noise) reached the crown of another
     5 cm away and both fits ran off to one circle through the two crowns: the pair was lost in

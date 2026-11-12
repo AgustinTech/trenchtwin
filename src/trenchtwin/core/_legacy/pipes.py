@@ -87,7 +87,6 @@ _SHEAR_CELL_M = 0.01  # occupancy cell of the shear search
 _SHEAR_EVAL = 20_000  # points used by the shear search (evenly thinned)
 _GATE_SCHEDULE = (2.0, 1.5, 1.2, 1.0, 1.0, 1.0, 1.0)  # refinement gates, in units of tol
 _TIGHT_SCHEDULE = (1.0,) * 7  # gates of the retry that stays on its hypothesis
-_SHARE_MARGIN = 2.0  # sigmas; a point nearer one cylinder by less is left to neither
 _RUNAWAY_RADIUS = 2.0  # a fit is abandoned once its radius is this times the largest kept one
 _REST_SLACK = 0.03  # the resting cylinder is used unless the free one has > 3 % more support
 _BEDDING_TOL = 0.02  # m, a free fit whose bottom is this close to the floor is taken as resting
@@ -344,6 +343,15 @@ def _residuals(x: np.ndarray, q: np.ndarray, u: np.ndarray) -> np.ndarray:
     """
     s = 1.0 / math.sqrt(1.0 + float(x[3]) ** 2)
     return np.hypot(s * (q[:, 0] - x[0] - x[3] * u), q[:, 1] - x[1] - x[4] * u) - x[2]
+
+
+def _foot(x: np.ndarray, q: np.ndarray, u: np.ndarray) -> np.ndarray:
+    """The points ``(v, w)`` moved along the radius onto the surface of the cylinder ``x``
+    (see :func:`_residuals`): where on it each point lies, whatever its own scatter."""
+    s = 1.0 / math.sqrt(1.0 + float(x[3]) ** 2)
+    dv, dw = s * (q[:, 0] - x[0] - x[3] * u), q[:, 1] - x[1] - x[4] * u
+    scale = x[2] / np.maximum(np.hypot(dv, dw), 1e-12)
+    return np.column_stack([x[0] + x[3] * u + dv * scale / s, x[1] + x[4] * u + dw * scale])
 
 
 def _lm(
@@ -1159,10 +1167,14 @@ def _share_out(
     its inlier band (2.5 noise sigmas) lie the neighbour's flank and the floor between them,
     and its circle grows towards them (a DN110 2 cm from another came out 140 mm at 10 mm
     noise, while the second, fitted on what the first left, came out right). Each cylinder
-    whose band shares points with another one's is refitted, a few times, without the shared
-    points that are not nearer itself by :data:`_SHARE_MARGIN` sigmas: a point about as near
-    to both (the valley between two pipes that touch) is left to neither, as either circle
-    grows into it. A cylinder that shares no point is left as it is.
+    whose band shares points with another one's is refitted, a few times, without the points
+    whose foot on its surface lies within the other one's band, and without those nearer the
+    other surface: the stretch of surface the two bands share (the valley between two pipes
+    that touch) is left to neither, as either circle grows into it. The stretch is told by
+    where on the surface a point lies, not by its own distance to either: leaving out the
+    points about as near to both took the ones scattered towards the other pipe and kept those
+    scattered inwards, and a DN160 touching another came out 150-156 mm at 10 mm noise. A
+    cylinder that shares no point is left as it is.
     """
     if len(fits) < 2:
         return fits
@@ -1177,7 +1189,11 @@ def _share_out(
             shared = band & (other < lim.tol)
             if not shared.any():
                 continue
-            own = np.flatnonzero(band & ~(shared & (other < res[k] + _SHARE_MARGIN * lim.sigma)))
+            foot = _foot(x, q, u)
+            near = np.min(
+                [np.abs(_residuals(y, foot, u)) for j, (y, _) in enumerate(fits) if j != k], axis=0
+            )
+            own = np.flatnonzero(band & (near >= lim.tol) & (other >= res[k]))
             if own.size < 8:
                 continue
             drift = float(np.ptp(u[own])) > 0.5

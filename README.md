@@ -118,15 +118,15 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   above the floor stopped passing for a pipe sunk in its bedding, 83 were (a DN110 at 10 mm
   noise came out 89–98 mm).
 - Two pipes side by side were tested in 144 scenes (DN110 or DN160 pairs touching, 2 cm or
-  5 cm apart, 6–16 mm noise). 255 of the 288 pipes were sized within 10 % (at least 1 cm), and
-  10 came out more than 15 mm off. Before each pipe was refitted without the points it shares
+  5 cm apart, 6–16 mm noise). 260 of the 288 pipes were sized within 10 % (at least 1 cm), and
+  7 came out more than 15 mm off. Before each pipe was refitted without the points it shares
   with the other, and a fit that cut into the floor was retried on the hypothesis's own width,
   the counts were 205 and 34 (a DN110 pair 5 cm apart at 16 mm noise was lost in 12 of 12
-  scenes). DN160 pairs touching or 2 cm apart at 10 mm noise come out 4–10 mm small. Two DN110
-  that touch or lie 2 cm apart were sized right at 10 mm noise in 11 of 12 scenes (one came
-  out 123 mm); at 13–16 mm they were often taken as one 118–165 mm pipe, found with a
-  62–66 mm piece beside one of them, found 13–15 mm too large, or missed. At 16 mm their
-  diameters are reported as uncertain; at 13 mm no warning says so.
+  scenes). Up to 10 mm noise every pipe of the 72 pairs was found, 2 mm small to 5 mm large.
+  Two DN110 at 13–16 mm noise that touch or lie 2 cm apart were often taken as one 118–165 mm
+  pipe, found with a 71–75 mm piece beside one of them, found up to 18 mm too large, or
+  missed (and a DN160 pair 2 cm apart at 16 mm noise once as one 199 mm pipe). At 16 mm the
+  DN110 diameters are reported as uncertain; at 13 mm no warning says so.
 - A floor falling 14% across the trench next to a wall battered 17° read 2 cm too deep
   (one scene; cross-falls up to 12% next to vertical walls stay within about 6 mm).
 - Depth is measured from a plane fitted to the ground around the opening. Where the ground
