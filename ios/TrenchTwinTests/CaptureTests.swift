@@ -1,3 +1,4 @@
+import SwiftUI
 import Testing
 import TrenchTwinKit
 import UIKit
@@ -69,5 +70,43 @@ struct CoverageGlowTests {
             value = Glow.step(value, toward: target, dt: 1.0 / 60)
             #expect(value >= min(start, target) - 0.0001 && value <= max(start, target) + 0.0001)
         }
+    }
+}
+
+@Suite("Capture haptics")
+@MainActor
+struct CaptureHapticsTests {
+    @Test(arguments: CaptureWordingTests.hints.filter(\.isWarning))
+    func everyWarningIsFelt(hint: CaptureHint) {
+        #expect(CaptureHint.feedback(from: .scanning, to: hint) == .warning)
+    }
+
+    @Test func aFullCaptureIsASuccess() {
+        #expect(CaptureHint.feedback(from: .scanning, to: .full) == .success)
+    }
+
+    /// Back on target after a warning is one soft tick; ordinary changes stay silent, since the
+    /// shutter already plays start and stop.
+    @Test func backOnTargetIsASoftTick() {
+        let tick = SensoryFeedback.impact(flexibility: .soft, intensity: 0.6)
+        #expect(CaptureHint.feedback(from: .moveCloser, to: .scanning) == tick)
+        #expect(CaptureHint.feedback(from: .startTracking, to: .ready) == tick)
+        #expect(CaptureHint.feedback(from: .ready, to: .scanning) == nil)
+        #expect(CaptureHint.feedback(from: .scanning, to: .ready) == nil)
+    }
+}
+
+@Suite("PLY export")
+struct PLYFileTests {
+    /// Default names carry the date, whose "/" and ":" can't go in a file name.
+    @Test func theFileIsNamedAfterTheCaptureAndIsAPLY() throws {
+        let receiver = FrameReceiver(
+            onStatus: { _ in }, onCloud: { _ in }, onPatch: { _ in }, onRemovePatches: { _ in }, onFailure: { _ in })
+        let url = try PLYFile(receiver: receiver, name: "Trench 12/11/2026, 08:40").write()
+        defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        #expect(url.lastPathComponent == "Trench 12-11-2026, 08-40.ply")
+        let header = String(decoding: try Data(contentsOf: url).prefix(200), as: UTF8.self)
+        #expect(header.hasPrefix("ply\n"))
+        #expect(header.contains("element vertex 0"))
     }
 }

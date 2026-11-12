@@ -91,15 +91,18 @@ private struct LiDARCaptureView: View {
             Text("The points recorded so far will be lost.")
         }
         .sensoryFeedback(trigger: model.phase) { old, new in
+            if case .failed = new { return .error }
             if new == .recording, old != .recording { return .start }
             if old == .recording, new != .recording { return .stop }
             return nil
         }
-        .sensoryFeedback(trigger: model.status.hint) { _, new in new.isWarning ? .warning : nil }
+        .sensoryFeedback(trigger: model.status.hint, CaptureHint.feedback)
         // A light tick every 100 000 points: the cloud growing, felt rather than watched.
         .sensoryFeedback(.impact(weight: .light), trigger: model.status.pointCount / 100_000)
         .onChange(of: model.status.hint) { _, hint in
-            if hint.isWarning { AccessibilityNotification.Announcement(String(localized: hint.title)).post() }
+            if hint.isWarning || hint == .full {
+                AccessibilityNotification.Announcement(String(localized: hint.title)).post()
+            }
         }
         .onChange(of: reduceMotion, initial: true) { _, reduces in model.setReducesMotion(reduces) }
         .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
@@ -249,6 +252,9 @@ private struct HintPill: View {
 private struct Reticle: View {
     let hint: CaptureHint
     let distance: Float?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// While searching, the brackets breathe: the capture is looking for a surface.
+    @State private var breathes = false
 
     private enum Mode { case searching, outOfRange, ready, scanning }
 
@@ -278,7 +284,8 @@ private struct Reticle: View {
             CornerBrackets()
                 .stroke(tint, style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
                 .frame(width: side, height: side)
-                .opacity(mode == .searching ? 0.5 : 1)
+                .scaleEffect(breathes ? 1.08 : 1)
+                .opacity(mode == .searching ? (breathes ? 0.35 : 0.6) : 1)
             Circle()
                 .fill(tint)
                 .frame(width: 4, height: 4)
@@ -298,6 +305,11 @@ private struct Reticle: View {
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .motion(Motion.snappy, value: mode)
         .motion(Motion.fade, value: distance)
+        .onChange(of: mode == .searching && !reduceMotion, initial: true) { _, searching in
+            withAnimation(searching ? Motion.pulse : Motion.resolved(Motion.snappy, reduceMotion: reduceMotion)) {
+                breathes = searching
+            }
+        }
         .allowsHitTesting(false)
         .accessibilityElement()
         .accessibilityLabel("Distance to surface")
@@ -417,6 +429,8 @@ private struct Readout<Badge: View>: View {
                 .font(.title3.weight(.semibold))
                 .monospacedDigit()
                 .contentTransition(.numericText())
+                // The numeric transition only plays inside an animation.
+                .motion(Motion.snappy, value: value)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
         }
@@ -437,7 +451,7 @@ private struct RecordingDot: View {
             .frame(width: 7, height: 7)
             .opacity(dimmed ? 0.35 : 1)
             .onChange(of: isActive && !reduceMotion, initial: true) { _, pulses in
-                withAnimation(pulses ? .easeInOut(duration: 0.8).repeatForever() : Motion.fade) { dimmed = pulses }
+                withAnimation(pulses ? Motion.pulse : Motion.fade) { dimmed = pulses }
             }
             .accessibilityHidden(true)
     }
@@ -632,6 +646,16 @@ extension CaptureHint {
         case .scanning: "Walk slowly along the trench, sweeping walls and floor"
         case .full: "Capture is full. Stop to save it"
         }
+    }
+
+    /// What the hand feels as guidance changes: the person is often looking at the trench, not
+    /// at the screen.
+    static func feedback(from old: CaptureHint, to new: CaptureHint) -> SensoryFeedback? {
+        if new == .full { return .success }
+        if new.isWarning { return .warning }
+        // Back on target after a warning: a soft tick, like a level settling.
+        if old.isWarning, new == .ready || new == .scanning { return .impact(flexibility: .soft, intensity: 0.6) }
+        return nil
     }
 
     var symbol: String {

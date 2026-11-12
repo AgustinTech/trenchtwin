@@ -70,7 +70,7 @@ final class CaptureModel {
     @ObservationIgnored private var overlayGeneration = 0
     @ObservationIgnored private var receiver: FrameReceiver!
     /// The live point cloud over the camera image; `nil` without Metal.
-    @ObservationIgnored private let renderer = CloudRenderer()
+    @ObservationIgnored private let renderer = CloudRenderer(capacity: FrameReceiver.capacity)
 
     init() {
         receiver = FrameReceiver(

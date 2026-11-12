@@ -183,6 +183,29 @@ struct CloudRendererTests {
         #expect(abs(Int(frame.red(near: reached)) - Int(frame.red(near: ahead))) < 12)
     }
 
+    /// A full capture draws in one frame, and a delta past the end is dropped, not written
+    /// out of bounds. The Simulator's GPU says nothing about an iPhone's frame rate.
+    @Test func aFullCaptureStillDraws() throws {
+        let capacity = FrameReceiver.capacity
+        let renderer = try #require(CloudRenderer(capacity: capacity))
+        renderer.setCamera(matrix_identity_float4x4)
+        // A 1000 x 1000 grid, 1 cm apart, a metre ahead.
+        let points = (0..<capacity).map { i in
+            SIMD3<Float>(Float(i % 1000) * 0.01 - 5, Float(i / 1000) * 0.01 - 5, -1)
+        }
+        add(renderer, points, observations: Array(repeating: 1, count: capacity), at: 0)
+        #expect(renderer.count == capacity)
+        add(renderer, [[0, 0, -1]], observations: [1], at: 0)
+        #expect(renderer.count == capacity)
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        let frame = try render(renderer, at: 1)
+        #expect(clock.now - start < .seconds(2))
+        let centre = frame.at(Self.width / 2, Self.height / 2)
+        #expect(centre.x > 170, "the grid covers the centre: \(centre)")
+    }
+
     @Test func aDeltaFromBeforeAResetIsDropped() throws {
         let renderer = try makeRenderer()
         add(renderer, [[0, 0, -1], [0.1, 0, -1]], observations: [1, 1], at: 0)

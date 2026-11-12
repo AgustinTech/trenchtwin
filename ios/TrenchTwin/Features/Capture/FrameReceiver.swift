@@ -31,8 +31,11 @@ nonisolated struct SurfacePatch: Sendable {
 /// coloured points and merges them into the voxel cloud. It copies what it needs and returns
 /// at once, so ARKit never runs out of frames and the main thread stays free for the UI.
 nonisolated final class FrameReceiver: NSObject, ARSessionDelegate, Sendable {
+    /// Points a capture can hold; the live view draws the same number.
+    static let capacity = 1_000_000
+
     struct State {
-        var cloud = VoxelAccumulator()
+        var cloud = VoxelAccumulator(capacity: FrameReceiver.capacity)
         var motion = MotionMeter()
         var debouncer = HintDebouncer()
         var isRecording = false
