@@ -1167,6 +1167,17 @@ def detect_pipes(
     return [pipe for _, pipe in found]
 
 
+def _fitted_radius_range(lim: _Limits) -> tuple[float, float]:
+    """Radii a returned cylinder may have: ``radius_range`` with :data:`_RADIUS_SLACK` either side.
+
+    The refits of a kept cylinder use it as their bound too. Bounded only by the search's
+    wider range, the refit of shared points turned a 0.73 m fit on an OpenTrench3D bank into a
+    2.55 m one, which no later test of the radius saw. That happened with a trial blob search
+    that was not adopted.
+    """
+    return (1.0 - _RADIUS_SLACK) * lim.r_lo, (1.0 + _RADIUS_SLACK) * lim.r_hi
+
+
 def _share_out(
     fits: list[tuple[np.ndarray, np.ndarray]], q: np.ndarray, u: np.ndarray, lim: _Limits
 ) -> list[tuple[np.ndarray, np.ndarray]]:
@@ -1187,7 +1198,7 @@ def _share_out(
     """
     if len(fits) < 2:
         return fits
-    r_bounds = (0.5 * lim.r_lo, 2.0 * lim.r_hi)
+    r_bounds = _fitted_radius_range(lim)
     fits = list(fits)
     for _ in range(3):
         res = np.abs(np.array([_residuals(x, q, u) for x, _ in fits]))
@@ -1224,7 +1235,7 @@ def _polish(
 
     Returns the new ``(parameters, member indices)``, or the old ones when the refit is not sane.
     """
-    r_bounds = (0.5 * lim.r_lo, 2.0 * lim.r_hi)
+    r_bounds = _fitted_radius_range(lim)
     for _ in range(3):
         near = np.flatnonzero(np.abs(_residuals(x, q, u)) < lim.tol)
         if near.size < max(8, members.size):

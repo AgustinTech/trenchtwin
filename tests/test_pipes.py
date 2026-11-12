@@ -13,7 +13,9 @@ from trenchtwin.core._legacy.pipes import (
     _Limits,
     _lm_cylinder,
     _local_floor,
+    _polish,
     _residuals,
+    _share_out,
     detect_pipes,
 )
 from trenchtwin.core._pipeline import _clearance
@@ -30,6 +32,39 @@ def _match(result, truth):
         d = [np.linalg.norm(u.axis_point - p["axis_point"]) for u in result.utilities]
         out.append(result.utilities[int(np.argmin(d))] if d and min(d) < 0.08 else None)
     return out
+
+
+def _shallow_cap():
+    """Points on a 1.2 m-radius cap 0.3 m above the floor, wider than any pipe searched
+    (radius range up to 0.8 m), and the limits of that search."""
+    rng = np.random.default_rng(0)
+    t = rng.uniform(math.pi / 2 - 0.35, math.pi / 2 + 0.35, 3000)
+    q = np.column_stack([1.2 * np.cos(t), 1.2 * np.sin(t) - 0.9]) + rng.normal(0, 0.003, (3000, 2))
+    u = rng.uniform(-1.0, 1.0, 3000)
+    lim = _Limits(
+        min_inliers=40, r_lo=0.02, r_hi=0.8, sigma=0.003, tol_score=0.005, tol=0.0075,
+        half_width=1.0, length=2.0,
+    )  # fmt: skip
+    return q, u, lim
+
+
+def _on_cap(q, u, lim, v, r):
+    x = np.array([v, 0.3 - r, r, 0.0, 0.0])
+    return x, np.flatnonzero(np.abs(_residuals(x, q, u)) < lim.tol)
+
+
+def test_refits_of_shared_points_stay_within_the_radius_range():
+    # With a trial blob search on an OpenTrench3D bank, this refit turned a 0.73 m fit into a
+    # 2.55 m one. It may move a fit, but not past the radius a fit is allowed (10 % over the range).
+    q, u, lim = _shallow_cap()
+    fits = _share_out([_on_cap(q, u, lim, v, 0.7) for v in (-0.02, 0.02)], q, u, lim)
+    assert max(x[2] for x, _ in fits) <= 1.1 * lim.r_hi
+
+
+def test_polishing_a_fit_keeps_it_within_the_radius_range():
+    q, u, lim = _shallow_cap()
+    x, _ = _polish(*_on_cap(q, u, lim, 0.0, 0.7), q, u, lim)
+    assert x[2] <= 1.1 * lim.r_hi
 
 
 @pytest.mark.parametrize(
