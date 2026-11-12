@@ -160,6 +160,18 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   [docs/OPENTRENCH3D.md](docs/OPENTRENCH3D.md)). No warning says so. Steadying that plane
   found more pipes, but it also fitted pipes to the trench banks, so it was not adopted.
 
+## Documentation
+
+| Document | Content |
+|---|---|
+| [docs/api.md](docs/api.md) | HTTP API, export names and the binary point-buffer format |
+| [docs/BENCHMARK.md](docs/BENCHMARK.md) | Accuracy on synthetic scenes (generated, the source of every figure here) |
+| [docs/OPENTRENCH3D.md](docs/OPENTRENCH3D.md) | Utility detection on real annotated scans and why runs are missed |
+| [docs/GEOREFERENCING.md](docs/GEOREFERENCING.md) | Control-point georeferencing and its residual checks |
+| [docs/viewer.md](docs/viewer.md) | The 3D web viewer |
+| [docs/examples/](docs/examples/) | Example input files (control points) |
+| [CLAUDE.md](CLAUDE.md) | Code layout and the quality bar for contributors |
+
 ## Requirements
 
 - Python ≥ 3.11
