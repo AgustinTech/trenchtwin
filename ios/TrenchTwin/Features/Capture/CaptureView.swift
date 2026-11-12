@@ -549,7 +549,7 @@ private struct CaptureReviewSheet: View {
                     Button("Discard Capture", role: .destructive) { confirmDiscard = true }
                 }
             }
-            .navigationTitle("Save Capture")
+            .navigationTitle("New Trench")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -559,7 +559,7 @@ private struct CaptureReviewSheet: View {
                     if isExporting {
                         ProgressView()
                     } else {
-                        Button("Upload", action: onUpload)
+                        Button("Analyse", action: onUpload)
                             .disabled(pointCount == 0)
                     }
                 }
@@ -626,7 +626,7 @@ extension CaptureHint {
         case .relocalize: "Point back at where you were scanning"
         case .slowDown: "Slow down"
         case .lowDetail: "Too little detail here. Aim at the trench"
-        case .moveCloser: "Get within 3 m of the trench"
+        case .moveCloser: "Get within 3\u{00A0}m of the trench"
         case .moveBack: "Move back a little"
         case .ready: "Aim at the trench, then record"
         case .scanning: "Walk slowly along the trench, sweeping walls and floor"

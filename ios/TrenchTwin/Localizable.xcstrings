@@ -37,16 +37,6 @@
         }
       }
     },
-    "%@ points" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@ puntos"
-          }
-        }
-      }
-    },
     "192.168.1.20:8000" : {
       "localizations" : {
         "es" : {
@@ -113,6 +103,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Permite a TrenchTwin usar la cámara en Ajustes para capturar zanjas."
+          }
+        }
+      }
+    },
+    "Analyse" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Analizar"
           }
         }
       }
@@ -197,12 +197,12 @@
         }
       }
     },
-    "Can’t open this scan" : {
+    "Can’t open this trench" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "No se puede abrir este escaneo"
+            "value" : "No se puede abrir esta zanja"
           }
         }
       }
@@ -232,7 +232,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Captura completa. Detén la grabación para guardarla"
+            "value" : "Captura llena. Detén la grabación para guardarla"
           }
         }
       }
@@ -253,6 +253,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Para capturar una zanja hace falta un iPhone Pro o iPad Pro con escáner LiDAR. Aun así, puedes analizar una nube de puntos de otro escáner o probar la zanja de demostración."
+          }
+        }
+      }
+    },
+    "Check" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Comprobar"
           }
         }
       }
@@ -397,12 +407,12 @@
         }
       }
     },
-    "Delete this scan?" : {
+    "Delete this trench?" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "¿Eliminar este escaneo?"
+            "value" : "¿Eliminar esta zanja?"
           }
         }
       }
@@ -458,7 +468,7 @@
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Profundidad, anchos, fondo, recubrimiento y distancias dentro de tus límites."
+            "value" : "Profundidad, anchos, fondo, recubrimiento y distancias están dentro de tus límites."
           }
         }
       }
@@ -653,12 +663,12 @@
         }
       }
     },
-    "Get within 3 m of the trench" : {
+    "Get within 3 m of the trench" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Acércate a menos de 3 m de la zanja"
+            "value" : "Acércate a menos de 3 m de la zanja"
           }
         }
       }
@@ -709,6 +719,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Importar nube de puntos"
+          }
+        }
+      }
+    },
+    "Its measurements and exports are removed from the server. This can’t be undone." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Sus medidas y exportaciones se eliminarán del servidor. No se puede deshacer."
           }
         }
       }
@@ -815,6 +835,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Nombre"
+          }
+        }
+      }
+    },
+    "New Trench" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nueva zanja"
           }
         }
       }
@@ -1005,16 +1035,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "A lo largo de la zanja"
-          }
-        }
-      }
-    },
-    "Save Capture" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Guardar captura"
           }
         }
       }
@@ -1229,16 +1249,6 @@
         }
       }
     },
-    "Test" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Probar"
-          }
-        }
-      }
-    },
     "The cloud goes to the TrenchTwin server on your network, which measures the trench and looks for pipes." : {
       "localizations" : {
         "es" : {
@@ -1269,16 +1279,6 @@
         }
       }
     },
-    "The scan and its results are removed from the server." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "El escaneo y sus resultados se eliminarán del servidor."
-          }
-        }
-      }
-    },
     "The server sent data this app doesn’t understand. Update the app or the server." : {
       "localizations" : {
         "es" : {
@@ -1299,12 +1299,12 @@
         }
       }
     },
-    "This iPhone is offline." : {
+    "This iPhone is offline. Connect it to the same Wi‑Fi as the Mac." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Este iPhone no tiene conexión."
+            "value" : "Este iPhone no tiene conexión. Conéctalo a la misma red Wi‑Fi que el Mac."
           }
         }
       }
@@ -1375,16 +1375,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Sin clasificar"
-          }
-        }
-      }
-    },
-    "Upload" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Subir"
           }
         }
       }

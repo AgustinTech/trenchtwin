@@ -29,7 +29,7 @@ struct ResultView: View {
                             .riseTransition()
                     } else if let loadError {
                         ContentUnavailableView(
-                            "Can’t open this scan", systemImage: "exclamationmark.icloud", description: Text(loadError))
+                            "Can’t open this trench", systemImage: "exclamationmark.icloud", description: Text(loadError))
                     } else if summary?.status == .failed {
                         ContentUnavailableView(
                             "Analysis failed", systemImage: "exclamationmark.triangle",

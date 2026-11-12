@@ -208,7 +208,7 @@ final class ScanStore {
             case .cannotConnectToHost, .cannotFindHost, .timedOut, .networkConnectionLost:
                 return String(localized: "Can’t reach the server. Check that it is running and on the same Wi‑Fi.")
             case .notConnectedToInternet:
-                return String(localized: "This iPhone is offline.")
+                return String(localized: "This iPhone is offline. Connect it to the same Wi‑Fi as the Mac.")
             default:
                 return url.localizedDescription
             }

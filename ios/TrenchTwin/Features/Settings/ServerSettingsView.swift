@@ -77,7 +77,7 @@ struct ServerSettingsView: View {
                 Label(message, systemImage: "wifi.exclamationmark").foregroundStyle(Ink.orange)
             }
             Spacer()
-            Button("Test") { apply(); Task { await store.checkConnection() } }
+            Button("Check") { apply(); Task { await store.checkConnection() } }
                 .buttonStyle(.borderless)
         }
         .font(.subheadline)

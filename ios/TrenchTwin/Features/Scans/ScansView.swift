@@ -101,12 +101,12 @@ struct ScansView: View {
             if case .success(let url) = result { importCloud(url) }
         }
         .confirmationDialog(
-            "Delete this scan?", isPresented: .init(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
+            "Delete this trench?", isPresented: .init(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
             titleVisibility: .visible, presenting: pendingDelete
         ) { scan in
             Button("Delete “\(scan.name)”", role: .destructive) { Task { await store.delete(scan) } }
         } message: { _ in
-            Text("The scan and its results are removed from the server.")
+            Text("Its measurements and exports are removed from the server. This can’t be undone.")
         }
     }
 
