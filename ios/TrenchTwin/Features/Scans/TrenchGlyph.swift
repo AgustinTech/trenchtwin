@@ -81,6 +81,46 @@ nonisolated struct TrenchSectionShape: Shape {
     }
 }
 
+/// How far the finishing moment of a scan's thumbnail has got: the cut traced from its rims
+/// (0...1) and each of up to three pipe rings arriving (0...1, a spring that overshoots).
+nonisolated struct GlyphReveal: Equatable {
+    var cut = 1.0
+    var ring0 = 1.0
+    var ring1 = 1.0
+    var ring2 = 1.0
+
+    func ring(_ i: Int) -> Double { [ring0, ring1, ring2][min(max(i, 0), 2)] }
+
+    /// The moment an analysis finishes: the cut is traced from both rims down to the floor,
+    /// then the pipes land on it one after another.
+    @KeyframesBuilder<GlyphReveal>
+    static var finishing: some Keyframes<GlyphReveal> {
+        KeyframeTrack(\.cut) {
+            MoveKeyframe(0)
+            SpringKeyframe(1, spring: .smooth(duration: 0.6))
+        }
+        KeyframeTrack(\.ring0) { ringArrival(after: 0.45) }
+        KeyframeTrack(\.ring1) { ringArrival(after: 0.52) }
+        KeyframeTrack(\.ring2) { ringArrival(after: 0.59) }
+    }
+
+    @KeyframeTrackContentBuilder<Double>
+    private static func ringArrival(after delay: Double) -> some KeyframeTrackContent<Double> {
+        MoveKeyframe(0)
+        LinearKeyframe(0, duration: delay)
+        SpringKeyframe(1, spring: .bouncy(duration: 0.45))
+    }
+
+    /// What to draw: the reveal only while a successful finish plays it; otherwise the finished
+    /// drawing (a running scan shows its scan pass, a failure no celebration, and Reduce Motion
+    /// a cross-fade instead).
+    static func shown(_ reveal: GlyphReveal, isAnalysing: Bool, revealsWhenDone: Bool, reduceMotion: Bool)
+        -> GlyphReveal
+    {
+        isAnalysing || !revealsWhenDone || reduceMotion ? GlyphReveal() : reveal
+    }
+}
+
 /// Thumbnail of a scan, drawn the way a section is on a drawing: the ground as a faint mass
 /// and hairline, the cut to scale in one fine line, the pipes as rings on its floor. While the
 /// analysis runs a scan pass traces the cut instead.
@@ -88,6 +128,8 @@ struct TrenchGlyph: View {
     var spec: SectionShapeSpec
     var pipes: Int = 0
     var isAnalysing = false
+    /// Whether finishing draws the cut in and lands the pipes (not for a failed analysis).
+    var revealsWhenDone = true
     var tint: Color = .primary
 
     static let lineWidth: CGFloat = 1.25
@@ -95,33 +137,61 @@ struct TrenchGlyph: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        // Plays when the analysis stops running; at rest it shows the finished drawing.
+        KeyframeAnimator(initialValue: GlyphReveal(), trigger: isAnalysing) { reveal in
+            drawing(GlyphReveal.shown(
+                reveal, isAnalysing: isAnalysing, revealsWhenDone: revealsWhenDone, reduceMotion: reduceMotion))
+        } keyframes: { _ in
+            GlyphReveal.finishing
+        }
+        .motion(Motion.smooth, value: spec)
+        .accessibilityHidden(true)
+    }
+
+    private func drawing(_ reveal: GlyphReveal) -> some View {
         GeometryReader { proxy in
             // More room above than below, so the cut reads as a hole in the ground.
             let rect = CGRect(x: 6, y: 14, width: proxy.size.width - 12, height: proxy.size.height - 22)
             let cut = TrenchSectionShape(spec: spec, showsShoulders: false, frame: rect)
             let line = Self.lineWidth
+            let style = StrokeStyle(lineWidth: isAnalysing ? 1 : line, lineCap: .round, lineJoin: .round)
+            let ink = isAnalysing ? Color.primary.opacity(0.14) : tint
             ZStack {
-                SoilShape(spec: spec, rect: rect)
-                    .fill(Color.primary.opacity(isAnalysing ? 0.03 : 0.05))
-                GroundLine(spec: spec, rect: rect)
-                    .stroke(Color.primary.opacity(0.2), lineWidth: 1)
-                // While analysing only a ghost of the cut shows; the scan pass traces it.
-                cut.stroke(
-                    isAnalysing ? Color.primary.opacity(0.14) : tint,
-                    style: StrokeStyle(lineWidth: isAnalysing ? 1 : line, lineCap: .round, lineJoin: .round))
-                Path { path in
-                    for ring in cut.pipeRings(count: pipes, lineWidth: line, in: rect) {
-                        path.addEllipse(in: ring)
-                    }
+                // The ground fades out at the sides and with depth, so it never reads as a box.
+                ZStack {
+                    SoilShape(spec: spec, rect: rect)
+                        .fill(
+                            LinearGradient(
+                                colors: [.primary.opacity(isAnalysing ? 0.04 : 0.06), .primary.opacity(0)],
+                                startPoint: .top, endPoint: .bottom))
+                    GroundLine(spec: spec, rect: rect)
+                        .stroke(Color.primary.opacity(0.2), lineWidth: 1)
                 }
-                .stroke(Ink.orange, lineWidth: line)  // the "2 pipes" label's orange, legible on light tiles
+                .mask {
+                    LinearGradient(
+                        stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.14),
+                                .init(color: .black, location: 0.86), .init(color: .clear, location: 1)],
+                        startPoint: .leading, endPoint: .trailing)
+                }
+                // While analysing only a ghost of the cut shows; the scan pass traces it. The
+                // path runs rim, floor, rim: tracing both ends inwards meets on the floor.
+                cut.trim(from: 0, to: reveal.cut / 2).stroke(ink, style: style)
+                cut.trim(from: 1 - reveal.cut / 2, to: 1).stroke(ink, style: style)
+                let rings = cut.pipeRings(count: pipes, lineWidth: line, in: rect)
+                ForEach(rings.indices, id: \.self) { i in
+                    let arrival = reveal.ring(i)
+                    Circle()
+                        .stroke(Ink.orange, lineWidth: line)  // the "2 pipes" label's orange, legible on light tiles
+                        .frame(width: rings[i].width, height: rings[i].height)
+                        .scaleEffect(0.3 + 0.7 * arrival)
+                        .opacity(min(1, 2 * arrival))
+                        .position(x: rings[i].midX, y: rings[i].midY)
+                }
                 if isAnalysing {
                     ScanPass(spec: spec, rect: rect, reduceMotion: reduceMotion)
                 }
             }
         }
-        .motion(Motion.smooth, value: spec)
-        .accessibilityHidden(true)
     }
 }
 
