@@ -13,6 +13,7 @@ Portfolio project for [sizeless.de](https://sizeless.de): smartphone-LiDAR trenc
 - **Exports** — print-grade PDF as-built report (A4: plan, cross-section, profile, measurements, utilities, QA, coordinate reference, control-point georeferencing), self-contained HTML report, JSON, GeoJSON (WGS84 via pyproj), drafted DXF R2018 (layers, plan with stations and dimensions, pipe axes and outlines, section A–A block, title block with QA, true 3-D geometry on separate layers), CSV (sections, profile, utilities), classified LAS/LAZ/PLY.
 - **REST API** — FastAPI, background analysis, binary point buffer for the viewer, all exports as downloads.
 - **3D viewer** — three.js web viewer (offline, phone-width layout, keyboard accessible): trench outline and pipe overlays, snapping two-point measure tool, cross-section at any station, QA panel, drag-and-drop upload with progress, export downloads, and an optional colour surface for RGB scans; see [docs/viewer.md](docs/viewer.md).
+- **iPhone app** — native SwiftUI capture app in `ios/` (LiDAR iPhone or iPad, iOS 26): scans the trench with a live point cloud and coverage guidance, sends it to `trenchtwin serve` (default `http://127.0.0.1:8000`) and shows the result: verdict, metrics, 3D trench, sections, pipes, QA and exports; English and Spanish. Open `ios/TrenchTwin.xcodeproj` in Xcode.
 
 ## Quick start
 
