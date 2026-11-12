@@ -389,26 +389,32 @@ def _lm_cylinder(
     cylinder that was kept there went above 0.61 of the largest radius kept.
     """
     n_par = 5 if drift else 3
+    # MINPACK asks for the Jacobian at the point it has just evaluated: the terms of the last
+    # evaluation are kept for it (the same arithmetic, so the same result)
+    last: list[np.ndarray] = []
 
-    def split(p: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+    def terms(p: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, np.ndarray]:
+        if last and np.array_equal(last[0], p):
+            return last[1], last[2], last[3], float(last[4]), last[5]
         dv, dw = q[:, 0] - p[0], q[:, 1] - p[1]
         s = 1.0
         if drift:
             dv = dv - p[3] * u
             dw = dw - p[4] * u
             s = 1.0 / math.sqrt(1.0 + float(p[3]) ** 2)
-        return dv, dw, s
+        dvs = s * dv
+        dist = np.hypot(dvs, dw)
+        last[:] = [p.copy(), dv, dw, dvs, np.float64(s), dist]
+        return dv, dw, dvs, s, dist
 
     def fun(p: np.ndarray) -> np.ndarray:
         if p[2] > r_max:
             raise _RunawayFit
-        dv, dw, s = split(p)
-        return np.hypot(s * dv, dw) - p[2]
+        return terms(p)[4] - p[2]
 
     def jac(p: np.ndarray) -> np.ndarray:
-        dv, dw, s = split(p)
-        dvs = s * dv
-        rho = np.maximum(np.hypot(dvs, dw), 1e-12)
+        dv, dw, dvs, s, dist = terms(p)
+        rho = np.maximum(dist, 1e-12)
         jac_m = np.empty((len(q), n_par))
         jac_m[:, 0] = -s * dvs / rho
         jac_m[:, 1] = -dw / rho
