@@ -17,11 +17,15 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 import numpy as np
 
+from trenchtwin.io import READ_SUFFIXES
+
 _ID_RE = re.compile(r"^[0-9a-f]{10}$")
 _DATA_DIR = Path(os.environ.get("TRENCHTWIN_DATA_DIR", "./data"))
 _MAX_MB = int(os.environ.get("TRENCHTWIN_MAX_UPLOAD_MB", "2048"))
 _MAX_SCANS = max(1, int(os.environ.get("TRENCHTWIN_MAX_SCANS", "128")))
 _PUBLISH_LOCK = Lock()
+#: Suffixes a stored source file may have: exactly those the readers accept.
+_ALLOWED_SUFFIXES = frozenset(READ_SUFFIXES)
 
 
 def set_data_dir(path: str | Path) -> None:
@@ -116,7 +120,14 @@ def load_meta(scan_id: str) -> dict[str, Any] | None:
 
 
 def save_source(directory: Path, source: BinaryIO, suffix: str) -> Path:
-    """Copy the spool to the staging directory with bounded memory."""
+    """Copy the spool to the staging directory with bounded memory.
+
+    Raises:
+        ValueError: ``suffix`` is not one of :data:`trenchtwin.io.READ_SUFFIXES`
+            (the upload handler checks first; this keeps the store safe on its own).
+    """
+    if suffix not in _ALLOWED_SUFFIXES:
+        raise ValueError(f"Unsupported source suffix {suffix!r}.")
     p = directory / f"source{suffix}"
     with p.open("wb") as out:
         shutil.copyfileobj(source, out, length=1024 * 1024)

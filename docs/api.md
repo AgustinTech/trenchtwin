@@ -16,7 +16,7 @@ Errors use one shape with a human-readable message that the viewer shows verbati
 | 409 | `scan_not_ready` (export/points requested before analysis finished), `scan_busy` (analysis already in progress) |
 | 413 | `upload_too_large`, `invalid_control_points` (control-point file over 64 KB) |
 | 415 | `unsupported_format` |
-| 422 | `analysis_failed` (from `AnalysisError`), `unreadable_cloud` (from `CloudFormatError`), `invalid_control_points` (control points that cannot be parsed or fitted, or a tolerance that is not a positive number or comes without control points; the message names the row and column or the geometric problem) |
+| 422 | `analysis_failed` (from `AnalysisError`), `unreadable_cloud` (from `CloudFormatError`; the message is the reader's, e.g. "The PLY file is truncated: …", never a path), `ambiguous_scan` (the file was read, but its geometry does not show its up axis or its units, or the units given make it a size no trench scan has; `error.field` names the form field to set, `up_axis` or `units`, and nothing is stored), `invalid_control_points` (control points that cannot be parsed or fitted, or a tolerance that is not a positive number or comes without control points; the message names the row and column or the geometric problem) |
 | 429 | `analysis_busy` (job capacity reached), `scan_capacity` (scan store full) |
 
 ## Scan lifecycle
@@ -62,6 +62,20 @@ figures of the analysis so a scan list can show them without loading every analy
 
 Scans analysed by an older version lack `depth_max_m`, `width_top_m` and `qa_counts` until they
 are analysed again; clients should treat them as optional.
+
+Uploaded files also have an `input` member: how the file was read (see
+[CAPTURE_GUIDE.md](CAPTURE_GUIDE.md)), e.g.
+`{"up_axis": "+y", "up_vector": [0, 1, 0], "up_method": "geometry", "up_confidence": 0.97,
+"units": "mm", "units_method": "geometry", "units_confidence": 1.0,
+"settled": ["up_axis", "units"], "warnings": []}`. Methods are `explicit` (as given),
+`geometry` (detected), `axis` (vertical axis detected, its sign taken as positive) or `crs`
+(georeferenced files: z-up metres); when the geometry decides neither the axis nor a unit, the
+upload is refused with `ambiguous_scan` instead. `settled` lists the settings not in doubt
+(given, georeferenced, or detected with confidence ≥ 0.8). `warnings` name automatic choices
+that may be wrong; they are copied into `analysis.warnings`. A scan whose size or result no
+trench can have (10 km long, 1 mm deep) ends `failed` with an `error` that names the field to
+set, unless that field is settled: a missing depth in a scan whose up axis and units are settled
+is reported as a depth that could not be measured.
 A scan uploaded with control points also has a `georef` member: the control-point fit, the
 same object as `analysis.georef` (see [GEOREFERENCING.md](GEOREFERENCING.md)). Scans without
 control points have no `georef` member in the summary and `"georef": null` in the analysis.
@@ -74,7 +88,7 @@ control points have no `georef` member in the summary and `"georef": null` in th
 | GET | `/api/limits` | Upload constraints for client-side validation: `{"formats": [".xyz", …, ".obj"], "max_upload_mb": 2048}` (`formats` is `trenchtwin.io.READ_SUFFIXES`). |
 | GET | `/api/config/defaults` | Default `AnalysisConfig` as JSON (nested `qa`). |
 | GET | `/api/scenarios` | Synthetic demo scenarios: `[{"id": "basic", "title": "...", "description": "..."}]` |
-| POST | `/api/scans` | Multipart upload. Fields: `file` (required; `.xyz .txt .csv .pts .ply .las .laz .obj`, OBJ read as y-up), `name` (optional), `crs` (optional, e.g. `EPSG:25830`), `config` (optional JSON string, partial `AnalysisConfig`), `control_points` (optional CSV file or text, UTF-8, at most 64 KB: georeferences the cloud on upload, `crs` then labels the map coordinates; format in [GEOREFERENCING.md](GEOREFERENCING.md)), `georef_tolerance` and `georef_vertical_tolerance` (optional, with `control_points` only: residual tolerances in metres, defaults 0.05 and 0.10). → `202` scan summary. |
+| POST | `/api/scans` | Multipart upload. Fields: `file` (required; `.xyz .txt .csv .pts .ply .las .laz .obj`), `name` (optional), `up_axis` (optional: `auto` (default, detected from the geometry), `x`, `y`, `z`, `-x`, `-y`, `-z`; `+x`, `+y`, `+z` as reported in `input.up_axis` are accepted, case is ignored), `units` (optional: `auto` (default), `m`, `cm`, `mm`; case is ignored), `crs` (optional, e.g. `EPSG:25830`; a file with a CRS is taken as z-up metres), `config` (optional JSON string, partial `AnalysisConfig`), `control_points` (optional CSV file or text, UTF-8, at most 64 KB: georeferences the cloud on upload, `crs` then labels the map coordinates; format in [GEOREFERENCING.md](GEOREFERENCING.md)), `georef_tolerance` and `georef_vertical_tolerance` (optional, with `control_points` only: residual tolerances in metres, defaults 0.05 and 0.10). → `202` scan summary. |
 | POST | `/api/scans/demo` | JSON body `{"scenario": "basic", "name": null}` → `202` scan summary. |
 | GET | `/api/scans` | Scan summaries, newest first. |
 | GET | `/api/scans/{id}` | Scan summary plus `"analysis"` (output of `analysis_to_dict`, without labels) when done. World coordinates in it are map coordinates when the scan was georeferenced. |

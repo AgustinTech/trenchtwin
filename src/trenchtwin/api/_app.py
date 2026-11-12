@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import math
 import os
 import re
@@ -13,7 +14,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import BoundedSemaphore, RLock
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -38,6 +39,7 @@ _EXECUTOR = ThreadPoolExecutor(max_workers=4)
 _JOB_SLOTS = BoundedSemaphore(max(1, int(os.environ.get("TRENCHTWIN_MAX_PENDING_JOBS", "4"))))
 _JOB_LOCK = RLock()
 _RUNNING_IDS: set[str] = set()
+_LOG = logging.getLogger(__name__)
 
 
 class _ViewerFiles(StaticFiles):
@@ -53,8 +55,10 @@ class _ViewerFiles(StaticFiles):
 # ---------------------------------------------------------------------------
 
 
-def _err(code: str, msg: str, status: int = 400) -> HTTPException:
-    return HTTPException(status_code=status, detail={"error": {"code": code, "message": msg}})
+def _err(code: str, msg: str, status: int = 400, **extra: str) -> HTTPException:
+    return HTTPException(
+        status_code=status, detail={"error": {"code": code, "message": msg, **extra}}
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -64,6 +68,7 @@ def _err(code: str, msg: str, status: int = 400) -> HTTPException:
 
 def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
     from trenchtwin.core import AnalysisError, analyze
+    from trenchtwin.core._plausibility import SETTINGS
     from trenchtwin.export import analysis_to_dict
 
     meta = store.load_meta(scan_id)
@@ -74,12 +79,17 @@ def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
     try:
         cloud = store.load_cloud_npz(scan_id)
         if cloud is None:
-            raise RuntimeError("Cloud file missing.")
-        result = analyze(cloud, config)
+            raise AnalysisError("The stored point cloud is missing; upload the scan again.")
+        # Settings that are certainly right (given, or detected with high confidence) are
+        # not blamed for an implausible result.
+        settled = [str(k) for k in (meta.get("input") or {}).get("settled", [])]
+        result = analyze(cloud, config, settled=[k for k in settled if k in SETTINGS])
         if meta.get("georef"):  # the stored cloud is already in map coordinates
             from trenchtwin.georef import GeorefFit, attach_georef
 
             result = attach_georef(result, GeorefFit.from_dict(meta["georef"]))
+        # The result depends on how the upload was read (up axis, units): say so.
+        result.warnings.extend(str(w) for w in (meta.get("input") or {}).get("warnings", []))
         analysis_dict = analysis_to_dict(result, include_labels=False)
         g = result.geometry
         qa_counts = {status.value: 0 for status in Status}
@@ -105,11 +115,17 @@ def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
                 },
             }
         )
-    except AnalysisError as exc:
+    except AnalysisError as exc:  # messages written for end users
         meta.update({"status": "failed", "error": str(exc), "metrics": None, "qa_status": None})
-    except Exception:
+    except Exception:  # anything else may carry paths or internals: log it, show a summary
+        _LOG.exception("Analysis of scan %s failed", scan_id)
         meta.update(
-            {"status": "failed", "error": "Analysis failed.", "metrics": None, "qa_status": None}
+            {
+                "status": "failed",
+                "error": "The analysis failed because of an internal error.",
+                "metrics": None,
+                "qa_status": None,
+            }
         )
 
     with _JOB_LOCK:
@@ -341,7 +357,16 @@ def create_app() -> FastAPI:
 
     @app.post("/api/scans", status_code=202)
     async def upload_scan(request: Request) -> dict:
-        from trenchtwin.io import read_cloud
+        from trenchtwin.io import (
+            AmbiguousScanError,
+            CloudFormatError,
+            Units,
+            UpAxis,
+            canonical_units,
+            canonical_up_axis,
+            load_scan,
+        )
+        from trenchtwin.io._crs import normalize_crs
 
         try:
             with _analysis_slot() as slots:
@@ -357,8 +382,20 @@ def create_app() -> FastAPI:
                         )
                     except (ValueError, TypeError) as exc:
                         raise _err("invalid_config", str(exc), 400) from exc
-
-                    crs = str(form.get("crs") or "") or None
+                    # Case and blanks are ignored; +x, +y and +z are accepted for x, y and z.
+                    try:
+                        up_axis = canonical_up_axis(str(form.get("up_axis") or "auto"))
+                    except CloudFormatError as exc:
+                        raise _err("bad_request", f"Field 'up_axis': {exc}") from None
+                    try:
+                        units = canonical_units(str(form.get("units") or "auto"))
+                    except CloudFormatError as exc:
+                        raise _err("bad_request", f"Field 'units': {exc}") from None
+                    crs = str(form.get("crs") or "").strip() or None
+                    try:
+                        normalize_crs(crs, strict=True)
+                    except CloudFormatError as exc:
+                        raise _err("invalid_crs", str(exc), 400) from None
                     name = str(form.get("name") or file.filename or "")
                     tolerances = {
                         k: form[k] for k in _TOLERANCE_FIELDS if str(form.get(k) or "").strip()
@@ -372,16 +409,38 @@ def create_app() -> FastAPI:
                         with store.staged_scan() as (scan_id, directory):
                             source_path = store.save_source(directory, file.file, suffix)
                             try:
-                                cloud = read_cloud(source_path, crs=crs)
+                                scan = load_scan(
+                                    source_path,
+                                    # With control points, 'crs' names the map coordinates:
+                                    # the scan itself is local.
+                                    crs=None if georef_fit is not None else crs,
+                                    up_axis=cast("UpAxis", up_axis),
+                                    units=cast("Units", units),
+                                )
+                            except AmbiguousScanError as exc:  # read; up axis or units unclear
+                                raise _err(
+                                    "ambiguous_scan", str(exc), 422, field=exc.setting
+                                ) from None
+                            except CloudFormatError as exc:  # for end users, never holds paths
+                                raise _err(
+                                    "unreadable_cloud",
+                                    f"The uploaded file could not be read: {exc}",
+                                    422,
+                                ) from None
                             except Exception:
                                 raise _err(
-                                    "unreadable_cloud", "Could not read the uploaded file.", 422
+                                    "unreadable_cloud",
+                                    f"The uploaded file could not be read as a '{suffix}' "
+                                    "point cloud; it may be damaged or truncated.",
+                                    422,
                                 ) from None
+                            cloud = scan.cloud
                             if georef_fit is not None:
                                 from trenchtwin.georef import georeference_cloud
 
                                 cloud = georeference_cloud(cloud, georef_fit)
                             meta = _new_scan_meta(scan_id, name or scan_id, file.filename, cloud)
+                            meta["input"] = scan.to_dict()
                             if georef_fit is not None:
                                 meta["georef"] = georef_fit.to_dict()
                             store.save_cloud_npz(scan_id, cloud, directory=directory)

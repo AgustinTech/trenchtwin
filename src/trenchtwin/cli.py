@@ -7,6 +7,7 @@ import importlib.util
 import json
 import math
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 
@@ -103,7 +104,8 @@ def _cmd_process(args: argparse.Namespace) -> None:
         to_geojson,
         utilities_csv,
     )
-    from trenchtwin.io import CloudFormatError, read_cloud, write_cloud
+    from trenchtwin.io import CloudFormatError, load_scan, write_cloud
+    from trenchtwin.io._crs import normalize_crs
     from trenchtwin.report import render_html
 
     path = Path(args.file)
@@ -126,11 +128,19 @@ def _cmd_process(args: argparse.Namespace) -> None:
 
     print(f"Reading {path}…")
     try:
-        cloud = read_cloud(path, crs=args.crs or None)
+        # With control points, --crs names the map coordinates: the scan itself is local.
+        scan_crs = None if args.control_points else args.crs or None
+        scan = load_scan(path, crs=scan_crs, up_axis=args.up_axis, units=args.units)
     except CloudFormatError as exc:
         print(f"Error reading cloud: {exc}", file=sys.stderr)
         sys.exit(1)
-    print(f"  {len(cloud):,} points")
+    except OSError as exc:
+        print(f"Error: cannot read {path}: {exc.strerror or exc}", file=sys.stderr)
+        sys.exit(1)
+    cloud = scan.cloud
+    print(f"  {len(cloud):,} points; {scan.describe()}")
+    for warning in scan.warnings:
+        print(f"  Warning: {warning}", file=sys.stderr)
 
     georef_fit = None
     if args.control_points:
@@ -145,7 +155,7 @@ def _cmd_process(args: argparse.Namespace) -> None:
         try:
             georef_fit = fit_control_points(
                 load_control_points(args.control_points),
-                crs=cloud.crs if args.crs else None,  # the file's own CRS no longer applies
+                crs=normalize_crs(args.crs, strict=True),  # the file's own CRS no longer applies
                 estimate_scale=args.fit_scale,
                 tolerance_m=args.georef_tolerance or DEFAULT_TOLERANCE_M,
                 vertical_tolerance_m=args.georef_vertical_tolerance or DEFAULT_VERTICAL_TOLERANCE_M,
@@ -168,7 +178,8 @@ def _cmd_process(args: argparse.Namespace) -> None:
 
     print("Running analysis…")
     try:
-        result = analyze(cloud, config)
+        # Settings that are certainly right are not blamed for an implausible result.
+        result = analyze(cloud, config, settled=scan.settled)
     except AnalysisError as exc:
         print(f"Analysis failed: {exc}", file=sys.stderr)
         sys.exit(1)
@@ -176,6 +187,7 @@ def _cmd_process(args: argparse.Namespace) -> None:
         from trenchtwin.georef import attach_georef
 
         result = attach_georef(result, georef_fit)
+    result.warnings.extend(scan.warnings)  # the result depends on these automatic choices
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -231,7 +243,30 @@ def _positive_metres(text: str) -> float:
     return value
 
 
+def _choice(aliases: dict[str, str]) -> Callable[[str], str]:
+    """argparse type: case and blanks ignored, ``aliases`` mapped (``choices`` then checks)."""
+
+    def convert(text: str) -> str:
+        text = text.strip().lower()
+        return aliases.get(text, text)
+
+    return convert
+
+
+def _join_negative_axes(argv: list[str]) -> list[str]:
+    """``--up-axis -y`` → ``--up-axis=-y``: argparse takes ``-y`` for an option otherwise."""
+    out: list[str] = []
+    for token in argv:
+        if out and out[-1] == "--up-axis" and token.strip().lower() in ("-x", "-y", "-z"):
+            out[-1] = f"--up-axis={token}"
+        else:
+            out.append(token)
+    return out
+
+
 def main(argv: list[str] | None = None) -> None:
+    from trenchtwin.io import UNITS, UP_AXES, UP_AXIS_ALIASES
+
     parser = argparse.ArgumentParser(
         prog="trenchtwin",
         description="TrenchTwin — trench point cloud processing.",
@@ -245,7 +280,7 @@ def main(argv: list[str] | None = None) -> None:
 
     # process
     p_proc = sub.add_parser("process", help="Process a point cloud file.")
-    p_proc.add_argument("file", help="Input file (.xyz .ply .las .laz …)")
+    p_proc.add_argument("file", help="Input file (.ply .obj .las .laz .xyz .txt .csv .pts)")
     p_proc.add_argument("--out", default="out", help="Output directory")
     p_proc.add_argument(
         "--crs",
@@ -284,6 +319,22 @@ def main(argv: list[str] | None = None) -> None:
         metavar="M",
         help="With --control-points: vertical residual tolerance in metres (default 0.10)",
     )
+    p_proc.add_argument(
+        "--up-axis",
+        default="auto",
+        type=_choice(UP_AXIS_ALIASES),
+        choices=UP_AXES,
+        metavar="{" + ",".join(UP_AXES) + "}",
+        help="Vertical axis of the file (default: auto, detected from the trench's shape; "
+        "+x, +y and +z are accepted too). Phone apps (ARKit) export y-up.",
+    )
+    p_proc.add_argument(
+        "--units",
+        default="auto",
+        type=_choice({}),
+        choices=UNITS,
+        help="Length unit of the file (default: auto, detected from point spacing and size).",
+    )
 
     # serve
     p_serve = sub.add_parser("serve", help="Start the API + 3D viewer.")
@@ -291,7 +342,7 @@ def main(argv: list[str] | None = None) -> None:
     p_serve.add_argument("--port", type=int, default=8000)
     p_serve.add_argument("--data-dir", default=None, help="Override TRENCHTWIN_DATA_DIR")
 
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_join_negative_axes(sys.argv[1:] if argv is None else argv))
     if args.command == "demo":
         _cmd_demo(args)
     elif args.command == "process":

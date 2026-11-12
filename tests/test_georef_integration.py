@@ -664,3 +664,64 @@ def test_georeferencing_doc_quotes_the_measured_outlier_rates() -> None:
     assert "a 100 mm plan blunder is found in 87 % of sets, with six or more points" in doc
     assert max(cell[1] for row in blunders for cell in row) == 0.002
     assert "No cell names the wrong point in more than 0.2 % of sets" in doc
+
+
+# ── Phone scans (y-up, millimetres) with control points ──────────────────────
+
+
+def _phone_file(tmp_path: Path, scene: PointCloud) -> Path:
+    """The scene as an ARKit app writes it: y up, here in millimetres, no CRS."""
+    from trenchtwin.io import axis_vector, rotation_to_z
+
+    ply = tmp_path / "phone.ply"
+    write_cloud(PointCloud(scene.world @ rotation_to_z(axis_vector("y")) * 1000.0), ply)
+    return ply
+
+
+def test_cli_detects_orientation_of_a_phone_scan_with_control_points(
+    tmp_path: Path, scene: PointCloud, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """--crs names the control points' map frame, so it must not stop the scan's own
+    up axis and units from being detected (control points are in the z-up metre frame)."""
+    from trenchtwin.cli import main
+
+    _, csv = _write_scene_and_points(tmp_path, scene, _control_points())
+    out = tmp_path / "out"
+    main(
+        [
+            "process",
+            str(_phone_file(tmp_path, scene)),
+            "--out",
+            str(out),
+            "--crs",
+            "25832",
+            "--control-points",
+            str(csv),
+        ]
+    )
+    printed = capsys.readouterr().out
+    assert "up +y (detected" in printed
+    assert "units mm (detected" in printed
+    data = json.loads((out / "analysis.json").read_text())
+    assert data["georef"]["n_used"] == 5
+    assert data["georef"]["rms_horizontal_m"] < 0.01
+    assert data["cloud"]["crs"] == "EPSG:25832"
+
+
+def test_api_detects_orientation_of_a_phone_scan_with_control_points(
+    client, tmp_path: Path, scene: PointCloud
+) -> None:
+    ply = _phone_file(tmp_path, scene)
+    r = client.post(
+        "/api/scans",
+        files={
+            "file": ("phone.ply", ply.read_bytes(), "application/octet-stream"),
+            "control_points": ("cp.csv", _csv_text(_control_points()).encode(), "text/csv"),
+        },
+        data={"crs": "EPSG:25832"},
+    )
+    assert r.status_code == 202, r.text
+    meta = r.json()
+    assert (meta["input"]["up_axis"], meta["input"]["units"]) == ("+y", "mm")
+    assert meta["georef"]["n_used"] == 5
+    assert _wait_done(client, meta["id"])["status"] == "done"

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pytest
 
@@ -23,15 +25,31 @@ def test_public_api() -> None:
         "ASPRS_TO_LABEL",
         "LABEL_TO_ASPRS",
         "READ_SUFFIXES",
+        "SETTLED_CONFIDENCE",
+        "UNITS",
+        "UP_AXES",
+        "UP_AXIS_ALIASES",
         "WRITE_SUFFIXES",
         "Y_UP_TO_Z_UP",
+        "AmbiguousScanError",
         "CloudFormatError",
+        "Scan",
+        "Units",
+        "UnitsEstimate",
         "UpAxis",
+        "UpEstimate",
+        "canonical_units",
+        "canonical_up_axis",
+        "estimate_units",
+        "estimate_up",
+        "load_scan",
         "read_cloud",
         "read_labels",
+        "rotation_to_z",
         "write_cloud",
     }
     assert issubclass(CloudFormatError, ValueError)
+    assert issubclass(tio.AmbiguousScanError, CloudFormatError)  # shown to users as is
     assert READ_SUFFIXES == (".xyz", ".txt", ".csv", ".pts", ".ply", ".las", ".laz", ".obj")
     assert WRITE_SUFFIXES == (".xyz", ".ply", ".las", ".laz")
     assert all(s == s.lower() for s in READ_SUFFIXES + WRITE_SUFFIXES)
@@ -180,9 +198,61 @@ class TestUpAxis:
         np.testing.assert_array_equal(cloud.world, [[440000.5, 4474000.25, 10.0]])
         np.testing.assert_array_equal(cloud.offset, [440000.0, 4474000.0, 0.0])
 
-    def test_unknown_up_axis(self, phone_scan) -> None:
-        with pytest.raises(CloudFormatError, match=r"Unknown up axis 'x'"):
-            read_cloud(phone_scan.path, up_axis="x")  # type: ignore[arg-type]
+    @pytest.mark.parametrize("bad", ["up", "Up", "+-z", "++y", "yz", ""])
+    def test_unknown_up_axis(self, phone_scan, bad) -> None:
+        # The message names the value as given, not as normalised.
+        with pytest.raises(CloudFormatError, match=re.escape(f"Unknown up axis '{bad}'; use one")):
+            read_cloud(phone_scan.path, up_axis=bad)
+
+    @pytest.mark.parametrize("bad", ["auto", "km", "metre", "inch", ""])
+    def test_unknown_units(self, phone_scan, bad) -> None:
+        # read_cloud converts exactly as told; detection ("auto") is load_scan's job.
+        with pytest.raises(CloudFormatError, match=rf"Unknown units '{bad}'"):
+            read_cloud(phone_scan.path, units=bad)
+
+    @pytest.mark.parametrize(
+        ("given", "same_as"), [("+y", "y"), ("Y", "y"), (" -Z ", "-z"), ("+X", "x")]
+    )
+    def test_up_axis_spellings(self, phone_scan, given, same_as) -> None:
+        # Scan.describe prints "+y": what the tool prints must be accepted back.
+        expected = read_cloud(phone_scan.path, up_axis=same_as).world
+        np.testing.assert_array_equal(read_cloud(phone_scan.path, up_axis=given).world, expected)
+        assert tio.canonical_up_axis(given) == same_as
+
+    @pytest.mark.parametrize(("given", "same_as"), [("MM", "mm"), (" cm", "cm"), ("M", "m")])
+    def test_units_spellings(self, phone_scan, given, same_as) -> None:
+        expected = read_cloud(phone_scan.path, units=same_as).world
+        np.testing.assert_array_equal(read_cloud(phone_scan.path, units=given).world, expected)
+        assert tio.canonical_units(given) == same_as
+
+    @pytest.mark.parametrize(
+        ("axis", "expected"),
+        [
+            ("z", [3.0, 5.0, 7.0]),
+            ("-z", [3.0, -5.0, -7.0]),
+            ("y", [3.0, -7.0, 5.0]),
+            ("-y", [3.0, 7.0, -5.0]),
+            ("x", [-7.0, 5.0, 3.0]),
+            ("-x", [7.0, 5.0, -3.0]),
+        ],
+    )
+    def test_every_signed_axis_becomes_up(self, write_file, axis, expected) -> None:
+        # One point plus unit vectors: the named axis must end up as +z, and the
+        # rotation must be proper (right-handed frames stay right-handed).
+        path = write_file("p.xyz", "3 5 7\n1 0 0\n0 1 0\n0 0 1\n")
+        world = read_cloud(path, up_axis=axis).world
+        np.testing.assert_array_equal(world[0], expected)
+        ex, ey, ez = world[1:]
+        np.testing.assert_array_equal(np.cross(ex, ey), ez)
+        sign = -1.0 if axis.startswith("-") else 1.0
+        named = {"x": ex, "y": ey, "z": ez}[axis.lstrip("-")]
+        np.testing.assert_array_equal(sign * named, [0.0, 0.0, 1.0])
+
+    @pytest.mark.parametrize(("units", "scale"), [("m", 1.0), ("cm", 0.01), ("mm", 0.001)])
+    def test_units_scale_to_metres(self, write_file, units, scale) -> None:
+        path = write_file("p.xyz", "1500 -250 12.5\n")
+        world = read_cloud(path, units=units).world
+        np.testing.assert_allclose(world, [[1500 * scale, -250 * scale, 12.5 * scale]])
 
 
 class TestLabels:
