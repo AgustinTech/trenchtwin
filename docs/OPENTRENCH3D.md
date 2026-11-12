@@ -32,13 +32,14 @@ The entries below are relative to `OpenTrench3D/OpenTrench3D/` in the Kaggle arc
 | Test capture | Utility points | TrenchTwin precision / recall / IoU | CPU baseline precision / recall / IoU |
 |---|---:|---|---|
 | Heating Area 2 | 223,885 | — / 0.00% / 0.00% | 27.86% / 67.96% / 24.63% |
-| Water Area 4 | 125,683 | 98.62% / 44.17% / 43.90% | 25.53% / 50.30% / 20.39% |
+| Water Area 4 | 125,683 | 98.44% / 44.91% / 44.60% | 25.53% / 50.30% / 20.39% |
 | Water Area 5 | 128,943 | — / 0.00% / 0.00% | 29.48% / 69.67% / 26.13% |
-| Pooled counts | 478,511 | 98.62% / 11.60% / 11.58% | 27.78% / 63.78% / 24.00% |
+| Pooled counts | 478,511 | 98.44% / 11.80% / 11.77% | 27.78% / 63.78% / 24.00% |
 
-TrenchTwin recovered three runs in Water Area 4, skipped fitting in Heating Area 2 and found no
-supported run in Water Area 5. Dashes denote undefined precision with zero positive predictions.
-TrenchTwin matched 55,512 utility points with 778 false positives. Before the per-wall geometry
+TrenchTwin recovered three runs in Water Area 4 and found no supported run in Water Area 5. In
+Heating Area 2 the analysis stops with "no trench found: degenerate footprint" (before the ground
+surface below it skipped fitting there). Dashes denote undefined precision with zero positive
+predictions. TrenchTwin matched 56,449 utility points with 893 false positives. Before the per-wall geometry
 engine was merged it recovered one of those runs (14,717 points, 14 false positives). The merged
 straight-pipe search rejects a cylinder with a 10 cm or wider core that encloses observed points
 (over 2% of its surface count) and labels only the pipe's surface layer. Both rules were set after
@@ -46,22 +47,55 @@ inspecting Water Areas 1 and 4, so neither capture is held out for them. The CPU
 utility points with 793,308 false positives. The CPU baseline stays in the research script. It
 produces candidate points and has no cylinder fitting or geometry export.
 
-These results use the default seed, and they depend on it. The trench frame starts from a ground
-plane fitted by random sampling, and in these captures, which frame the trench closely, the ground
-around it is small and uneven (one side of Water Area 1 lies 0.6 m higher, and Heating Area 1 is a
-bent, V-shaped trench). Over seeds 0–7, Water Area 4 matched 40,125–55,575 utility points (454–796
-false positives), Water Area 5 matched 5,475–5,503 points at four seeds (449–460 false positives)
-and none at the other four, and Heating Area 2 none at any seed. Water Area 2 stayed at
-9,938–9,940 points (132 false positives). Nothing was found at two seeds in Water Area 3, four in
-Heating Area 1 and two in Water Area 1, and at two other seeds Water Area 1 had 15,964 and 22,752
-false positives (76% and 73% precision). Drawing 3,000 planes instead of 300 and keeping the
-best-supported one among the highest steadied Water Areas 3, 4 and 5, but Water Area 1 then found
-nothing at seven of eight seeds, so the rule was not adopted.
+The ground around the opening is one surface: a plane plus a smooth height field on cells of
+0.2 m or more, started from the upper envelope of the scan without random sampling, and kept as a
+plane unless the ground spreads over 1.25 times as much about the plane as about the surface. The
+trench frame therefore
+no longer depends on the seed; the pipe search still samples circles at random. Over seeds 0–7,
+Water Area 4 matched 56,449 utility points at every seed, and Water Area 5 and Heating Area 2 none.
+
+### Plane and surface ground
+
+Until this surface, the ground was one plane fitted by random sampling. In these captures, which
+frame the trench closely, the ground around the opening is small and uneven (one side of Water Area 1
+lies 0.6 m higher, and Heating Area 1 is a bent, V-shaped trench), and the plane, the frame and the
+pipes found changed with the seed. The surface was designed and tuned on the development captures
+(Heating Area 1, Water Areas 1–3); the test captures were then scored once with the code fixed. That
+scoring was run twice, because the evaluation script stopped at the Heating Area 2 error; the code
+was not changed between the runs.
+
+Precision / recall at the default seed, and over seeds 0–7 with the counts summed over the eight
+runs (in brackets: seeds at which anything was found):
+
+| Capture | Plane, seed 0 | Surface, seed 0 | Plane, seeds 0–7 | Surface, seeds 0–7 |
+|---|---|---|---|---|
+| Heating Area 1 (dev) | — / 0.00% | 88.05% / 33.43% | 99.44% / 12.10% (4) | 92.86% / 32.68% (8) |
+| Water Area 1 (dev) | — / 0.00% | — / 0.00% | 88.05% / 29.01% (6) | — / 0.00% (0) |
+| Water Area 2 (dev) | 98.69% / 11.77% | 98.68% / 11.83% | 98.69% / 11.77% (8) | 98.68% / 11.83% (8) |
+| Water Area 3 (dev) | 94.56% / 31.22% | 94.59% / 31.32% | 94.51% / 23.41% (6) | 94.45% / 23.56% (6) |
+| Development pooled | 95.40% / 3.32% | 88.84% / 29.06% | 96.54% / 14.51% | 93.11% / 27.83% |
+| Heating Area 2 (test) | — / 0.00% | stops: no trench | — / 0.00% (0) | stops: no trench (0) |
+| Water Area 4 (test) | 98.62% / 44.17% | 98.44% / 44.91% | 98.63% / 42.67% (8) | 98.44% / 44.91% (8) |
+| Water Area 5 (test) | — / 0.00% | — / 0.00% | 92.36% / 2.13% (4) | — / 0.00% (0) |
+| Test pooled | 98.62% / 11.60% | 98.44% / 11.80% | 98.30% / 11.78% | 98.44% / 11.80% |
+
+On the development captures recall over the eight seeds roughly doubled, all of it in Heating Area 1,
+which now finds pipes at every seed. Its false positives vary from 453 to 94,553 points with the
+seed of the pipe search, most of them from a run fitted over the 966,000-point mass described below.
+Water Area 1 lost every run it found at six seeds: it is a pit about as wide as it is long, its axis
+now lies at 174°, and no run is found along it (turned by 90°, the search finds three runs with
+41,362 utility points and 29,404 false positives). Water Area 3 still finds nothing at two seeds. On
+the test captures recall did not rise: Water Area 4 gained 0.7 points of recall at the default seed (2.2 over the eight seeds) and
+no longer depends on the seed,
+Water Area 5 lost the run (5,475–5,503 points) it found at four seeds, and Heating Area 2 now stops
+with an error instead of returning an analysis without pipes. The test captures were not inspected
+to find out why.
 
 ### Why annotated runs are missed
 
 Each annotated utility run of the four development captures (Heating Area 1, Water Areas 1–3) was
-traced through the pipe search at the default seed. The test captures were not inspected.
+traced through the pipe search at the default seed, with the plane ground. The test captures were
+not inspected.
 
 | Capture | Found | Missed run | Where it is lost |
 |---|---|---|---|
@@ -74,8 +108,8 @@ traced through the pipe search at the default seed. The test captures were not i
 | Water Area 3 | 172 mm pipe | a pipe in the wall face at mid-height | the refined radius runs away |
 | Water Area 3 | | a flat object | fails the coverage and support tests |
 
-Over seeds 0–7, most of the variation in Heating Area 1 and Water Area 1 comes before the pipe
-search. The tilt of the ground plane varied from
+With the plane ground, over seeds 0–7, most of the variation in Heating Area 1 and Water Area 1
+came before the pipe search. The tilt of the ground plane varied from
 0.9° to 9.9° in Heating Area 1 and from 6° to 31° in Water Area 1, and the trench heading with it
 (43–79° and 85–101°). The ground scatters 48–92 mm about that plane, against 9–22 mm of scan noise.
 Water Areas 2 and 3 kept one frame at every seed. Where the frame is right, false fits on the banks
@@ -109,6 +143,10 @@ per scan. The searches for pipes crossing the trench (across it and at 45° eith
 nothing new on these scans; before the first of them was added the times were 220, 290 and 136 ms,
 and before the per-wall geometry merge 161, 120 and 90 ms. The CPU baseline took 0.43–0.64 s per
 scan for one run of feature extraction and inference.
+With the ground surface the medians over seeds 0–7 were 71 ms in Heating Area 2 (the analysis stops
+early), 428 and 304 ms, against 220, 418 and 270 ms with the plane measured the same way; on the
+development captures 857, 423, 281 and 306 ms against 523, 387, 214 and 333 ms (Heating Area 1,
+Water Areas 1–3).
 The timings exclude reading and writing PLY files.
 
 ## Reproduce

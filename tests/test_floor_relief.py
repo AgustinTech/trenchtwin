@@ -469,7 +469,7 @@ def test_ground_relief_is_not_scan_noise(relief: float) -> None:
 
 def test_scan_noise_is_measured_about_local_planes_of_the_ground() -> None:
     cloud, _ = shaped_trench(width=0.6, ground_relief=0.1, noise=0.005, seed=8)
-    trench = detect_trench(LegacyCloud(points=cloud.xyz), seed=0)
+    trench = detect_trench(LegacyCloud(points=cloud.xyz))
     assert trench.ground_sigma > 0.012
     assert trench.scan_sigma == pytest.approx(0.005, rel=0.2)
 

@@ -32,7 +32,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from trenchtwin.model import Label, Plane, TrenchFrame
+from trenchtwin.model import Label, TrenchFrame
+
+from ._ground import GroundSurface
 
 __all__ = [
     "FloorModel",
@@ -183,38 +185,58 @@ def robust_line(x: np.ndarray, y: np.ndarray, iters: int = 4) -> tuple[float, fl
     return a - b * x0, b, max(sigma, 1e-4)
 
 
+#: Fixed-point steps that move a rim height from the ground's plane onto its surface.
+_RIM_STEPS = 6
+
+
 @dataclass(frozen=True, slots=True)
 class GroundModel:
-    """Ground plane in the trench frame: ``h = h0 + gu * u + gv * v``; ``sigma`` its noise."""
+    """Ground in the trench frame: the plane ``h = h0 + gu * u + gv * v``, or the ground
+    ``surface`` (local xyz) when it departs from that plane; ``sigma`` its noise."""
 
     h0: float
     gu: float
     gv: float
     sigma: float
+    #: non-planar ground (local xyz) and the frame that maps ``(u, v)`` onto it
+    surface: GroundSurface | None = None
+    frame: TrenchFrame | None = None
 
     @classmethod
-    def from_plane(cls, plane: Plane, frame: TrenchFrame, sigma: float) -> GroundModel:
-        """Express ``plane`` (local xyz) in the horizontal trench ``frame``."""
-        n = plane.normal
-        gx, gy = -float(n[0] / n[2]), -float(n[1] / n[2])
-        z0 = float(plane.z_at(frame.origin[0], frame.origin[1]))
+    def from_surface(cls, surface: GroundSurface, frame: TrenchFrame, sigma: float) -> GroundModel:
+        """Express ``surface`` (local xyz) in the horizontal trench ``frame``; ``gu``/``gv`` are
+        the slopes of its plane."""
+        z0 = float(surface.z_at(frame.origin[0], frame.origin[1]))
         return cls(
             h0=z0 - float(frame.origin[2]),
-            gu=gx * float(frame.u[0]) + gy * float(frame.u[1]),
-            gv=gx * float(frame.v[0]) + gy * float(frame.v[1]),
+            gu=surface.a * float(frame.u[0]) + surface.b * float(frame.u[1]),
+            gv=surface.a * float(frame.v[0]) + surface.b * float(frame.v[1]),
             sigma=float(sigma),
+            surface=None if surface.is_plane else surface,
+            frame=None if surface.is_plane else frame,
         )
 
     def at(self, u: np.ndarray | float, v: np.ndarray | float) -> np.ndarray:
         """Ground height at frame position ``(u, v)``."""
-        return np.asarray(self.h0 + self.gu * np.asarray(u) + self.gv * np.asarray(v))
+        if self.surface is None or self.frame is None:
+            return np.asarray(self.h0 + self.gu * np.asarray(u) + self.gv * np.asarray(v))
+        f = self.frame
+        u, v = np.asarray(u, dtype=np.float64), np.asarray(v, dtype=np.float64)
+        x = float(f.origin[0]) + u * float(f.u[0]) + v * float(f.v[0])
+        y = float(f.origin[1]) + u * float(f.u[1]) + v * float(f.v[1])
+        return np.asarray(self.surface.z_at(x, y) - float(f.origin[2]))
 
     def rim_height(self, u: np.ndarray, a: np.ndarray, b: float) -> np.ndarray:
-        """Height where the wall ``v = a + b h`` meets the ground at station ``u`` (exact)."""
+        """Height where the wall ``v = a + b h`` meets the ground at station ``u`` (exact on a
+        plane; a few fixed-point steps on the surface from there)."""
         den = 1.0 - self.gv * b
         if abs(den) < 1e-9:
             den = 1e-9
-        return np.asarray((self.h0 + self.gu * u + self.gv * a) / den)
+        h = np.asarray((self.h0 + self.gu * u + self.gv * a) / den)
+        if self.surface is not None:
+            for _ in range(_RIM_STEPS):
+                h = self.at(u, np.asarray(a) + b * h)
+        return h
 
 
 @dataclass(frozen=True, slots=True)

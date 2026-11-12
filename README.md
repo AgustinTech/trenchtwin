@@ -152,19 +152,22 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   DN110 diameters are reported as uncertain; at 13 mm no warning says so.
 - A floor falling 14% across the trench next to a wall battered 17° read 2 cm too deep
   (one scene; cross-falls up to 12% next to vertical walls stay within about 6 mm).
-- Depth is measured from a plane fitted to the ground around the opening. Where the ground
-  rises and falls by decimetres, the depth to the rim at the centre line differs from it by
-  up to 3 cm (±10 cm relief).
+- Depth is measured from a surface fitted to the ground around the opening: a plane, plus a
+  smooth height field on cells of 0.2 m or more where the ground rises and falls beyond what
+  a plane fits. On synthetic tilted, curved and stepped ground beside a 1 m trench it keeps
+  within 3 cm of the ground beside the rims; a vertical step is smoothed over a few decimetres.
 - Every measurement uses one straight axis. A trench that curves in plan is reported when
   its walls bow more than 10 cm off a straight line; its width can then be several
   centimetres off (9 cm for a 0.37 m trench bowing 57 cm over 9 m).
 - In a pit about as wide as it is long, the axis is ambiguous, so length and width may be
   swapped. The analysis warns about it.
-- On the OpenTrench3D photogrammetry captures, which frame the trench closely, the ground around
-  the opening is small and uneven and the plane fitted to it changes with the random seed, and
-  so do the pipes found: in one test capture a pipe was found at four of eight seeds (see
-  [docs/OPENTRENCH3D.md](docs/OPENTRENCH3D.md)). No warning says so. Steadying that plane
-  found more pipes, but it also fitted pipes to the trench banks, so it was not adopted.
+- On the OpenTrench3D photogrammetry captures, which frame the trench closely, the pipes found
+  still change with the random seed of the pipe search: in one development capture nothing was
+  found at two of eight seeds, and in another the false positives ranged from 453 to 94,553
+  points. No warning says so. Fitting the ground as a surface instead of a random-sampled plane
+  made the trench frame independent of the seed and raised development recall from 3% to 29% at
+  the default seed (15% to 28% over eight seeds), but test recall stayed at 12%, and one test capture now stops with "no
+  trench found" (see [docs/OPENTRENCH3D.md](docs/OPENTRENCH3D.md)).
 
 ## Documentation
 

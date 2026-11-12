@@ -24,6 +24,7 @@ from trenchtwin.core._geometry import (
     local_wall_offsets,
     robust_line,
 )
+from trenchtwin.core._ground import GroundSurface
 from trenchtwin.core._legacy.models import Pipe as LegacyPipe
 from trenchtwin.core._legacy.models import PointCloud as LegacyCloud
 from trenchtwin.core._legacy.models import Trench as LegacyTrench
@@ -225,13 +226,15 @@ class _Detection:
     floor_z: float
     ground_z_centre: float
     ground: Plane
+    #: the ground itself: that plane, plus a smooth field where the ground departs from it
+    surface: GroundSurface
     ground_sigma: float
     floor_slope: float
     #: Scan noise (m): the spread of the ground about local planes, without its relief.
     noise: float
 
 
-def _detect_frame(xyz: np.ndarray, rng: np.random.Generator) -> _Detection:
+def _detect_frame(xyz: np.ndarray) -> _Detection:
     """Run the trench detector and express its result as a horizontal trench frame.
 
     The detector fits the ground on a ring around the trench (so a large floor can never pass
@@ -243,10 +246,10 @@ def _detect_frame(xyz: np.ndarray, rng: np.random.Generator) -> _Detection:
     warnings, so a ground that rises and falls around the trench is not taken for a noisy scan.
     """
     try:
-        trench = detect_trench(LegacyCloud(points=xyz), seed=int(rng.integers(0, 2**31)))
+        trench = detect_trench(LegacyCloud(points=xyz))
     except ValueError as exc:
         raise AnalysisError(str(exc)) from exc
-    if trench.ground_plane is None:  # pragma: no cover - detector always sets it
+    if trench.ground_plane is None or trench.ground_surface is None:  # pragma: no cover
         raise AnalysisError("No ground plane found.")
     cl = np.asarray(trench.centre_line, dtype=np.float64)
     chord = cl[-1] - cl[0]
@@ -265,6 +268,7 @@ def _detect_frame(xyz: np.ndarray, rng: np.random.Generator) -> _Detection:
         floor_z=float(trench.floor_z),
         ground_z_centre=ground_z_centre,
         ground=ground,
+        surface=trench.ground_surface,
         ground_sigma=float(np.clip(trench.ground_sigma, 1e-3, 0.05)),
         floor_slope=float(trench.floor_slope),
         noise=float(np.clip(min(trench.scan_sigma, trench.ground_sigma), 1e-3, 0.05)),
@@ -285,7 +289,7 @@ def _refine_frame(
     frame coords, left, right)``.
     """
     frame = det.frame
-    gm = GroundModel.from_plane(det.ground, frame, det.ground_sigma)
+    gm = GroundModel.from_surface(det.surface, frame, det.ground_sigma)
     suv = frame.to_frame(xyz)
     floor_h0 = det.floor_z - float(frame.origin[2])
     left, right = fit_walls(suv, gm, floor_h0, det.floor_slope, det.width, det.length)
@@ -300,7 +304,7 @@ def _refine_frame(
             frame.origin, np.array([ux * cos_t - uy * sin_t, ux * sin_t + uy * cos_t])
         )
         det = replace(det, frame=frame)
-        gm = GroundModel.from_plane(det.ground, frame, det.ground_sigma)
+        gm = GroundModel.from_surface(det.surface, frame, det.ground_sigma)
         suv = frame.to_frame(xyz)
         left, right = fit_walls(suv, gm, floor_h0, det.floor_slope, det.width, det.length)
     if left.n == 0 or right.n == 0:
@@ -315,7 +319,7 @@ def _refine_frame(
     # side of a 2 m deep trench with a 12 % cross-fall).
     c_v = 0.5 * float(left.at(floor_h0) + right.at(floor_h0))
     xy = frame.origin[:2] + c_u * frame.u[:2] + c_v * frame.v[:2]
-    gz = float(det.ground.z_at(xy[0], xy[1]))
+    gz = float(det.surface.z_at(xy[0], xy[1]))
     dz = gz - float(frame.origin[2])
     frame = TrenchFrame.from_axis(np.array([xy[0], xy[1], gz]), frame.u[:2])
     det = replace(
@@ -326,7 +330,7 @@ def _refine_frame(
         ground_z_centre=gz,
         floor_z=det.floor_z + det.floor_slope * c_u,
     )
-    gm = GroundModel.from_plane(det.ground, frame, det.ground_sigma)
+    gm = GroundModel.from_surface(det.surface, frame, det.ground_sigma)
     suv = suv - np.array([c_u, c_v, dz])
     # v = a + b h in the old frame -> v' = (a + b dz - c_v) + b h' in the translated one
     left = replace(left, a=left.a + left.b * dz - c_v)
@@ -632,7 +636,7 @@ def _encloses_material(pipe: LegacyPipe, xyz: np.ndarray, noise: float) -> bool:
 
 
 def _utilities_from_pipes(
-    pipes: list[LegacyPipe], frame: TrenchFrame, length: float, ground: Plane
+    pipes: list[LegacyPipe], frame: TrenchFrame, length: float, ground: GroundSurface
 ) -> list[Utility]:
     """Utilities from fitted cylinders; cover is measured to the ground above each pipe."""
     utilities = []
@@ -773,7 +777,7 @@ def _detect_utilities(
         pipes += _crossing_pipes(
             xyz, suv, in_trench, pipes, det, left, right, config, shape, side * _DIAGONAL_DEG
         )
-    return _utilities_from_pipes(pipes, frame, length, det.ground)
+    return _utilities_from_pipes(pipes, frame, length, det.surface)
 
 
 def _crossing_pipes(
@@ -1117,7 +1121,7 @@ def _measure_geometry(
 
     # --- polylines -------------------------------------------------------------------------------
     cl_pts = frame.from_frame(np.column_stack([st_u, np.zeros(n_st), floor_h]))
-    outline = _make_outline(frame, length, rim_l_c, rim_r_c, left, right, ground)
+    outline = _make_outline(frame, length, rim_l_c, rim_r_c, left, right, det.surface)
 
     profile = LongProfile(
         stations=stations,
@@ -1165,7 +1169,7 @@ def _make_outline(
     rim_r: float,
     left: WallLine,
     right: WallLine,
-    ground: Plane,
+    ground: GroundSurface,
 ) -> np.ndarray:
     """Closed rim polygon: each side wall where it meets the ground, at both trench ends."""
     hl = length / 2
@@ -1488,7 +1492,6 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
         timings[name] = (now - t_start) * 1000
         return now
 
-    rng = np.random.default_rng(config.seed)
     xyz_local = cloud.xyz
 
     if len(cloud) < config.qa.min_points:
@@ -1515,13 +1518,13 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
         raise AnalysisError("Too few points after pre-processing.")
 
     # Trench frame and the shared ground model
-    det = _detect_frame(xyz, rng)
+    det = _detect_frame(xyz)
     t1 = _tick("frame", t1)
 
     # Side walls, each fitted on its own; end walls give the length and re-centre the frame
     # Evidence against one straight trench, in the detector's own frame: a below-ground
     # footprint that leaves the fitted trench (an elbow), where straight pipes are not searched.
-    depth_below = -det.ground.signed_distance(xyz)
+    depth_below = det.surface.depth(xyz)
     footprint_conflict = _footprint_conflict(
         det.frame.to_frame(xyz),
         depth_below,

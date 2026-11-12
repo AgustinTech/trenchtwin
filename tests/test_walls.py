@@ -88,7 +88,7 @@ def test_frame_is_turned_onto_walls_the_detector_axis_misses():
     cfg = AnalysisConfig()
     reps, _ = _pipeline._voxel_downsample(cloud.xyz, cfg.voxel_size)
     xyz = cloud.xyz[reps]
-    det = _pipeline._detect_frame(xyz, np.random.default_rng(cfg.seed))
+    det = _pipeline._detect_frame(xyz)
     # turn the detected frame by 0.6 deg about its origin
     t = math.radians(0.6)
     ux, uy = det.frame.u[0], det.frame.u[1]

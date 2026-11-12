@@ -8,27 +8,22 @@ import numpy as np
 from scipy.stats import theilslopes
 
 from trenchtwin.config import AnalysisConfig
-from trenchtwin.model import Plane
 
 from ._floor import find_floor
+from ._ground import GroundSurface, envelope_ground
 from ._legacy.models import Pipe, PointCloud, Trench
 from ._legacy.pipes import detect_pipes
-from ._legacy.trench import _ransac_plane, _refine_plane
 
 _LEG_SEARCH_HALF_WIDTH_M = 1.10
 _ELBOW_MARGIN_M = 0.32
 _MAX_STATIONS = 120
 
 
-def _upper_ground(xyz: np.ndarray, seed: int) -> Plane:
-    """Prefer an upper dominant surface when the floor dominates the point count."""
+def _upper_ground(xyz: np.ndarray) -> GroundSurface:
+    """The upper surface around the trench, which the floor cannot pass for however large."""
     origin = np.median(xyz, axis=0)
-    local = xyz - origin
-    upper = local[local[:, 2] >= np.percentile(local[:, 2], 40)]
-    initial = _ransac_plane(upper, np.random.default_rng(seed))
-    (a, b, c), _ = _refine_plane(local, initial)
-    normal = np.array([-a, -b, 1.0])
-    return Plane(normal, -float(c + normal @ origin))
+    surface, _ = envelope_ground(xyz - origin)
+    return surface.shifted(origin)
 
 
 def _occupied_xy(xy: np.ndarray, cell_size: float, min_points: int) -> np.ndarray:
@@ -117,7 +112,7 @@ def _refine_ends(path: np.ndarray, cells: np.ndarray) -> np.ndarray:
 def _leg_pipes(
     xyz: np.ndarray,
     depth: np.ndarray,
-    ground: Plane,
+    ground: GroundSurface,
     start: np.ndarray,
     end: np.ndarray,
     config: AnalysisConfig,
@@ -179,13 +174,13 @@ def _leg_pipes(
 
 def recover_bend_pipes(
     xyz: np.ndarray, config: AnalysisConfig, nominal_depth: float
-) -> tuple[Plane, list[Pipe]] | None:
-    """Return independently supported runs and their rim plane for one clear elbow."""
+) -> tuple[GroundSurface, list[Pipe]] | None:
+    """Return independently supported runs and their rim ground for one clear elbow."""
     try:
-        ground = _upper_ground(xyz, config.seed)
+        ground = _upper_ground(xyz)
     except (ValueError, np.linalg.LinAlgError):
         return None
-    depth = -ground.signed_distance(xyz)
+    depth = ground.depth(xyz)
     cutoff = float(np.clip(0.45 * nominal_depth, 0.20, 0.65))
     deep_xy = xyz[depth > cutoff, :2]
     path = _centre_path(_occupied_xy(deep_xy, 0.12, 3))
