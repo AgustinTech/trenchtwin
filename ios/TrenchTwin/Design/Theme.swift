@@ -36,7 +36,7 @@ extension PointLabel {
         case .unclassified: Color(hex: 0x8E8E93)
         case .ground: Color(hex: 0xA2845E)
         case .wall: Color(hex: 0xC7A27C)
-        case .floor: Color(hex: 0x5E5CE6)
+        case .floor: Color(hex: 0x00C3D0)
         case .utility: Color(hex: 0xFF9F0A)
         case .noise: Color(hex: 0xFF453A)
         }
