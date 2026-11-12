@@ -113,6 +113,13 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
 - A pipe 0.5–4 cm from a wall in a 10–13 mm noise scan makes the bottom width read about 2 mm
   narrow (up to 5 mm, 48 scenes). A pipe within about 1 cm of a wall was missed in 10 of 72
   scenes whose scan also held the wall directly behind it; no warning says so.
+- Two pipes side by side were tested in 144 scenes (DN110 or DN160 pairs touching, 2 cm or
+  5 cm apart, 6–16 mm noise). 234 of the 288 pipes were sized within 10 % (at least 1 cm), and
+  8 came out more than 15 mm off; before each pipe was refitted without the points it shares
+  with the other, the counts were 205 and 34. Pairs 2 cm apart at 10–13 mm noise come out
+  4–11 mm small. Two DN110 at 13 mm noise or more were mostly taken as one 150–160 mm pipe or
+  missed, even 5 cm apart at 16 mm, where one DN110 alone was found in 6 of 6 scenes. No
+  warning says so.
 - A floor falling 14% across the trench next to a wall battered 17° read 2 cm too deep
   (one scene; cross-falls up to 12% next to vertical walls stay within about 6 mm).
 - Depth is measured from a plane fitted to the ground around the opening. Where the ground

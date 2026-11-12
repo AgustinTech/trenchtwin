@@ -32,6 +32,28 @@ def _match(result, truth):
     return out
 
 
+@pytest.mark.parametrize(
+    ("radius", "noise"), [(DN110, 0.010), (DN160, 0.010)], ids=["DN110", "DN160"]
+)
+def test_two_pipes_2cm_apart_are_both_sized_right(radius, noise):
+    """The first of two pipes side by side was fitted with its neighbour's flank in its band
+    and came out 14-35 mm too large (12 of 24 such pipes at 10 mm noise)."""
+    half = radius + 0.01  # 2 cm between the two surfaces
+    cloud, _ = shaped_trench(
+        width=0.85,
+        depth=1.3,
+        pipes=((radius, -0.046 - half), (radius, -0.046 + half)),
+        density=2500.0,
+        noise=noise,
+        yaw_deg=7.4,
+        seed=700,
+    )
+    pipes = analyze(cloud).utilities
+    assert len(pipes) == 2
+    for pipe in pipes:
+        assert pipe.diameter_mm == pytest.approx(2000 * radius, abs=10.0)
+
+
 @pytest.mark.parametrize("seed", [0, 3, 4, 8])
 def test_small_pipe_next_to_larger_one_is_found_and_sized_at_20mm_noise(seed):
     """Regression: at 20 mm noise the floor-layer noise was inflated by the pipes lying on it

@@ -87,6 +87,7 @@ _SHEAR_CELL_M = 0.01  # occupancy cell of the shear search
 _SHEAR_EVAL = 20_000  # points used by the shear search (evenly thinned)
 _GATE_SCHEDULE = (2.0, 1.5, 1.2, 1.0, 1.0, 1.0, 1.0)  # refinement gates, in units of tol
 _TIGHT_SCHEDULE = (1.0,) * 7  # gates of the retry that stays on its hypothesis
+_SHARE_MARGIN = 2.0  # sigmas; a point nearer one cylinder by less is left to neither
 _RUNAWAY_RADIUS = 2.0  # a fit is abandoned once its radius is this times the largest kept one
 _REST_SLACK = 0.03  # the resting cylinder is used unless the free one has > 3 % more support
 _BEDDING_TOL = 0.02  # m, a free fit whose bottom is this close to the floor is taken as resting
@@ -982,7 +983,7 @@ def _search(
     if len(kept) < len(fits):  # the survivors may have lost points to the dropped fragments
         kept = [_polish(x, m, q, uu, lim) for x, m in kept]
         kept = [(x, m) for x, m in kept if _support_ratio(x, uu[m], len(m), lim) >= _MIN_SUPPORT]
-    return kept
+    return _share_out(kept, q, uu, lim)
 
 
 def _total_score(
@@ -1131,6 +1132,48 @@ def detect_pipes(
     found = [_make_pipe(x, q[m], uu[m], (origin, axis, lateral, up), u_range) for x, m in kept]
     found.sort(key=lambda item: item[0])
     return [pipe for _, pipe in found]
+
+
+def _share_out(
+    fits: list[tuple[np.ndarray, np.ndarray]], q: np.ndarray, u: np.ndarray, lim: _Limits
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Refit cylinders that share points on the points nearer their own surface.
+
+    The first of two pipes side by side is fitted while its neighbour is still there: within
+    its inlier band (2.5 noise sigmas) lie the neighbour's flank and the floor between them,
+    and its circle grows towards them (a DN110 2 cm from another came out 140 mm at 10 mm
+    noise, while the second, fitted on what the first left, came out right). Each cylinder
+    whose band shares points with another one's is refitted, a few times, without the shared
+    points that are not nearer itself by :data:`_SHARE_MARGIN` sigmas: a point about as near
+    to both (the valley between two pipes that touch) is left to neither, as either circle
+    grows into it. A cylinder that shares no point is left as it is.
+    """
+    if len(fits) < 2:
+        return fits
+    r_bounds = (0.5 * lim.r_lo, 2.0 * lim.r_hi)
+    fits = list(fits)
+    for _ in range(3):
+        res = np.abs(np.array([_residuals(x, q, u) for x, _ in fits]))
+        changed = False
+        for k, (x, _) in enumerate(fits):
+            band = res[k] < lim.tol
+            other = np.delete(res, k, axis=0).min(axis=0)
+            shared = band & (other < lim.tol)
+            if not shared.any():
+                continue
+            own = np.flatnonzero(band & ~(shared & (other < res[k] + _SHARE_MARGIN * lim.sigma)))
+            if own.size < 8:
+                continue
+            drift = float(np.ptp(u[own])) > 0.5
+            x_new = _lm_cylinder(q[own], u[own], x, drift)
+            if not _sane(x_new, r_bounds) or _drift_too_large(x_new):
+                continue
+            x_new = _prefer_resting(x_new, q[own], u[own], lim, r_bounds)
+            fits[k] = (x_new, own)
+            changed = True
+        if not changed:
+            break
+    return fits
 
 
 def _polish(
