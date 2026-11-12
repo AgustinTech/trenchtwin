@@ -11,30 +11,61 @@ struct TrenchSceneView: View {
     @Binding var selectedPipe: String?
     var station: Double
     var hiddenLabels: Set<PointLabel> = [.noise]
+    /// Inline the view sits in a scroll view: only horizontal drags turn the model, so
+    /// vertical drags still scroll the page. Expanded allows every direction.
+    var isExpanded = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var scene = TrenchScene()
+    @State private var zoomStart: Double?
 
     var body: some View {
-        RealityView { content in
-            content.camera = .virtual
-            scene.build(analysis: analysis)
-            content.add(scene.root)
-            content.cameraTarget = scene.model
-        } update: { _ in
-            scene.select(selectedPipe)
-            scene.moveStation(to: station, animated: !reduceMotion)
-            scene.setHidden(hiddenLabels)
-        }
-        .realityViewCameraControls(.orbit)
-        .gesture(
-            SpatialTapGesture().targetedToAnyEntity().onEnded { value in
-                let name = value.entity.name
-                guard name.hasPrefix(TrenchScene.pipePrefix) else { return }
-                let id = String(name.dropFirst(TrenchScene.pipePrefix.count))
-                selectedPipe = selectedPipe == id ? nil : id
+        GeometryReader { proxy in
+            RealityView { content in
+                content.camera = .virtual
+                scene.build(analysis: analysis, aspect: proxy.size.width / max(proxy.size.height, 1))
+                content.add(scene.root)
+                // Weak: the scene owns this subscription, so a strong capture would keep both alive.
+                scene.subscription = content.subscribe(to: SceneEvents.Update.self) { [weak scene] event in
+                    scene?.tick(event.deltaTime)
+                }
+            } update: { _ in
+                scene.select(selectedPipe)
+                scene.moveStation(to: station, animated: !reduceMotion)
+                scene.setHidden(hiddenLabels)
             }
-        )
+            .gesture(
+                OrbitPanGesture(horizontalOnly: !isExpanded) { delta in
+                    scene.orbit.drag(by: delta, viewHeight: proxy.size.height)
+                } onEnd: { velocity in
+                    scene.orbit.release(velocity: velocity, viewHeight: proxy.size.height, inertia: !reduceMotion)
+                }
+            )
+            .simultaneousGesture(
+                MagnifyGesture()
+                    .onChanged { value in
+                        let start = zoomStart ?? scene.orbit.distance.value
+                        zoomStart = start
+                        scene.orbit.zoom(scale: value.magnification, from: start)
+                    }
+                    .onEnded { _ in zoomStart = nil }
+            )
+            .simultaneousGesture(
+                SpatialTapGesture(count: 2).onEnded { _ in scene.orbit.reset(animated: !reduceMotion) }
+            )
+            .simultaneousGesture(
+                SpatialTapGesture().targetedToAnyEntity().onEnded { value in
+                    let name = value.entity.name
+                    guard name.hasPrefix(TrenchScene.pipePrefix) else { return }
+                    let id = String(name.dropFirst(TrenchScene.pipePrefix.count))
+                    selectedPipe = selectedPipe == id ? nil : id
+                }
+            )
+            // The view keeps its camera when it grows or shrinks; only the framing follows.
+            .onChange(of: proxy.size) { _, size in
+                scene.orbit.refit(aspect: size.width / max(size.height, 1), animated: !reduceMotion)
+            }
+        }
         .task(id: points?.count) {
             guard let points else { return }
             await scene.loadPoints(points, analysis: analysis)
@@ -43,7 +74,8 @@ struct TrenchSceneView: View {
         .accessibilityElement()
         .accessibilityLabel("3D model of the trench")
         .accessibilityValue(Text(accessibilitySummary))
-        .accessibilityHint("Drag to orbit, pinch to zoom.")
+        .accessibilityHint(isExpanded ?"Drag to turn, pinch to zoom, double-tap to reset." : "Drag sideways to turn.")
+        .accessibilityAction(named: "Reset view") { scene.orbit.reset(animated: false) }
     }
 
     private var accessibilitySummary: String {
@@ -51,6 +83,52 @@ struct TrenchSceneView: View {
         return String(
             localized:
                 "\(Fmt.metresSpoken(g.length)) long, \(Fmt.metresSpoken(g.depthMean)) deep, \(analysis.utilities.count) pipes")
+    }
+}
+
+/// One-finger pan through UIKit, so the inline view can decline vertical drags and leave
+/// them to the enclosing scroll view.
+struct OrbitPanGesture: UIGestureRecognizerRepresentable {
+    var horizontalOnly: Bool
+    var onChange: (CGSize) -> Void
+    var onEnd: (CGSize) -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        context.coordinator.horizontalOnly = horizontalOnly
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        let view = recognizer.view
+        switch recognizer.state {
+        case .changed:
+            let t = recognizer.translation(in: view)
+            recognizer.setTranslation(.zero, in: view)
+            onChange(CGSize(width: t.x, height: t.y))
+        case .ended, .cancelled:
+            let v = recognizer.velocity(in: view)
+            onEnd(CGSize(width: v.x, height: v.y))
+        default:
+            break
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var horizontalOnly = false
+
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard horizontalOnly, let pan = recognizer as? UIPanGestureRecognizer else { return true }
+            let v = pan.velocity(in: pan.view)
+            return abs(v.x) > abs(v.y) * 1.2
+        }
     }
 }
 
@@ -64,17 +142,26 @@ final class TrenchScene {
     let model = Entity()
     private var pipes: [String: ModelEntity] = [:]
     private var pointModels: [PointLabel: ModelEntity] = [:]
-    private var stationPlane: ModelEntity?
+    private var stationPlane: Entity?
     private var mapper = SceneMapper(center: .zero)
     private var analysis: Analysis?
     private var currentSelection: String??
     private var currentStation: Double?
+    private let camera = PerspectiveCamera()
+    var orbit = OrbitCamera(length: 10, width: 1, depth: 1, aspect: 1)
+    var subscription: EventSubscription?
 
-    func build(analysis: Analysis) {
+    func build(analysis: Analysis, aspect: Double) {
         guard self.analysis == nil else { return }
         self.analysis = analysis
         mapper = SceneMapper(analysis: analysis)
         root.addChild(model)
+
+        let g = analysis.geometry
+        orbit = OrbitCamera(length: g.length, width: g.widthTop, depth: g.depthMax, aspect: aspect)
+        camera.camera.fieldOfViewInDegrees = 50
+        root.addChild(camera)
+        // Placed on the first frame, once the camera is part of the rendered scene.
 
         let light = DirectionalLight()
         light.light.intensity = 4000
@@ -87,12 +174,9 @@ final class TrenchScene {
             model.addChild(entity)
         }
 
-        let g = analysis.geometry
-        let plane = ModelEntity(
-            mesh: .generatePlane(width: Float(g.widthTop + 0.8), height: Float(g.depthMax + 0.5)),
-            materials: [Self.planeMaterial])
-        let u = mapper.sceneDirection(SIMD3(analysis.frame.u))
-        plane.orientation = simd_quatf(from: [0, 0, 1], to: u)
+        let plane = Self.makeStationFrame(width: Float(g.widthTop + 0.8), height: Float(g.depthMax + 0.5))
+        // The frame is built facing +z; the trench axis is +x in scene space.
+        plane.orientation = simd_quatf(from: [0, 0, 1], to: [1, 0, 0])
         plane.name = "station"
         stationPlane = plane
         model.addChild(plane)
@@ -110,6 +194,21 @@ final class TrenchScene {
         entity.components.set(InputTargetComponent())
         entity.components.set(HoverEffectComponent())
         return entity
+    }
+
+    /// Advances the camera springs and moves the camera only when its position changed, so a
+    /// drag (which jumps the springs straight to the finger) shows on the next frame.
+    func tick(_ dt: TimeInterval) {
+        if !orbit.isSettled { orbit.step(min(dt, 1.0 / 30)) }
+        if orbit.offset != lastOffset { applyCamera() }
+    }
+
+    private var lastOffset: SIMD3<Float>?
+
+    private func applyCamera() {
+        let offset = orbit.offset
+        lastOffset = offset
+        camera.look(at: [0, -0.2, 0], from: offset, relativeTo: nil)
     }
 
     func select(_ id: String?) {
@@ -144,7 +243,8 @@ final class TrenchScene {
 
     /// Builds one mesh per class off the main actor, then swaps them in.
     func loadPoints(_ buffer: PointBuffer, analysis: Analysis) async {
-        let mapper = self.mapper
+        // Built from the analysis, not `self.mapper`: points can arrive before `build` runs.
+        let mapper = SceneMapper(analysis: analysis)
         let groups = await Task.detached(priority: .userInitiated) {
             PointMeshBuilder.meshes(buffer: buffer, mapper: mapper)
         }.value
@@ -181,11 +281,24 @@ final class TrenchScene {
         UnlitMaterial(color: UIColor(label.color))
     }
 
-    static var planeMaterial: RealityKit.Material {
-        var material = UnlitMaterial(color: UIColor(Color.accentColor))
-        material.blending = .transparent(opacity: 0.22)
-        material.faceCulling = .none
-        return material
+    /// Translucent fill that does not hide what is behind it, with a crisp outline.
+    static func makeStationFrame(width: Float, height: Float) -> Entity {
+        let frame = Entity()
+        var fill = SimpleMaterial(color: UIColor(Color.accentColor).withAlphaComponent(0.16), isMetallic: false)
+        fill.writesDepth = false
+        fill.faceCulling = .none
+        frame.addChild(ModelEntity(mesh: .generatePlane(width: width, height: height), materials: [fill]))
+        let edge = UnlitMaterial(color: UIColor(Color.accentColor))
+        let t: Float = 0.018
+        for (size, offset) in [
+            (SIMD3(width, t, t), SIMD3<Float>(0, height / 2, 0)), (SIMD3(width, t, t), SIMD3<Float>(0, -height / 2, 0)),
+            (SIMD3(t, height, t), SIMD3<Float>(width / 2, 0, 0)), (SIMD3(t, height, t), SIMD3<Float>(-width / 2, 0, 0)),
+        ] {
+            let bar = ModelEntity(mesh: .generateBox(size: size), materials: [edge])
+            bar.position = offset
+            frame.addChild(bar)
+        }
+        return frame
     }
 }
 
