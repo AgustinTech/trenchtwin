@@ -272,6 +272,27 @@ def test_pipe_bedded_into_the_floor_keeps_its_size_at_10mm_noise(bed):
 
 
 @pytest.mark.parametrize(
+    ("width", "yaw", "side"), [(0.98, 48.6, -1), (0.91, 171.1, 1), (0.76, 53.7, -1)]
+)
+def test_pipe_on_the_floor_1cm_from_a_wall_keeps_its_size_at_10mm_noise(width, yaw, side):
+    """Regression: the wall inset cuts off the pipe's side facing the wall, the free circle on
+    the rest came out with its bottom 12-19 mm above the floor and 91-98 mm across, and that
+    bottom passed for one lying in its bedding, so the resting cylinder was not preferred."""
+    cloud, _ = shaped_trench(
+        width=width,
+        depth=1.3,
+        pipes=((DN110, side * (width / 2 - DN110 - 0.01)),),
+        density=2500.0,
+        noise=0.01,
+        yaw_deg=yaw,
+        seed=900,
+    )
+    found = [u.diameter_mm for u in analyze(cloud).utilities]
+    assert len(found) == 1
+    assert found[0] == pytest.approx(110.0, abs=8.0)
+
+
+@pytest.mark.parametrize(
     ("angle", "radius"),
     [(17.0, DN110), (-20.0, DN160), (25.0, DN110), (-30.0, DN160)],
 )

@@ -737,11 +737,14 @@ def _prefer_resting(
     An F test on the free fit's own inliers was tried first: those inliers are selected by the
     free model and truncated at the candidate cut, so at high noise the free fit always won.
 
-    A free fit whose bottom already lies on the floor, or a little into its bedding (within
-    ``max(1.5 sigma, _BEDDING_TOL)``), is kept: it agrees with the resting model and also
-    measures how far the pipe sits in its bed, which the resting model would turn into a
-    smaller radius (a DN110 bedded 1 cm deep came out 103 mm). The free fits that go wrong on
-    a crown at high noise put the bottom several sigmas below or above the floor.
+    A free fit whose bottom already lies on the floor, or a little into its bedding (up to
+    ``max(sigma, _BEDDING_TOL)`` below it, or half a sigma above), is kept: it agrees with the
+    resting model and also measures how far the pipe sits in its bed, which the resting model
+    would turn into a smaller radius (a DN110 bedded 1 cm deep came out 103 mm). The free fits
+    that go wrong on a crown at high noise put the bottom several sigmas below or above the
+    floor, and so does one whose arc is cut off at a wall as well as at the candidate cut: a
+    DN110 1 cm from a wall at 10 mm noise came out 91-98 mm with its bottom 12-19 mm up, which
+    passed for bedding while the tolerance was the same above the floor as below it.
     """
     if lim.cut - lim.floor < 0.5 * x[2]:
         return x  # the candidates reach well below the crown: the free fit is well posed
@@ -749,7 +752,7 @@ def _prefer_resting(
     if int(inl.sum()) < 8:
         return x
     floor = _local_floor(x, lim) + _crest(u[inl], lim)
-    bedded = abs(float(x[1] - x[2]) - floor) <= max(lim.sigma, _BEDDING_TOL)
+    bedded = -max(lim.sigma, _BEDDING_TOL) <= float(x[1] - x[2]) - floor <= 0.5 * lim.sigma
     drift = bool(x[3] != 0.0 or x[4] != 0.0)
     xr = _lm_resting(q[inl], u[inl], x, floor)
     if not drift:
