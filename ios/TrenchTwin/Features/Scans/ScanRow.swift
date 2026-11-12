@@ -22,7 +22,8 @@ struct ScanRow: View {
         AdaptiveStack(spacing: Space.l) {
             TrenchGlyph(
                 spec: scan.sectionSpec, pipes: scan.metrics?.utilities ?? 0,
-                isAnalysing: !scan.isFinished, tint: scan.status == .failed ? .secondary : .primary
+                isAnalysing: !scan.isFinished, revealsWhenDone: scan.status != .failed,
+                tint: scan.status == .failed ? .secondary : .primary
             )
             .frame(width: 76, height: 64)
             .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: Radius.inner, style: .continuous))
@@ -42,7 +43,8 @@ struct ScanRow: View {
                             .lineLimit(1)
                     }
                 }
-                detail
+                // "Analysing…" turns into the figures in place when the analysis finishes.
+                Group { detail }.replaceTransition()
             }
         }
         .card(padding: Space.m)
@@ -53,7 +55,7 @@ struct ScanRow: View {
     @ViewBuilder private var detail: some View {
         switch scan.status {
         case .queued, .processing:
-            Label("Analysing…", systemImage: "waveform.path.ecg")
+            Label("Analysing…", systemImage: AppSymbol.analysing)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .symbolEffect(.variableColor.iterative, options: .repeating)

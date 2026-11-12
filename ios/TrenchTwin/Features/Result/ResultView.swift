@@ -25,8 +25,8 @@ struct ResultView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.l) {
                     if let analysis = scan?.analysis {
+                        // Each section rises in after the one above it (see staggeredRise).
                         content(analysis, proxy: proxy)
-                            .riseTransition()
                     } else if let loadError {
                         ContentUnavailableView(
                             "Can’t open this trench", systemImage: "exclamationmark.icloud", description: Text(loadError))
@@ -65,33 +65,46 @@ struct ResultView: View {
             .overlay(alignment: .top) { sceneStage(analysis, proxy: proxy) }
             .zIndex(1)
             .id("scene")
+            .staggeredRise(0)
 
         Group {
             VerdictCard(analysis: analysis) {
                 withMotion(Motion.smooth, reduceMotion: reduceMotion) { proxy.scrollTo("qa", anchor: .top) }
             }
+            .staggeredRise(1)
 
             MetricsGrid(geometry: analysis.geometry)
+                .staggeredRise(2)
 
             SectionTitle(title: "Cross-section", trailing: String(localized: "drag the profile"))
+                .staggeredRise(3)
             SectionExplorer(scanID: scanID, analysis: analysis, station: $station, client: store.client)
+                .staggeredRise(3)
 
             SectionTitle(title: "Pipes", trailing: analysis.utilities.isEmpty ? nil : Fmt.count(analysis.utilities.count))
+                .staggeredRise(4)
             PipesList(
                 utilities: analysis.utilities, selection: $selectedPipe,
-                pipeSearchSkipped: scan?.metrics?.pipeFittingSkipped ?? false)
+                pipeSearchSkipped: scan?.metrics?.pipeFittingSkipped ?? false
+            )
+            .staggeredRise(4)
 
             SectionTitle(title: "QA checks", trailing: Fmt.count(analysis.qa.count))
                 .id("qa")
+                .staggeredRise(5)
             QAChecksList(checks: analysis.qa)
+                .staggeredRise(5)
 
             SectionTitle(title: "Export")
+                .staggeredRise(6)
             ExportsGrid(scanID: scanID, client: store.client)
+                .staggeredRise(6)
 
             Text(provenance(analysis))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, Space.xs)
+                .staggeredRise(6)
         }
         .accessibilityHidden(isExpanded)
     }
@@ -220,20 +233,21 @@ struct ProcessingHero: View {
     var isAnalysing: Bool
 
     var body: some View {
-        VStack(spacing: Space.l) {
-            TrenchGlyph(spec: .placeholder, pipes: 0, isAnalysing: true)
-                .frame(width: 200, height: 150)
-            Text(isAnalysing ? "Analysing the trench…" : "Loading results…")
-                .font(.title3.weight(.semibold))
+        // The system's empty-state layout; the symbol pulses while it works (any symbol can).
+        // A progress indicator, so it keeps going under Reduce Motion like the system's own.
+        ContentUnavailableView {
+            Label {
+                Text(isAnalysing ? "Analysing the trench…" : "Loading results…")
+            } icon: {
+                Image(systemName: AppSymbol.analysing)
+                    .symbolEffect(.pulse, options: .repeating)
+            }
+        } description: {
             if isAnalysing {
                 Text("Fitting walls and floor, searching for pipes and running the QA checks.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
             }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 80)
+        .padding(.top, Space.xxl)
         .accessibilityElement(children: .combine)
     }
 }

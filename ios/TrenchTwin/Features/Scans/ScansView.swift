@@ -60,6 +60,8 @@ struct ScansView: View {
                 .padding(.bottom, 96)
                 .motion(Motion.smooth, value: store.scans.map(\.id))
                 .motion(Motion.smooth, value: store.uploads.map(\.id))
+                // A row changing state (analysing, done, failed) resizes in step with its neighbours.
+                .motion(Motion.smooth, value: store.scans.map(\.status))
             }
             .background(Color(.systemGroupedBackground))
             .navigationTitle("Trenches")
@@ -139,13 +141,21 @@ struct PressableCardStyle: ButtonStyle {
     }
 }
 
+/// SF Symbols that mean the same thing wherever they appear.
+enum AppSymbol {
+    /// Capturing a trench: the Scan Trench button and the first-run screen.
+    static let scan = "viewfinder"
+    /// An analysis running: points joined into a mesh, lit in turn.
+    static let analysing = "point.3.filled.connected.trianglepath.dotted"
+}
+
 /// The primary action, floating above the list in Liquid Glass.
 struct CaptureButton: View {
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Label("Scan Trench", systemImage: "viewfinder")
+            Label("Scan Trench", systemImage: AppSymbol.scan)
                 .font(.headline)
                 .padding(.horizontal, Space.l)
                 .padding(.vertical, Space.s)
@@ -286,35 +296,26 @@ struct OfflineScansView: View {
     }
 }
 
-/// First run: what the app does and three ways to start.
+/// First run: what the app does and three ways to start, in the system's empty-state layout
+/// with the Scan Trench button's symbol.
 struct EmptyScansView: View {
     var isOnline: Bool
     var onImport: () -> Void
     var onDemo: () -> Void
 
     var body: some View {
-        VStack(spacing: Space.xl) {
-            TrenchGlyph(spec: .placeholder, pipes: 2, isAnalysing: true)
-                .frame(width: 180, height: 130)
-                .padding(.top, Space.xxl)
-            VStack(spacing: Space.s) {
-                Text("Scan your first trench")
-                    .font(.title2.weight(.bold))
-                Text("Walk along the trench with your iPhone. TrenchTwin measures depth, width and pipes, and checks the result against your QA rules.")
-                    .font(.body)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-            }
-            VStack(spacing: Space.m) {
-                Button("Analyse Demo Trench", systemImage: "wand.and.stars", action: onDemo)
-                    .buttonStyle(.glass)
-                    .disabled(!isOnline)
-                Button("Import Point Cloud", systemImage: "square.and.arrow.down", action: onImport)
-                    .buttonStyle(.borderless)
-            }
-            .controlSize(.large)
+        ContentUnavailableView {
+            Label("Scan your first trench", systemImage: AppSymbol.scan)
+        } description: {
+            Text("Walk along the trench with your iPhone. TrenchTwin measures depth, width and pipes, and checks the result against your QA rules.")
+        } actions: {
+            Button("Analyse Demo Trench", systemImage: "wand.and.stars", action: onDemo)
+                .buttonStyle(.glass)
+                .disabled(!isOnline)
+            Button("Import Point Cloud", systemImage: "square.and.arrow.down", action: onImport)
+                .buttonStyle(.borderless)
         }
-        .padding(.horizontal, Space.l)
-        .frame(maxWidth: .infinity)
+        .controlSize(.large)
+        .padding(.top, Space.xxl)
     }
 }
