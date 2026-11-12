@@ -145,8 +145,12 @@ struct PressableCardStyle: ButtonStyle {
 enum AppSymbol {
     /// Capturing a trench: the Scan Trench button and the first-run screen.
     static let scan = "viewfinder"
-    /// An analysis running: points joined into a mesh, lit in turn.
+    /// An analysis running: points joined into a mesh.
     static let analysing = "point.3.filled.connected.trianglepath.dotted"
+    /// A finished analysis: the trench's 3D model.
+    static let model = "cube.transparent"
+    /// An analysis that could not finish.
+    static let failed = "exclamationmark.triangle"
 }
 
 /// The primary action, floating above the list in Liquid Glass.

@@ -1,33 +1,36 @@
 import SwiftUI
 import TrenchTwinKit
 
-extension Scan {
-    var sectionSpec: SectionShapeSpec {
-        guard let m = metrics else { return .placeholder }
-        return SectionShapeSpec(
-            widthTop: m.widthTopM ?? m.widthBottomM ?? 1, widthBottom: m.widthBottomM ?? m.widthTopM ?? 1,
-            depth: max(m.depthMeanM, 0.1))
-    }
-}
-
-/// One scan in the list: a to-scale cross-section, its name and the headline figures.
+/// One scan in the list: an SF Symbol for where it stands, its name and the headline figures.
 struct ScanRow: View {
     let scan: Scan
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Analysing, a finished 3D model, or a failed analysis.
+    static func symbol(for status: ScanStatus) -> String {
+        switch status {
+        case .queued, .processing: AppSymbol.analysing
+        case .done: AppSymbol.model
+        case .failed: AppSymbol.failed
+        }
+    }
 
     /// At accessibility text sizes side-by-side figures break mid-word, so everything stacks.
     private var stacks: Bool { typeSize.isAccessibilitySize }
 
     var body: some View {
         AdaptiveStack(spacing: Space.l) {
-            TrenchGlyph(
-                spec: scan.sectionSpec, pipes: scan.metrics?.utilities ?? 0,
-                isAnalysing: !scan.isFinished, revealsWhenDone: scan.status != .failed,
-                tint: scan.status == .failed ? .secondary : .primary
-            )
-            .frame(width: 76, height: 64)
-            .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: Radius.inner, style: .continuous))
-            .clipShape(.rect(cornerRadius: Radius.inner, style: .continuous))
+            // Pulses while the server works, then the system swaps in the finished symbol.
+            Image(systemName: Self.symbol(for: scan.status))
+                .font(.title2)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(scan.status == .done ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                .symbolEffect(.pulse, options: .repeating, isActive: !scan.isFinished)
+                .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
+                .frame(width: 56, height: 56)
+                .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: Radius.inner, style: .continuous))
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: Space.xs) {
                 AdaptiveStack(alignment: .firstTextBaseline, spacing: Space.xs) {
