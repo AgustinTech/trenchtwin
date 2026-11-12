@@ -30,10 +30,13 @@ struct ScanRow: View {
                         .font(.headline)
                         .lineLimit(1)
                     Spacer(minLength: Space.s)
-                    Text(scan.createdAt, format: .relative(presentation: .named))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    // Re-rendered every minute so "2 minutes ago" doesn't go stale on screen.
+                    TimelineView(.everyMinute) { _ in
+                        Text(scan.createdAt, format: .relative(presentation: .named))
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
                 detail
             }

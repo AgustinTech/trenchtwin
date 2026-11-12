@@ -22,6 +22,7 @@ struct TrenchSceneView: View {
     var body: some View {
         GeometryReader { proxy in
             RealityView { content in
+                let scene = self.scene
                 content.camera = .virtual
                 scene.build(analysis: analysis, aspect: proxy.size.width / max(proxy.size.height, 1))
                 content.add(scene.root)

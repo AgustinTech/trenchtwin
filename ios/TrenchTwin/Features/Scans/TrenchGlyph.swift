@@ -63,7 +63,8 @@ struct TrenchGlyph: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let rect = CGRect(origin: .zero, size: proxy.size).insetBy(dx: 6, dy: 8)
+            // More room above than below, so the cut reads as a hole in the ground.
+            let rect = CGRect(x: 6, y: 14, width: proxy.size.width - 12, height: proxy.size.height - 22)
             let shape = TrenchSectionShape(spec: spec)
             let (scale, cx, groundY) = shape.layout(in: rect)
             ZStack {
