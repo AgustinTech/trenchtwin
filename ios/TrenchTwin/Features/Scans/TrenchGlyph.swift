@@ -15,6 +15,8 @@ nonisolated struct TrenchSectionShape: Shape {
     var spec: SectionShapeSpec
     /// Ground shown on each side of the trench, as a fraction of the top width.
     var shoulder: Double = 0.35
+    /// Rect to lay the section out in; nil uses the whole frame SwiftUI proposes.
+    var frame: CGRect?
 
     var animatableData: AnimatablePair<Double, AnimatablePair<Double, Double>> {
         get { .init(spec.widthTop, .init(spec.widthBottom, spec.depth)) }
@@ -35,7 +37,7 @@ nonisolated struct TrenchSectionShape: Shape {
     }
 
     func path(in rect: CGRect) -> Path {
-        let (scale, cx, groundY) = layout(in: rect)
+        let (scale, cx, groundY) = layout(in: frame ?? rect)
         let halfTop = spec.widthTop / 2 * scale
         let halfBottom = spec.widthBottom / 2 * scale
         let floorY = groundY + spec.depth * scale
@@ -65,14 +67,16 @@ struct TrenchGlyph: View {
         GeometryReader { proxy in
             // More room above than below, so the cut reads as a hole in the ground.
             let rect = CGRect(x: 6, y: 14, width: proxy.size.width - 12, height: proxy.size.height - 22)
-            let shape = TrenchSectionShape(spec: spec)
+            let shape = TrenchSectionShape(spec: spec, frame: rect)
             let (scale, cx, groundY) = shape.layout(in: rect)
             ZStack {
                 SoilShape(spec: spec, rect: rect)
                     .fill(Color(hex: 0xA2845E).opacity(isAnalysing ? 0.12 : 0.22))
+                // While analysing only a ghost of the outline shows; the scan pass traces it.
                 shape
-                    .stroke(tint, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
-                    .opacity(isAnalysing ? 0.45 : 1)
+                    .stroke(
+                        isAnalysing ? AnyShapeStyle(Color.primary.opacity(0.14)) : AnyShapeStyle(tint),
+                        style: StrokeStyle(lineWidth: isAnalysing ? 1.5 : 2.5, lineCap: .round, lineJoin: .round))
                 // Pipes resting near the floor, spaced across the bottom width.
                 let floorY = groundY + spec.depth * scale
                 let r = max(3, min(spec.widthBottom * scale / 8, 7))
@@ -85,7 +89,7 @@ struct TrenchGlyph: View {
                         .position(x: x, y: floorY - r - 3)
                 }
                 if isAnalysing {
-                    ScanSweep(reduceMotion: reduceMotion, tint: tint)
+                    ScanPass(spec: spec, rect: rect, reduceMotion: reduceMotion)
                 }
             }
         }
@@ -119,32 +123,100 @@ private struct SoilShape: Shape {
     }
 }
 
-/// A soft horizontal band that sweeps down and up while work is in progress.
-private struct ScanSweep: View {
+/// A LiDAR-style pass while the analysis runs: a fine scan line descends through the cut,
+/// tracing the walls and leaving slice lines that fade behind it, then rests and starts again.
+/// Monochrome on purpose, so it reads as measuring rather than decoration.
+private struct ScanPass: View {
+    let spec: SectionShapeSpec
+    let rect: CGRect
     let reduceMotion: Bool
-    let tint: Color
+
+    /// Seconds for one pass from the ground line to the floor, and for the fade after it.
+    private static let pass = 1.9
+    private static let rest = 0.7
+
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
+        TimelineView(.animation) { context in
+            Canvas { gc, _ in
+                draw(in: &gc, time: context.date.timeIntervalSinceReferenceDate)
+            }
+        }
+    }
+
+    private func draw(in gc: inout GraphicsContext, time: Double) {
+        let (scale, cx, groundY) = TrenchSectionShape(spec: spec).layout(in: rect)
+        let depth = CGFloat(spec.depth) * scale
+        let halfTop = CGFloat(spec.widthTop) / 2 * scale
+        let halfBottom = CGFloat(spec.widthBottom) / 2 * scale
+        let shoulder = CGFloat(spec.widthTop) * TrenchSectionShape(spec: spec).shoulder * scale
+        func walls(at y: CGFloat) -> (left: CGFloat, right: CGFloat) {
+            let half = halfTop + (halfBottom - halfTop) * (y - groundY) / max(depth, 1)
+            return (cx - half, cx + half)
+        }
+
+        // Ease-in-out sine down the cut, then everything fades out together. Under Reduce
+        // Motion nothing travels: the finished trace breathes so progress stays visible.
+        let fade: Double
+        let progress: Double
         if reduceMotion {
-            // Progress must stay visible: a gentle pulse instead of movement.
-            TimelineView(.animation) { context in
-                let t = context.date.timeIntervalSinceReferenceDate
-                Rectangle()
-                    .fill(tint.opacity(0.12 + 0.08 * sin(t * 2)))
-            }
+            progress = 1
+            fade = 0.7 + 0.3 * sin(time * 2)
         } else {
-            TimelineView(.animation) { context in
-                let t = context.date.timeIntervalSinceReferenceDate
-                let phase = (sin(t * 2.2) + 1) / 2
-                GeometryReader { proxy in
-                    LinearGradient(
-                        colors: [tint.opacity(0), tint.opacity(0.35), tint.opacity(0)],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                    .frame(height: proxy.size.height * 0.35)
-                    .offset(y: proxy.size.height * 0.65 * phase)
-                }
+            let t = time.truncatingRemainder(dividingBy: Self.pass + Self.rest)
+            progress = min(t / Self.pass, 1)
+            let resting = max(0, t - Self.pass) / Self.rest
+            fade = 1 - resting * resting * (3 - 2 * resting)
+        }
+        let y = groundY + depth * CGFloat((1 - cos(.pi * progress)) / 2)
+        let ink = Color.primary
+
+        // Slices already scanned: brightest just behind the line, settling to a faint hatch.
+        let spacing = min(max(depth / 12, 3), 6)
+        var sliceY = groundY + spacing
+        while sliceY < y - 1 {
+            let (left, right) = walls(at: sliceY)
+            let behind = Double((y - sliceY) / max(depth, 1))
+            var line = Path()
+            line.move(to: CGPoint(x: left + 2, y: sliceY))
+            line.addLine(to: CGPoint(x: right - 2, y: sliceY))
+            gc.stroke(line, with: .color(ink.opacity((0.10 + 0.45 * exp(-behind * 6)) * fade)), lineWidth: 0.6)
+            sliceY += spacing
+        }
+
+        // The walls traced so far, from the ground line down to the scan line.
+        let top = walls(at: groundY)
+        let (left, right) = walls(at: y)
+        var traced = Path()
+        traced.move(to: CGPoint(x: top.left - shoulder, y: groundY))
+        traced.addLine(to: CGPoint(x: top.left, y: groundY))
+        traced.addLine(to: CGPoint(x: left, y: y))
+        traced.move(to: CGPoint(x: top.right + shoulder, y: groundY))
+        traced.addLine(to: CGPoint(x: top.right, y: groundY))
+        traced.addLine(to: CGPoint(x: right, y: y))
+        gc.stroke(
+            traced, with: .color(ink.opacity(0.8 * fade)),
+            style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+
+        // The scan line with a soft halo, and the two points where it meets the walls.
+        var line = Path()
+        line.move(to: CGPoint(x: left, y: y))
+        line.addLine(to: CGPoint(x: right, y: y))
+        let hits = [CGPoint(x: left, y: y), CGPoint(x: right, y: y)]
+        let halo = colorScheme == .dark ? 0.5 : 0.2
+        gc.drawLayer { layer in
+            layer.addFilter(.blur(radius: 3))
+            layer.stroke(line, with: .color(ink.opacity(halo * fade)), lineWidth: 3)
+            for hit in hits {
+                layer.fill(Path(ellipseIn: CGRect(x: hit.x - 4, y: hit.y - 4, width: 8, height: 8)),
+                    with: .color(ink.opacity(halo * fade)))
             }
+        }
+        gc.stroke(line, with: .color(ink.opacity(0.95 * fade)), lineWidth: 1.2)
+        for hit in hits {
+            gc.fill(Path(ellipseIn: CGRect(x: hit.x - 2, y: hit.y - 2, width: 4, height: 4)),
+                with: .color(ink.opacity(fade)))
         }
     }
 }

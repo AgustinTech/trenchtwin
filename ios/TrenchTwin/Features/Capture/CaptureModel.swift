@@ -148,9 +148,12 @@ final class CaptureModel {
         if self.status != status { self.status = status }
     }
 
+    /// Covered surfaces as a fine white wireframe (as RoomPlan draws them): the camera image
+    /// stays readable underneath, and the mesh density itself shows how well an area is scanned.
     private static let coverageMaterial: RealityKit.Material = {
-        var material = UnlitMaterial(color: UIColor(Color.accentColor))
-        material.blending = .transparent(opacity: 0.35)
+        var material = UnlitMaterial(color: .white)
+        material.blending = .transparent(opacity: 0.55)
+        material.triangleFillMode = .lines
         return material
     }()
 
