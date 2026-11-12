@@ -553,8 +553,8 @@ button.row:focus-visible, a.row:focus-visible, .row[role="button"]:focus-visible
 .brand-mark {
   width: 26px;
   height: 26px;
-  border-radius: 7px;
-  background: #1D1D1F url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 26'%3E%3Cpath d='M4 8h5v11h8V8h5' fill='none' stroke='%23f5f5f7' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='13' cy='15' r='2' fill='%232997ff'/%3E%3C/svg%3E");
+  border-radius: 6px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cpath d='M32 12L49.3 22L49.3 42L32 52L14.7 42L14.7 22Z' fill='none' stroke='%23ffffff' stroke-width='3.5' stroke-linejoin='round'/%3E%3Cg fill='%23ffffff'%3E%3Ccircle cx='32' cy='12' r='3'/%3E%3Ccircle cx='49.3' cy='22' r='3'/%3E%3Ccircle cx='49.3' cy='42' r='3'/%3E%3Ccircle cx='32' cy='52' r='3'/%3E%3Ccircle cx='14.7' cy='42' r='3'/%3E%3Ccircle cx='14.7' cy='22' r='3'/%3E%3C/g%3E%3Ccircle cx='32' cy='32' r='5.5' fill='%23ffcc00'/%3E%3C/svg%3E") center / 100% 100% no-repeat, linear-gradient(180deg, #0091ff, #1e6ef4);
 }
 .welcome {
   display: grid;

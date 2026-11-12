@@ -59,7 +59,7 @@ LABEL_COLORS: dict[Label, str] = {
     Label.UNCLASSIFIED: "#8E8E93",
     Label.GROUND: "#A2845E",
     Label.WALL: "#C7A27C",
-    Label.FLOOR: "#5E5CE6",
+    Label.FLOOR: "#00C3D0",
     Label.UTILITY: "#FF9F0A",
     Label.NOISE: "#FF453A",
 }
