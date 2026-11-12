@@ -58,6 +58,52 @@ false positives (76% and 73% precision). Drawing 3,000 planes instead of 300 and
 best-supported one among the highest steadied Water Areas 3, 4 and 5, but Water Area 1 then found
 nothing at seven of eight seeds, so the rule was not adopted.
 
+### Why annotated runs are missed
+
+Each annotated utility run of the four development captures (Heating Area 1, Water Areas 1–3) was
+traced through the pipe search at the default seed. The test captures were not inspected.
+
+| Capture | Found | Missed run | Where it is lost |
+|---|---|---|---|
+| Water Area 1 | nothing | small pipe on the floor (21,600 points) | no sampled circle lands on it |
+| Water Area 1 | | two flat or inclined masses | rejected: not cylinders |
+| Heating Area 1 | nothing | three runs crossing at 74–88°, 0.26–0.42 m below ground | no sampled circle lands on them |
+| Heating Area 1 | | a 966,000-point mass | 26% of it lies inside the trench |
+| Water Area 2 | 61 mm pipe | a flat object 30 cm wide | fits a 1.1 m circle, then fails the support test |
+| Water Area 2 | | a run on the floor by the wall, half outside the trench | fails the support test |
+| Water Area 3 | 172 mm pipe | a pipe in the wall face at mid-height | the refined radius runs away |
+| Water Area 3 | | a flat object | fails the coverage and support tests |
+
+Over seeds 0–7, most of the variation in Heating Area 1 and Water Area 1 comes before the pipe
+search. The tilt of the ground plane varied from
+0.9° to 9.9° in Heating Area 1 and from 6° to 31° in Water Area 1, and the trench heading with it
+(43–79° and 85–101°). The ground scatters 48–92 mm about that plane, against 9–22 mm of scan noise.
+Water Areas 2 and 3 kept one frame at every seed. Where the frame is right, false fits on the banks
+set the limit. Their rms error (15.2–19.5 mm, one at 9.9 mm) overlaps that of the true pipes
+(5.2–15.3 mm), so the fit residual cannot tell them apart, nor can its ratio to the scan noise.
+
+These changes were measured on the four development captures over seeds 0–7, and none was adopted:
+
+- **Searching the 3D-connected parts of a blob after its last failed extraction**, on a random
+  stream of its own:
+  - At 8 cm cells it added 101,651 utility points without false positives in Heating Area 1 at one
+    seed, and the Water Area 3 pipe at another. Nothing changed elsewhere.
+  - At 5 cm cells it also added 78,668 points in Heating Area 1 at two more seeds. It added 25,546
+    false positives there at a third seed, and 11,257 in Water Area 1.
+  - At 10 cm cells it added nothing.
+
+  A gain that only one cell size gives does not fix a cause. Sharing the search's random stream
+  instead moved later draws, and that alone added 13,436 false positives in Water Area 1.
+- **More circle hypotheses** brought Heating Area 1 nothing at seeds 1, 2 and 5. Water Area 1 gained
+  about 13,000 false positives at seed 6. This held for 2,000 extra circles drawn near a first point
+  and for 6,000 circles instead of 2,000 drawn anywhere.
+- **3,000 ground planes instead of 300**, with the current rule for choosing among them:
+  - The plane steadied: Water Area 1 tilted 6.4–9.4°.
+  - Heating Area 1 found pipes at seven seeds instead of four (266,007–483,637 points), but with up
+    to 60,933 false positives.
+  - Water Area 1 then had 25,142–61,716 false positives at every seed (0–331 before, except 15,964
+    and 22,752 at two seeds).
+
 On the ARM64 Mac, TrenchTwin's median analysis times were 204, 414 and 239 ms over nine runs
 per scan. The searches for pipes crossing the trench (across it and at 45° either side) found
 nothing new on these scans; before the first of them was added the times were 220, 290 and 136 ms,

@@ -157,7 +157,8 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
 - On the OpenTrench3D photogrammetry captures, which frame the trench closely, the ground around
   the opening is small and uneven and the plane fitted to it changes with the random seed, and
   so do the pipes found: in one test capture a pipe was found at four of eight seeds (see
-  [docs/OPENTRENCH3D.md](docs/OPENTRENCH3D.md)). No warning says so.
+  [docs/OPENTRENCH3D.md](docs/OPENTRENCH3D.md)). No warning says so. Steadying that plane
+  found more pipes, but it also fitted pipes to the trench banks, so it was not adopted.
 
 ## Requirements
 
