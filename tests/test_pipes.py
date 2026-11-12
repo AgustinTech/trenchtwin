@@ -744,3 +744,45 @@ def test_pipe_crossing_at_a_floor_step_is_found(scene, diameter, angle):
     assert len(pipes) == 1
     assert pipes[0].diameter_mm == pytest.approx(diameter, abs=10.0)
     assert pipes[0].crossing_angle_deg == pytest.approx(angle, abs=3.0)
+
+
+@pytest.mark.parametrize(
+    ("scene", "diameter"),
+    [
+        (
+            {
+                "width": 1.2531721040394692,
+                "depth": 1.1258584386703687,
+                "floor_step": 0.20654426174406443,
+                "floor_step_at": 0.15242544999212204,
+                "pipes": ((0.1575, 0.0, 0.0, 60.0),),
+                "noise": 0.00679830393735089,
+                "yaw_deg": 104.19777793454983,
+                "seed": 3032,
+            },
+            315.0,
+        ),
+        (
+            {
+                "width": 0.7398171981801402,
+                "depth": 1.021702182521226,
+                "floor_step": 0.2207795697805025,
+                "floor_step_at": 0.35482739791153295,
+                "pipes": ((0.1, 0.0, 0.0, 60.0),),
+                "noise": 0.003471474472980404,
+                "yaw_deg": 171.28820813870388,
+                "seed": 3010,
+            },
+            200.0,
+        ),
+    ],
+)
+def test_pipe_crossing_at_60_deg_is_not_taken_for_pieces_along_the_trench(scene, diameter):
+    """A DN315 or DN200 crossing at 60 deg was reported as one or two pieces at 34-35 deg
+    (74-159 mm): the along-trench search fitted them at its 35 deg limit, and the cross search
+    then dropped the pipe itself, which passes through them."""
+    cloud, _ = shaped_trench(length=7.0, density=2500.0, **scene)
+    pipes = analyze(cloud).utilities
+    assert len(pipes) == 1
+    assert pipes[0].diameter_mm == pytest.approx(diameter, abs=10.0)
+    assert pipes[0].crossing_angle_deg == pytest.approx(60.0, abs=3.0)

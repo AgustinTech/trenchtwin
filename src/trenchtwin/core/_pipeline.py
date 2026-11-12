@@ -96,6 +96,7 @@ _DIAGONAL_ANGLES = (30.0, 60.0)  # crossing angles (deg) those searches report
 _CROSSING_MIN_SPAN = 0.8  # fraction of the wall-to-wall run a crossing pipe must be seen over
 _HALO_M = 0.10  # m, the space above a crossing run beside its surface
 _CROSSING_MAX_HALO = 0.25  # points there, as a fraction of the surface count, that reject it
+_STEEP_ALONG_DEG = 30.0  # along-axis runs this steep or more are tested for crowding too
 #: Largest share of a fitted cylinder's surface count observed inside it (an earth bank or a
 #: floor-wall corner fitted as a large pipe encloses material; a pipe is hollow to the scanner)
 _MAX_ENCLOSED = 0.02
@@ -716,6 +717,23 @@ def _detect_utilities(
     )
 
     pipes = [pipe for pipe in pipes if not _encloses_material(pipe, xyz, det.noise)]
+    # a run near the search's 35 deg limit may be a piece of a pipe crossing more steeply,
+    # fitted at that limit (a DN315 at 60 deg came out as a 159 mm run at 35 deg, and the cross
+    # search then dropped the pipe itself, which passes through it): like a crossing run, it is
+    # dropped when the rest of that pipe crowds the space beside it
+    band = max(0.02, 3.0 * det.noise)
+    pieces = []
+    for pipe in pipes:
+        angle = math.degrees(math.acos(min(abs(float(pipe.direction @ frame.u)), 1.0)))
+        if angle < _STEEP_ALONG_DEG:
+            continue
+        others = np.zeros(len(xyz), dtype=bool)
+        for other in pipes:
+            if other is not pipe:
+                others |= _near_axis(other, xyz, other.radius + band)
+        if _crowded(pipe, xyz[in_trench & ~others], det.noise):
+            pieces.append(pipe)
+    pipes = [pipe for pipe in pipes if not any(pipe is piece for piece in pieces)]
     pipes += _crossing_pipes(xyz, suv, in_trench, pipes, det, left, right, config, shape)
     for side in (1.0, -1.0):  # pipes crossing at 35-55 deg, between the two searches above
         pipes += _crossing_pipes(
@@ -858,7 +876,9 @@ def _crowded(pipe: LegacyPipe, xyz: np.ndarray, noise: float) -> bool:
     Beside a pipe there is air. Beside a piece of a larger object fitted at the wrong angle
     lies the rest of that object: on 46 synthetic crossing pipes at 55-90 deg the points within
     :data:`_HALO_M` above the axis (off the surface) were at most 1.4 % of the surface count,
-    beside a wrong 222 mm piece of a DN315 at 45 deg 169 %.
+    beside a wrong 222 mm piece of a DN315 at 45 deg 169 %. On the along-axis runs steeper than
+    :data:`_STEEP_ALONG_DEG` in the synthetic sweeps, at most 0.3 % beside a pipe and 67-190 %
+    beside pieces of DN200 and DN315 crossing at 60 deg.
     """
     band = max(0.01, 2.5 * noise)
     radius = float(pipe.radius)
