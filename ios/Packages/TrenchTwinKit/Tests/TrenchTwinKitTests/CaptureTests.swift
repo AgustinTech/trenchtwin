@@ -73,6 +73,13 @@ struct DepthFrameTests {
         #expect(frame.medianDepth(step: 1) == 1)
         #expect(flatFrame(depth: .nan).medianDepth(step: 1) == nil)
     }
+
+    @Test func centreDepthReadsOnlyTheMiddleOfTheView() {
+        var frame = flatFrame(depth: 3, width: 20, height: 20)
+        for v in 8..<12 { for u in 8..<12 { frame.depth[v * 20 + u] = 1.2 } }
+        #expect(frame.centreDepth(fraction: 0.2) == 1.2)
+        #expect(flatFrame(depth: .nan, width: 20, height: 20).centreDepth() == nil)
+    }
 }
 
 @Suite("Camera colour")
@@ -145,6 +152,17 @@ struct VoxelAccumulatorTests {
         #expect(Array(body[12..<15]) == [9, 8, 7])
     }
 
+    @Test func countsObservationsAndReportsWhatEachInsertTouched() {
+        var cloud = VoxelAccumulator(voxelSize: 0.01)
+        var touched: [Int32] = []
+        cloud.insert([point([0, 0, 0]), point([1, 0, 0])], touched: &touched)
+        #expect(touched == [0, 1])
+        touched = []
+        cloud.insert([point([1.002, 0, 0]), point([1.004, 0, 0])], touched: &touched)
+        #expect(touched == [1, 1])
+        #expect(cloud.observations == [1, 3])
+    }
+
     @Test func removeAllStartsOver() {
         var cloud = VoxelAccumulator(voxelSize: 0.01)
         cloud.insert([point([1, 0, 0])])
@@ -214,5 +232,46 @@ struct MotionMeterTests {
         // Two seconds later and 5 m away (an interruption): not a 2.5 m/s dash.
         meter.update(position: [5, 0, 0], time: 2)
         #expect(meter.speed == 0)
+    }
+}
+
+@Suite("Scanned length")
+struct ScanExtentTests {
+    /// A strip of ground `length` × `width` at any heading, in ARKit's frame (y up), with
+    /// heights that vary: only the plan counts.
+    func strip(length: Float = 6, width: Float = 0.6, heading: Float) -> [SIMD3<Float>] {
+        let along = SIMD2(cos(heading), sin(heading))
+        let across = SIMD2(-sin(heading), cos(heading))
+        var points: [SIMD3<Float>] = []
+        for i in 0...600 {
+            for j in 0...6 {
+                let p = along * (Float(i) / 600 - 0.5) * length + across * (Float(j) / 6 - 0.5) * width + [3, -2]
+                points.append([p.x, -1.2 + Float(j % 2) * 0.5, p.y])
+            }
+        }
+        return points
+    }
+
+    @Test(arguments: [Float(0), 0.6, Float.pi / 2, 2.6])
+    func lengthFollowsTheMainDirection(heading: Float) {
+        let length = ScanExtent.length(of: strip(heading: heading))
+        #expect(abs(length - 6) < 0.1, "\(length)")
+    }
+
+    @Test func aStrayPointDoesNotStretchIt() {
+        var points = strip(heading: 0.3)
+        points.append([40, 0, 40])
+        let length = ScanExtent.length(of: points)
+        #expect(abs(length - 6) < 0.1, "\(length)")
+    }
+
+    @Test func samplingEveryNthPointGivesTheSameLength() {
+        let points = strip(heading: 1)
+        #expect(abs(ScanExtent.length(of: points, step: 7) - ScanExtent.length(of: points)) < 0.05)
+    }
+
+    @Test func tooFewPointsHaveNoLength() {
+        #expect(ScanExtent.length(of: []) == 0)
+        #expect(ScanExtent.length(of: [[1, 0, 1]]) == 0)
     }
 }

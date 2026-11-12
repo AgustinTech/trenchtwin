@@ -87,6 +87,23 @@ public struct DepthFrame: Sendable {
         values.sort()
         return values[values.count / 2]
     }
+
+    /// Median depth of the window in the middle of the view, `fraction` of the map wide and
+    /// high: the distance to whatever the centre of the screen points at.
+    public func centreDepth(fraction: Float = 0.1) -> Float? {
+        let halfWidth = max(Int(Float(width) * fraction / 2), 1)
+        let halfHeight = max(Int(Float(height) * fraction / 2), 1)
+        var values: [Float] = []
+        for v in (height / 2 - halfHeight)..<(height / 2 + halfHeight) {
+            for u in (width / 2 - halfWidth)..<(width / 2 + halfWidth) {
+                let d = depth[v * width + u]
+                if d.isFinite, d > 0 { values.append(d) }
+            }
+        }
+        guard !values.isEmpty else { return nil }
+        values.sort()
+        return values[values.count / 2]
+    }
 }
 
 /// Colour of the camera image, which ARKit delivers as full-range BT.601 YCbCr.

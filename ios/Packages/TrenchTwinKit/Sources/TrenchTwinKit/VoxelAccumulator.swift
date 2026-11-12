@@ -23,7 +23,9 @@ public struct VoxelAccumulator: Sendable {
     private var slots: [Int64: Int32] = [:]
     public private(set) var positions: [SIMD3<Float>] = []
     private var colorMeans: [SIMD3<Float>] = []
-    private var hits: [UInt16] = []
+    /// Depth samples each point has averaged, up to `maxHits`. A point seen once may be noise;
+    /// one seen again and again, as the phone moves, is solid.
+    public private(set) var observations: [UInt16] = []
     private let inverseSize: Float
 
     /// Observations a voxel averages before it starts to follow new ones (an exponential mean).
@@ -46,20 +48,32 @@ public struct VoxelAccumulator: Sendable {
     /// Adds points and returns how many new voxels they filled.
     @discardableResult
     public mutating func insert(_ points: [ColoredPoint]) -> Int {
+        var touched: [Int32] = []
+        return insert(points, touched: &touched)
+    }
+
+    /// Adds points like `insert(_:)`, appending to `touched` the index of every point each one
+    /// created or refined, so a view of the cloud can follow it without copying all of it.
+    @discardableResult
+    public mutating func insert(_ points: [ColoredPoint], touched: inout [Int32]) -> Int {
         var added = 0
+        touched.reserveCapacity(touched.count + points.count)
         for point in points {
             let key = Self.key(point.position * inverseSize)
             if let slot = slots[key] {
                 let i = Int(slot)
-                if hits[i] < Self.maxHits { hits[i] += 1 }
-                let weight = 1 / Float(hits[i])
+                if observations[i] < Self.maxHits { observations[i] += 1 }
+                let weight = 1 / Float(observations[i])
                 positions[i] += (point.position - positions[i]) * weight
                 colorMeans[i] += (SIMD3<Float>(point.color) - colorMeans[i]) * weight
+                touched.append(slot)
             } else if positions.count < capacity {
-                slots[key] = Int32(positions.count)
+                let slot = Int32(positions.count)
+                slots[key] = slot
                 positions.append(point.position)
                 colorMeans.append(SIMD3<Float>(point.color))
-                hits.append(1)
+                observations.append(1)
+                touched.append(slot)
                 added += 1
             }
         }
@@ -70,7 +84,7 @@ public struct VoxelAccumulator: Sendable {
         slots.removeAll(keepingCapacity: true)
         positions.removeAll(keepingCapacity: true)
         colorMeans.removeAll(keepingCapacity: true)
-        hits.removeAll(keepingCapacity: true)
+        observations.removeAll(keepingCapacity: true)
     }
 
     /// The cloud as binary PLY in TrenchTwin's frame (metres, z up).
