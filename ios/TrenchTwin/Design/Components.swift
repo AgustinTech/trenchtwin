@@ -95,11 +95,11 @@ struct SectionTitle: View {
     var trailing: String?
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
+        AdaptiveStack(alignment: .firstTextBaseline) {
             Text(title)
                 .font(.title3.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
-            Spacer()
+            Spacer(minLength: 0)
             if let trailing {
                 Text(trailing)
                     .font(.subheadline)
@@ -120,6 +120,23 @@ extension QACounts {
         if fail > 0 { return Text("^[\(fail) failed](inflect: true)") }
         if warn > 0 { return Text("^[\(warn) warning](inflect: true)") }
         return Text("All \(total) passed")
+    }
+}
+
+/// A row that turns into a leading-aligned column at accessibility text sizes, where
+/// side-by-side text would otherwise break mid-word.
+struct AdaptiveStack<Content: View>: View {
+    var alignment: VerticalAlignment = .center
+    var spacing: CGFloat?
+    @ViewBuilder var content: Content
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let layout =
+            typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: spacing))
+            : AnyLayout(HStackLayout(alignment: alignment, spacing: spacing))
+        layout { content }
     }
 }
 

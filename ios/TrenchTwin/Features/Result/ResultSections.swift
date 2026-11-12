@@ -61,33 +61,48 @@ struct VerdictCard: View {
     }
 }
 
-/// Headline measurements, two per row.
+/// Headline measurements, two per row (one per row at accessibility text sizes).
 struct MetricsGrid: View {
     let geometry: TrenchGeometry
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        Grid(horizontalSpacing: Space.m, verticalSpacing: Space.m) {
-            GridRow {
-                MetricTile(
-                    title: "Depth", symbol: "arrow.down.to.line", value: Fmt.metres(geometry.depthMean), unit: "m",
-                    detail: String(localized: "max \(Fmt.metresText(geometry.depthMax))"),
-                    accessibilityValue: Fmt.metresSpoken(geometry.depthMean))
-                MetricTile(
-                    title: "Width", symbol: "arrow.left.and.right", value: Fmt.metres(geometry.widthBottom), unit: "m",
-                    detail: String(localized: "top \(Fmt.metresText(geometry.widthTop))"),
-                    accessibilityValue: Fmt.metresSpoken(geometry.widthBottom))
-            }
-            GridRow {
-                MetricTile(
-                    title: "Length", symbol: "ruler", value: Fmt.metres(geometry.length), unit: "m",
-                    detail: String(localized: "slope \(Fmt.number(geometry.floorSlopePct, digits: 1)) %"),
-                    accessibilityValue: Fmt.metresSpoken(geometry.length))
-                MetricTile(
-                    title: "Volume", symbol: "cube", value: Fmt.number(geometry.volume, digits: 1), unit: "m³",
-                    detail: String(localized: "excavated"),
-                    accessibilityValue: Fmt.volumeText(geometry.volume))
+        if typeSize.isAccessibilitySize {
+            VStack(spacing: Space.m) { depth; width; length; volume }
+        } else {
+            Grid(horizontalSpacing: Space.m, verticalSpacing: Space.m) {
+                GridRow { depth; width }
+                GridRow { length; volume }
             }
         }
+    }
+
+    private var depth: MetricTile {
+        MetricTile(
+            title: "Depth", symbol: "arrow.down.to.line", value: Fmt.metres(geometry.depthMean), unit: "m",
+            detail: String(localized: "max \(Fmt.metresText(geometry.depthMax))"),
+            accessibilityValue: Fmt.metresSpoken(geometry.depthMean))
+    }
+
+    private var width: MetricTile {
+        MetricTile(
+            title: "Width", symbol: "arrow.left.and.right", value: Fmt.metres(geometry.widthBottom), unit: "m",
+            detail: String(localized: "top \(Fmt.metresText(geometry.widthTop))"),
+            accessibilityValue: Fmt.metresSpoken(geometry.widthBottom))
+    }
+
+    private var length: MetricTile {
+        MetricTile(
+            title: "Length", symbol: "ruler", value: Fmt.metres(geometry.length), unit: "m",
+            detail: String(localized: "slope \(Fmt.number(geometry.floorSlopePct, digits: 1)) %"),
+            accessibilityValue: Fmt.metresSpoken(geometry.length))
+    }
+
+    private var volume: MetricTile {
+        MetricTile(
+            title: "Volume", symbol: "cube", value: Fmt.number(geometry.volume, digits: 1), unit: "m³",
+            detail: String(localized: "excavated"),
+            accessibilityValue: Fmt.volumeText(geometry.volume))
     }
 }
 
@@ -130,13 +145,14 @@ struct PipesList: View {
 private struct PipeRow: View {
     let pipe: Utility
     let isSelected: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var direction: LocalizedStringResource {
         pipe.crossingAngleDeg < 20 ? "Runs along the trench" : "Crosses at \(Int(pipe.crossingAngleDeg.rounded()))°"
     }
 
     var body: some View {
-        HStack(spacing: Space.m) {
+        AdaptiveStack(spacing: Space.m) {
             ZStack {
                 Circle().fill(PointLabel.utility.color.opacity(isSelected ? 1 : 0.18))
                 Text(pipe.id)
@@ -144,6 +160,8 @@ private struct PipeRow: View {
                     .foregroundStyle(isSelected ? .white : PointLabel.utility.color)
             }
             .frame(width: 40, height: 40)
+            // A two-character tag in a fixed disc: it stops growing before it overflows the disc.
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Ø \(Fmt.millimetres(pipe.diameterMm)) mm")
                     .font(.headline)
@@ -152,8 +170,8 @@ private struct PipeRow: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 2) {
+            .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: typeSize.isAccessibilitySize ? .leading : .trailing, spacing: 2) {
                 Text(Fmt.metresText(pipe.cover))
                     .font(.headline)
                     .monospacedDigit()
@@ -161,6 +179,7 @@ private struct PipeRow: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            .layoutPriority(1)
         }
         .padding(.vertical, Space.s)
         .contentShape(.rect)
@@ -188,14 +207,17 @@ struct QAChecksList: View {
                         .frame(width: 24)
                         .accessibilityLabel(Text(check.status.title))
                     VStack(alignment: .leading, spacing: 2) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(check.title).font(.subheadline.weight(.semibold))
-                            Spacer()
+                        AdaptiveStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                            Text(check.title)
+                                .font(.subheadline.weight(.semibold))
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             if let value = check.value {
                                 Text(Fmt.qaValue(value, unit: check.unit))
                                     .font(.subheadline)
                                     .monospacedDigit()
                                     .foregroundStyle(check.status == .pass ? .secondary : check.status.tint)
+                                    // A figure must not wrap; the title can.
+                                    .layoutPriority(1)
                             }
                         }
                         Text(limitLine(check))
@@ -226,6 +248,8 @@ struct ExportsGrid: View {
 
     @State private var busy: ExportKind?
     @State private var shared: SharedFile?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 28
     @State private var error: String?
 
     struct SharedFile: Identifiable {
@@ -244,7 +268,11 @@ struct ExportsGrid: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Space.m) {
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: Space.m), GridItem(.flexible())], spacing: Space.m) {
+            LazyVGrid(
+                columns: Array(
+                    repeating: GridItem(.flexible(), spacing: Space.m), count: typeSize.isAccessibilitySize ? 1 : 2),
+                spacing: Space.m
+            ) {
                 ForEach(Self.items, id: \.0) { kind, title, symbol, format in
                     Button {
                         Task { await export(kind) }
@@ -257,7 +285,7 @@ struct ExportsGrid: View {
                                     Image(systemName: symbol).font(.body.weight(.semibold))
                                 }
                             }
-                            .frame(width: 28)
+                            .frame(width: iconWidth)
                             .foregroundStyle(Color.accentColor)
                             VStack(alignment: .leading, spacing: 0) {
                                 Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)

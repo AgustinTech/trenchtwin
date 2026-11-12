@@ -203,9 +203,13 @@ struct LayerLegend: View {
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(isOn ? .isSelected : [])
                 .accessibilityHint(isOn ? "Hides this layer." : "Shows this layer.")
+                .accessibilityShowsLargeContentViewer()
             }
         }
         .padding(3)
+        // Four chips over a fixed-size 3D card: like a tab bar, it stops growing and offers
+        // the large content viewer (long press) instead.
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .glassEffect(.regular, in: .capsule)
         .sensoryFeedback(.selection, trigger: hidden)
     }

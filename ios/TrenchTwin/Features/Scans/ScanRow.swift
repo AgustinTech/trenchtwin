@@ -13,9 +13,13 @@ extension Scan {
 /// One scan in the list: a to-scale cross-section, its name and the headline figures.
 struct ScanRow: View {
     let scan: Scan
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// At accessibility text sizes side-by-side figures break mid-word, so everything stacks.
+    private var stacks: Bool { typeSize.isAccessibilitySize }
 
     var body: some View {
-        HStack(spacing: Space.l) {
+        AdaptiveStack(spacing: Space.l) {
             TrenchGlyph(
                 spec: scan.sectionSpec, pipes: scan.metrics?.utilities ?? 0,
                 isAnalysing: !scan.isFinished, tint: scan.status == .failed ? .secondary : .accentColor
@@ -25,11 +29,11 @@ struct ScanRow: View {
             .clipShape(.rect(cornerRadius: Radius.inner, style: .continuous))
 
             VStack(alignment: .leading, spacing: Space.xs) {
-                HStack(alignment: .firstTextBaseline) {
+                AdaptiveStack(alignment: .firstTextBaseline, spacing: Space.xs) {
                     Text(scan.name)
                         .font(.headline)
-                        .lineLimit(1)
-                    Spacer(minLength: Space.s)
+                        .lineLimit(stacks ? 3 : 1)
+                    if !stacks { Spacer(minLength: Space.s) }
                     // Re-rendered every minute so "2 minutes ago" doesn't go stale on screen.
                     TimelineView(.everyMinute) { _ in
                         Text(scan.createdAt, format: .relative(presentation: .named))
@@ -60,14 +64,14 @@ struct ScanRow: View {
                 .lineLimit(2)
         case .done:
             if let m = scan.metrics {
-                HStack(spacing: Space.l) {
+                AdaptiveStack(spacing: stacks ? Space.s : Space.l) {
                     InlineMetric(title: "Depth", value: Fmt.metresText(m.depthMeanM))
                     InlineMetric(title: "Width", value: Fmt.metresText(m.widthBottomM ?? m.widthTopM ?? 0))
                     InlineMetric(title: "Length", value: Fmt.metresText(m.lengthM))
                 }
                 .padding(.top, 2)
             }
-            HStack(spacing: Space.s) {
+            AdaptiveStack(spacing: Space.s) {
                 if let counts = scan.metrics?.qaCounts {
                     StatusBadge(status: counts.worst, label: counts.summary)
                 } else if let status = scan.qaStatus {

@@ -25,17 +25,20 @@ struct SectionExplorer: View {
             if let current {
                 SectionCanvas(section: current, pipes: slice?.station == current.station ? slice?.utilities ?? [] : [])
                     .frame(height: 220)
+                    // Labels on a to-scale drawing with fixed margins; the same figures follow
+                    // as text that scales without limit.
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                     .accessibilityElement()
                     .accessibilityLabel("Cross-section at \(Fmt.metresSpoken(current.station))")
                     .accessibilityValue(
                         Text(
                             "Depth \(Fmt.metresSpoken(current.depth)), top width \(Fmt.metresSpoken(current.topWidth)), bottom width \(Fmt.metresSpoken(current.bottomWidth))"
                         ))
-                HStack(spacing: Space.l) {
+                AdaptiveStack(spacing: Space.l) {
                     InlineMetric(title: "Depth", value: Fmt.metresText(current.depth))
                     InlineMetric(title: "Top", value: Fmt.metresText(current.topWidth))
                     InlineMetric(title: "Bottom", value: Fmt.metresText(current.bottomWidth))
-                    Spacer()
+                    Spacer(minLength: 0)
                     InlineMetric(title: "Station", value: Fmt.metresText(current.station))
                 }
             }
