@@ -68,7 +68,11 @@ photogrammetry scans and includes a reproducible CPU segmentation baseline.
 
 The geometry uses a straight trench axis. A QA warning flags bends when both walls provide enough
 evidence. For a supported elbow, the engine can fit visible pipes on individual straight runs and
-marks that search as partial. Dimensions for curved trenches are approximate. Accuracy against
+marks that search as partial. Dimensions for curved trenches are approximate. A scan with a
+surface over most of the opening at ground level (a ceiling, lid or plate) is not taken for an
+open trench: the analysis fails QA and searches no pipes. An indoor phone scan had passed for a
+2.5 m deep trench, and two pipes had been fitted to things on the floor. On the 7 OpenTrench3D scans
+such a surface covered at most 16 % of the opening; in the indoor scan, all of it. Accuracy against
 independent field measurements has yet to be established.
 
 ### Known limits

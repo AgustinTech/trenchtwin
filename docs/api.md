@@ -102,6 +102,12 @@ the approximate global frame. Unreported runs require review. With no supported 
 `utilities` is empty, `metrics.pipe_fitting_skipped` is true, and `utilities.detected` has a null
 value instead of a measured count. Re-analyse an existing scan to apply this check.
 
+A `geometry.open_top` failure means points cover more than half of the trench opening at ground
+level (a ceiling, lid or plate): the scan does not show an open trench, for example a room scanned
+indoors. Its value is the covered share of the opening in percent. No pipes are searched then:
+`utilities` is empty, `metrics.pipe_fitting_skipped` is true and `utilities.detected` has a null
+value.
+
 For sparsely labelled floors, analysis can recover a single step between two stable levels when
 both sides of the trench support the observed heights. The recovered points are labelled as floor
 and inform the profile and sections. `geometry.floor_coverage` counts observed stations only.
