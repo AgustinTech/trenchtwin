@@ -189,9 +189,10 @@ struct ProfileScrubber: View {
         }
         .chartXScale(domain: 0...max(analysis.geometry.length, 0.1))
         .chartXAxis {
-            AxisMarks(values: .automatic(desiredCount: 5)) { value in
+            let ticks = AxisTicks.along(length: analysis.geometry.length)
+            AxisMarks(values: ticks.values) { value in
                 AxisValueLabel {
-                    if let s = value.as(Double.self) { Text("\(Fmt.number(s, digits: 0)) m") }
+                    if let s = value.as(Double.self) { Text("\(Fmt.number(s, digits: ticks.digits)) m") }
                 }
             }
         }
@@ -220,5 +221,20 @@ struct ProfileScrubber: View {
             @unknown default: break
             }
         }
+    }
+}
+
+/// Stations to label along the long profile: about five round steps (1, 2 or 5 x 10^n m)
+/// from the start to no further than `length`, and the decimals that tell them apart, so a
+/// 0.7 m scan reads 0.0, 0.2, 0.4, 0.6 m rather than whole metres that all round to 0.
+nonisolated enum AxisTicks {
+    static func along(length: Double, count: Int = 5) -> (values: [Double], digits: Int) {
+        guard length > 0, length.isFinite, count > 0 else { return ([0], 0) }
+        let raw = length / Double(count)
+        let magnitude = pow(10, floor(log10(raw)))
+        let step = [1.0, 2, 5].map { $0 * magnitude }.first { $0 >= raw } ?? 10 * magnitude
+        let last = Int((length / step + 1e-9).rounded(.down))
+        let values = (0...last).map { Double($0) * step }
+        return (values, max(0, Int(ceil(-log10(step) - 1e-9))))
     }
 }
