@@ -85,7 +85,9 @@ struct ScansView: View {
         }
         .sensoryFeedback(.success, trigger: store.finishedCount)
         .sheet(isPresented: $showSettings) { ServerSettingsView() }
-        .fullScreenCover(isPresented: $showCapture) { CaptureView() }
+        .fullScreenCover(isPresented: $showCapture) {
+            CaptureView(onImport: importCloud, onDemo: { Task { await store.startDemo() } })
+        }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: Self.importTypes) { result in
             if case .success(let url) = result { importCloud(url) }
         }
