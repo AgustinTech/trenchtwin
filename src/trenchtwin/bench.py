@@ -495,13 +495,13 @@ def main(argv: list[str] | None = None) -> None:
     if args.markdown:
         p = Path(args.markdown)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(_markdown_table(results))
+        p.write_text(_markdown_table(results), encoding="utf-8")
         print(f"\nMarkdown written to {p}")
 
     if args.json:
         p = Path(args.json)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps([asdict(r) for r in results], indent=2))
+        p.write_text(json.dumps([asdict(r) for r in results], indent=2), encoding="utf-8")
         print(f"JSON written to {p}")
 
     sys.exit(0 if all(r.passed for r in results) else 1)

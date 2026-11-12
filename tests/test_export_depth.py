@@ -1,8 +1,7 @@
-"""Tests for the export package: JSON round-trip, GeoJSON, DXF fallback, CSVs."""
+"""Tests for the export package: JSON round-trip, GeoJSON, DXF version, CSVs."""
 
 from __future__ import annotations
 
-import builtins
 import csv
 import io
 import json
@@ -159,40 +158,7 @@ def test_geojson_without_crs_falls_back_to_raw_coords(sample_analysis) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _hide_ezdxf(monkeypatch: pytest.MonkeyPatch) -> None:
-    real_import = builtins.__import__
-
-    def fake_import(name: str, *args: object, **kwargs: object):
-        if name == "ezdxf" or name.startswith("ezdxf."):
-            raise ImportError("ezdxf hidden for test")
-        return real_import(name, *args, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(builtins, "__import__", fake_import)
-
-
-def test_dxf_fallback_without_ezdxf(sample_analysis, monkeypatch: pytest.MonkeyPatch) -> None:
-    _hide_ezdxf(monkeypatch)
-    text = to_dxf(sample_analysis)
-    # Minimal structural sanity: valid R12-style framing
-    assert text.startswith("  0\nSECTION")
-    assert "HEADER" in text
-    assert "ENTITIES" in text
-    assert text.rstrip().endswith("EOF")
-    # Entities present
-    assert "POLYLINE" in text
-    assert "CIRCLE" in text
-    assert "LINE" in text
-    # Layers declared
-    for layer in ("OUTLINE", "CENTERLINE", "UTILITIES"):
-        assert layer in text
-    # Circle radius of U1 (0.15 m) appears
-    assert "0.1500" in text
-    # World coordinates: first outline vertex = offset + (0, -0.6, 0)
-    assert f"{sample_analysis.cloud.offset[0]:.4f}" in text
-
-
-@pytest.mark.parametrize("fallback", [False, True])
-def test_partial_fits_carry_qa_into_gis_and_cad(sample_analysis, monkeypatch, fallback) -> None:
+def test_partial_fits_carry_qa_into_gis_and_cad(sample_analysis) -> None:
     sample_analysis.qa.extend(
         [
             QACheck("geometry.footprint", "Footprint", Status.FAIL, None, "", "", "Approximate."),
@@ -208,15 +174,14 @@ def test_partial_fits_carry_qa_into_gis_and_cad(sample_analysis, monkeypatch, fa
     assert pipe["id"] == "U1"
     assert pipe["fit_inliers"] == sample_analysis.utilities[0].inliers
     assert pipe["fit_rmse_m"] == pytest.approx(sample_analysis.utilities[0].rmse)
-    if fallback:
-        _hide_ezdxf(monkeypatch)
     assert "APPROXIMATE FOOTPRINT - REVIEW BEFORE USE" in to_dxf(sample_analysis)
 
 
-def test_dxf_with_ezdxf_is_r2000(sample_analysis) -> None:
-    pytest.importorskip("ezdxf")
+def test_dxf_is_r2018(sample_analysis) -> None:
     text = to_dxf(sample_analysis)
     assert "$ACADVER" in text
+    assert "AC1032" in text  # R2018; drafting quality is covered in test_dxf.py
+    assert "APPROXIMATE FOOTPRINT" not in text  # the footprint check passed
 
 
 # ---------------------------------------------------------------------------

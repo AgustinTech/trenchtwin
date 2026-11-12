@@ -20,6 +20,7 @@ import { h, icon } from './ui.js';
  */
 export const EXPORTS = [
   ['report.html', 'Report', 'HTML', 'Measurements, pipes and checks on one printable page'],
+  ['report.pdf', 'Report', 'PDF', 'A4 as-built report: plan, section, pipes and checks'],
   ['drawing.dxf', 'Drawing', 'DXF', 'Plan, outline and pipes for CAD'],
   ['trench.geojson', 'Map', 'GeoJSON', 'Outline and pipes for GIS (local coordinates unless georeferenced)'],
   ['sections.csv', 'Sections', 'CSV', 'Width and depth at every cross-section'],

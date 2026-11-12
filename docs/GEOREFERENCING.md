@@ -165,10 +165,10 @@ The outputs in `out/georef/` are then:
 |---|---|
 | `analysis.json` | World values (`bounds_*`, `centerline`, `outline`, `axis_point`, `frame.origin`) in EPSG:25832; `*_local` values relative to `cloud.offset`. The fit is the `georef` member (below). |
 | `trench.geojson` | WGS84 longitude/latitude (RFC 7946), around 8.41° E, 49.007° N, plus one `control_point` feature per mark with its residual. `properties.wgs84` is `true`. Without `--crs` (or without pyproj) the coordinates cannot be converted: the file then holds the map coordinates as they are, which RFC 7946 does not allow, `properties.wgs84` is `false` and the fit warns. |
-| `drawing.dxf` | EPSG:25832 easting/northing as drawing X/Y. |
+| `drawing.dxf` | EPSG:25832 easting/northing as drawing X/Y; the title block states the control points used and the residual RMS. |
 | `sections.csv`, `profile.csv` | Stations along the trench and map heights (the fitted `H0` applies). |
 | `classified.ply`, `.las`, `.laz` | EPSG:25832, CRS stored in the file. |
-| `report.html` | A *Georeferencing* section with the summary and residual table. |
+| `report.html`, `report.pdf` | A *Georeferencing* section with the summary and residual table (points that are not "ok" tinted). |
 
 Three QA checks are added (WARN, never FAIL: a poor georeference does not invalidate the trench
 measurements, only their placement): `georef.residual_horizontal` and `georef.residual_vertical`

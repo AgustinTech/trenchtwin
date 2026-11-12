@@ -50,6 +50,21 @@ jobs:
         # Floor is 1 point below the current actual (~85%) to avoid flakiness.
         run: pytest -q -m "not slow" --cov --cov-report=term-missing:skip-covered --cov-fail-under=84
 
+  min-versions:
+    name: Deliverables at the minimum ezdxf and reportlab
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # pyproject.toml declares ezdxf>=1.4.5 and reportlab>=4.0.4: prove those floors.
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - run: python -m pip install -e ".[dev]" "ezdxf==1.4.5" "reportlab==4.0.4"
+      - run: pytest -q tests/test_dxf.py tests/test_pdf.py tests/test_asbuilt.py tests/test_cli.py
+
   benchmark:
     name: Accuracy benchmark (regression gate)
     runs-on: ubuntu-latest
@@ -84,6 +99,11 @@ jobs:
           tags: trenchtwin:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Deliverables in the image (PDF report and DXF R2018, no dev dependencies)
+        run: |
+          docker run --rm trenchtwin:ci sh -c \
+            'trenchtwin demo --out /tmp/demo > /dev/null && head -c 5 /tmp/demo/report.pdf \
+             && grep -c AC1032 /tmp/demo/drawing.dxf'
       - name: Smoke test /api/health
         run: |
           docker run -d --name trenchtwin-ci -p 8000:8000 trenchtwin:ci

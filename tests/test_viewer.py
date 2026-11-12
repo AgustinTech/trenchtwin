@@ -141,8 +141,8 @@ def test_viewer_offers_every_documented_export() -> None:
 def test_viewer_export_sheet_puts_the_report_first() -> None:
     """The Export sheet: report first, then plain rows that each say what the file is for."""
     rows = _viewer_export_rows()
-    assert rows[0][0] == "report.html"
-    assert len(rows) == 8
+    assert [name for name, *_ in rows[:2]] == ["report.html", "report.pdf"]
+    assert len(rows) == 9
     for name, title, fmt, description in rows:
         assert title, name
         assert fmt, name

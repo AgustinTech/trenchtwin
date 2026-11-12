@@ -1,11 +1,15 @@
-"""Self-contained HTML inspection report."""
+"""Reports: self-contained HTML inspection report and print-grade PDF as-built report."""
 
 from __future__ import annotations
 
 import datetime
 import html
+from typing import TYPE_CHECKING
 
 from trenchtwin.model import STATUS_RANK, Analysis, QACheck, Status, Utility
+
+if TYPE_CHECKING:
+    from trenchtwin.georef import Georeference
 
 # ── colour constants ────────────────────────────────────────────────────────
 _STATUS_BG: dict[Status, str] = {
@@ -603,4 +607,21 @@ def render_html(
     )
 
 
-__all__ = ["render_html"]
+def render_pdf(
+    analysis: Analysis,
+    *,
+    title: str | None = None,
+    georef: Georeference | None = None,
+    generated_at: datetime.datetime | None = None,
+) -> bytes:
+    """Return the print-grade PDF as-built report (A4) as bytes.
+
+    See :func:`trenchtwin.report._pdf.render_pdf` for the arguments. reportlab is imported
+    on the first call, so importing this package stays cheap.
+    """
+    from trenchtwin.report._pdf import render_pdf as _render_pdf
+
+    return _render_pdf(analysis, title=title, georef=georef, generated_at=generated_at)
+
+
+__all__ = ["render_html", "render_pdf"]

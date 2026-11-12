@@ -18,6 +18,7 @@ Errors use one shape with a human-readable message that the viewer shows verbati
 | 415 | `unsupported_format` |
 | 422 | `analysis_failed` (from `AnalysisError`), `unreadable_cloud` (from `CloudFormatError`; the message is the reader's, e.g. "The PLY file is truncated: …", never a path), `ambiguous_scan` (the file was read, but its geometry does not show its up axis or its units, or the units given make it a size no trench scan has; `error.field` names the form field to set, `up_axis` or `units`, and nothing is stored), `invalid_control_points` (control points that cannot be parsed or fitted, or a tolerance that is not a positive number or comes without control points; the message names the row and column or the geometric problem) |
 | 429 | `analysis_busy` (job capacity reached), `scan_capacity` (scan store full) |
+| 500 | `export_failed` (an export could not be rendered; details go to the server log only) |
 
 ## Scan lifecycle
 
@@ -97,7 +98,7 @@ control points have no `georef` member in the summary and `"georef": null` in th
 | GET | `/api/scans/{id}/points` | Binary point buffer for the viewer (see below). Query: `max_points` (default 1 000 000, max 5 000 000). |
 | GET | `/api/scans/{id}/surface.ply` | Optional colourised triangular mesh in the same local metres as the point buffer. Completed scan details include `has_surface`. Returns 404 if the mesh is unavailable. |
 | GET | `/api/scans/{id}/section` | Cross-section at an arbitrary station. Query: `station` (m), `half_width` (m, default 0.05; currently accepted but not used by the handler). Returns the stored cross-section closest to `station` → `{"station", "points": [[offset, z], …], "ground_z", "floor_z", "top_width", "bottom_width", "depth", "utilities": [{"id", "offset", "z", "radius"}]}` in LOCAL coordinates (same as `CrossSection`), utilities with a station within 2 m of the requested one, with their circle centre in section coordinates. |
-| GET | `/api/scans/{id}/exports/{name}` | Downloads, `Content-Disposition: attachment` with a filename derived from the scan name. |
+| GET | `/api/scans/{id}/exports/{name}` | Downloads, `Content-Disposition: attachment` with a filename derived from the scan name. The reports and the drawing are titled with the scan name without a point-cloud file suffix (`Graben A.ply` → `Graben A`, as `trenchtwin process` names them). Rendered in the server's thread pool, not on the event loop. |
 
 In a completed analysis, `utilities[].cover` is the vertical distance in metres between the pipe
 crown and the fitted ground plane at the reported pipe axis point. The cover QA check uses that
@@ -133,16 +134,18 @@ direct floor support even if the profile contains an estimated elevation. The fi
 older stored analyses. When the footprint QA fails, the stations and their locations are approximate.
 
 GeoJSON includes the pipe fitting state and the inlier count and fit residual of each utility.
-DXF exports with a failed footprint check include a review note on the `QA` layer.
+DXF exports with a failed footprint check open their title block with the review note
+"APPROXIMATE FOOTPRINT - REVIEW BEFORE USE".
 
 ### Export names
 
 | `name` | Content-Type | Content |
 | ------ | ------------ | ------- |
+| `report.pdf` | `application/pdf` | A4 as-built report (`render_pdf`), titled with the scan name. |
 | `report.html` | `text/html` | Self-contained HTML report (`render_html`). |
 | `analysis.json` | `application/json` | `analysis_to_dict(include_labels=False)`. |
 | `trench.geojson` | `application/geo+json` | `to_geojson`. |
-| `drawing.dxf` | `application/dxf` | `to_dxf`. |
+| `drawing.dxf` | `application/dxf` | `to_dxf`: DXF R2018 as-built drawing (metres, world coordinates), titled with the scan name. |
 | `sections.csv`, `profile.csv`, `utilities.csv` | `text/csv` | CSV exports. |
 | `classified.las`, `classified.laz`, `classified.ply` | `application/octet-stream` | Input cloud (world coordinates) with per-point labels. |
 

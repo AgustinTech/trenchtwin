@@ -25,7 +25,7 @@ RUN pip install ".[all]"
 FROM python:3.12-slim AS runtime
 
 LABEL org.opencontainers.image.title="TrenchTwin" \
-      org.opencontainers.image.description="Point cloud of an open trench in; measured, QA-checked digital twin out (3D viewer, REST API, DXF/GeoJSON/CSV, HTML report)." \
+      org.opencontainers.image.description="Point cloud of an open trench in; measured, QA-checked digital twin out (3D viewer, REST API, PDF as-built report, DXF R2018/GeoJSON/CSV, HTML report)." \
       org.opencontainers.image.licenses="MIT"
 
 ENV PATH="/opt/venv/bin:${PATH}" \

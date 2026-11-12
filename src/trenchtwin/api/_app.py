@@ -9,12 +9,12 @@ import math
 import os
 import re
 import struct
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import BoundedSemaphore, RLock
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -40,6 +40,7 @@ _JOB_SLOTS = BoundedSemaphore(max(1, int(os.environ.get("TRENCHTWIN_MAX_PENDING_
 _JOB_LOCK = RLock()
 _RUNNING_IDS: set[str] = set()
 _LOG = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 
 class _ViewerFiles(StaticFiles):
@@ -59,6 +60,30 @@ def _err(code: str, msg: str, status: int = 400, **extra: str) -> HTTPException:
     return HTTPException(
         status_code=status, detail={"error": {"code": code, "message": msg, **extra}}
     )
+
+
+def _render(export_name: str, render: Callable[[], _T]) -> _T:
+    """Run an export renderer; a failure becomes a structured 500 (details only in the log)."""
+    try:
+        return render()
+    except Exception:
+        _LOG.exception("Rendering export %s failed", export_name)
+        raise _err("export_failed", f"Could not generate {export_name}.", 500) from None
+
+
+def _title(meta: dict[str, Any], scan_id: str) -> str:
+    """The scan's name for document titles, without a point-cloud file suffix.
+
+    "Graben A.ply" is titled "Graben A", as ``trenchtwin process`` titles it by the file
+    stem; a name given by the user ("Musterstr. 12") is kept as it is.
+    """
+    from trenchtwin.io import READ_SUFFIXES
+
+    name = str(meta.get("name") or scan_id)
+    for suffix in READ_SUFFIXES:
+        if name.lower().endswith(suffix) and len(name) > len(suffix):
+            return name[: -len(suffix)]
+    return name
 
 
 # ---------------------------------------------------------------------------
@@ -611,8 +636,10 @@ def create_app() -> FastAPI:
 
     # ── exports ──────────────────────────────────────────────────────────────
 
+    # A plain ``def``: FastAPI runs it in its thread pool, so rendering a PDF or DXF (50 to
+    # 300 ms) does not hold up the event loop and the viewer's other requests.
     @app.get("/api/scans/{scan_id}/exports/{export_name}")
-    async def get_export(scan_id: str, export_name: str) -> Response:
+    def get_export(scan_id: str, export_name: str) -> Response:
         if not store.valid_id(scan_id):
             raise _err("scan_not_found", f"Scan '{scan_id}' does not exist.", 404)
         meta = store.load_meta(scan_id)
@@ -632,6 +659,7 @@ def create_app() -> FastAPI:
         from trenchtwin.report import render_html
 
         raw_name = meta.get("name", scan_id)
+        title = _title(meta, scan_id)
         # Sanitize: quotes/backslashes/separators would break the header.
         safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", raw_name)[:40]
 
@@ -639,12 +667,31 @@ def create_app() -> FastAPI:
             analysis_data = store.load_analysis_json(scan_id)
             if not analysis_data:
                 raise _err("export_not_found", "Analysis data missing.", 404)
-            analysis = analysis_from_dict(analysis_data)
-            html_str = render_html(analysis, title=f"TrenchTwin — {meta.get('name', scan_id)}")
+            html_data: dict[str, Any] = analysis_data
+            html_title = f"TrenchTwin — {title}"
+            html_str = _render(
+                export_name, lambda: render_html(analysis_from_dict(html_data), title=html_title)
+            )
             return Response(
                 content=html_str,
                 media_type="text/html",
                 headers={"Content-Disposition": f'attachment; filename="{safe_name}_report.html"'},
+            )
+
+        if export_name == "report.pdf":
+            from trenchtwin.report import render_pdf
+
+            analysis_data = store.load_analysis_json(scan_id)
+            if not analysis_data:
+                raise _err("export_not_found", "Analysis data missing.", 404)
+            pdf_data: dict[str, Any] = analysis_data
+            pdf_bytes = _render(
+                export_name, lambda: render_pdf(analysis_from_dict(pdf_data), title=title)
+            )
+            return Response(
+                content=pdf_bytes,
+                media_type="application/pdf",
+                headers={"Content-Disposition": f'attachment; filename="{safe_name}_report.pdf"'},
             )
 
         if export_name == "analysis.json":
@@ -660,17 +707,18 @@ def create_app() -> FastAPI:
         analysis_data = store.load_analysis_json(scan_id)
         if not analysis_data:
             raise _err("export_not_found", "Analysis data missing.", 404)
-        analysis = analysis_from_dict(analysis_data)
+        data: dict[str, Any] = analysis_data
+        analysis = _render(export_name, lambda: analysis_from_dict(data))
 
         if export_name == "trench.geojson":
-            gj = to_geojson(analysis)
+            gj = _render(export_name, lambda: to_geojson(analysis))
             return Response(
                 content=json.dumps(gj, indent=2),
                 media_type="application/geo+json",
                 headers={"Content-Disposition": f'attachment; filename="{safe_name}.geojson"'},
             )
         if export_name == "drawing.dxf":
-            dxf_str = to_dxf(analysis)
+            dxf_str = _render(export_name, lambda: to_dxf(analysis, title=title))
             return Response(
                 content=dxf_str,
                 media_type="application/dxf",
@@ -678,19 +726,19 @@ def create_app() -> FastAPI:
             )
         if export_name == "sections.csv":
             return Response(
-                content=sections_csv(analysis),
+                content=_render(export_name, lambda: sections_csv(analysis)),
                 media_type="text/csv",
                 headers={"Content-Disposition": f'attachment; filename="{safe_name}_sections.csv"'},
             )
         if export_name == "profile.csv":
             return Response(
-                content=profile_csv(analysis),
+                content=_render(export_name, lambda: profile_csv(analysis)),
                 media_type="text/csv",
                 headers={"Content-Disposition": f'attachment; filename="{safe_name}_profile.csv"'},
             )
         if export_name == "utilities.csv":
             return Response(
-                content=utilities_csv(analysis),
+                content=_render(export_name, lambda: utilities_csv(analysis)),
                 media_type="text/csv",
                 headers={
                     "Content-Disposition": f'attachment; filename="{safe_name}_utilities.csv"'

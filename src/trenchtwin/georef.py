@@ -648,7 +648,7 @@ class GeorefFit:
                 horizontal_name,
                 Status.PASS if self.max_horizontal_m <= tol else Status.WARN,
                 self.max_horizontal_m,
-                f"≤ {tol:.3f}",
+                f"≤ {tol:.3f} m",
                 "m",
                 f"Largest of {self.n_used}; RMS {1000 * self.rms_horizontal_m:.1f} mm.",
             )
@@ -658,7 +658,7 @@ class GeorefFit:
                 horizontal_name,
                 Status.WARN,
                 None,
-                f"≤ {tol:.3f}",
+                f"≤ {tol:.3f} m",
                 "m",
                 "Two points and a fitted scale: the plan residuals are zero by construction "
                 "and check nothing.",
@@ -670,7 +670,7 @@ class GeorefFit:
                 vertical_name,
                 Status.WARN,
                 None,
-                f"≤ {vtol:.3f}",
+                f"≤ {vtol:.3f} m",
                 "m",
                 "No control heights: elevations are scan-local.",
             )
@@ -680,7 +680,7 @@ class GeorefFit:
                 vertical_name,
                 Status.WARN,
                 None,
-                f"≤ {vtol:.3f}",
+                f"≤ {vtol:.3f} m",
                 "m",
                 "One control height: the height offset rests on it alone and is unchecked.",
             )
@@ -690,7 +690,7 @@ class GeorefFit:
                 vertical_name,
                 Status.PASS if self.max_vertical_m <= vtol else Status.WARN,
                 self.max_vertical_m,
-                f"≤ {vtol:.3f}",
+                f"≤ {vtol:.3f} m",
                 "m",
                 f"Largest of {self.redundancy_vertical + 1}; "
                 f"RMS {1000 * self.rms_vertical_m:.1f} mm.",
