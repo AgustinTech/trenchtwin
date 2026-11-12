@@ -47,6 +47,8 @@ final class ScanStore {
     private(set) var hasLoaded = false
     /// Bumped when an analysis finishes, so views can play feedback.
     private(set) var finishedCount = 0
+    /// Bumped when an upload or an analysis fails.
+    private(set) var failedCount = 0
     var lastError: String?
 
     private var watchers: [String: Task<Void, Never>] = [:]
@@ -144,6 +146,7 @@ final class ScanStore {
     private func run(_ job: UploadJob) async {
         guard let client else {
             job.phase = .failed(String(localized: "Set the server address first."))
+            failedCount += 1
             return
         }
         do {
@@ -157,6 +160,7 @@ final class ScanStore {
             watch(scan.id)
         } catch {
             job.phase = .failed(Self.describe(error))
+            failedCount += 1
         }
     }
 
@@ -187,15 +191,24 @@ final class ScanStore {
             do {
                 for try await update in client.updates(scanID: id) {
                     guard let self else { return }
-                    var summary = update
-                    summary.analysis = nil  // the list keeps summaries only
-                    self.insert(summary)
-                    if update.isFinished { self.finishedCount += 1 }
+                    self.receive(update)
                 }
             } catch {
                 self?.lastError = Self.describe(error)
             }
             self?.watchers[id] = nil
+        }
+    }
+
+    /// A new state of a scan being followed.
+    func receive(_ update: Scan) {
+        var summary = update
+        summary.analysis = nil  // the list keeps summaries only
+        insert(summary)
+        switch update.status {
+        case .done: finishedCount += 1
+        case .failed: failedCount += 1
+        case .queued, .processing: break
         }
     }
 

@@ -169,6 +169,27 @@ struct ScanStoreParsingTests {
     }
 }
 
+@Suite("Feedback when an analysis ends")
+@MainActor
+struct ScanStoreFeedbackTests {
+    func scan(_ status: String) throws -> Scan {
+        let json = #"{"id":"0123456789","name":"T","created_at":"2026-11-12T08:00:00Z","status":"\#(status)"}"#
+        return try TrenchTwinJSON.decoder.decode(Scan.self, from: Data(json.utf8))
+    }
+
+    /// The list plays a success haptic for one and an error haptic for the other.
+    @Test func aFailedAnalysisIsNotASuccess() throws {
+        let store = ScanStore(serverURL: "")
+        store.receive(try scan("processing"))
+        store.receive(try scan("failed"))
+        #expect(store.finishedCount == 0)
+        #expect(store.failedCount == 1)
+        store.receive(try scan("done"))
+        #expect(store.finishedCount == 1)
+        #expect(store.failedCount == 1)
+    }
+}
+
 @Suite("Point cloud in the scene")
 @MainActor
 struct TrenchScenePointsTests {
