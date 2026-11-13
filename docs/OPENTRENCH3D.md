@@ -257,7 +257,10 @@ capture of the results table, lost all its 66,937 points. The test captures were
 The combined columns of the tables above were measured with the pipe search before these changes
 and have not been rerun. On the ARM64 Mac the median analysis time over nine runs is now 840,
 2,591 and 792 ms on the three test captures and 1,553, 2,623, 807 and 1,135 ms on the four
-development captures (Heating Area 1, Water Areas 1–3).
+development captures (Heating Area 1, Water Areas 1–3). On the synthetic benchmark scenes with
+pipes the stretch search adds 29–57% to the analysis time (one run each, before and after on the
+same machine: 316 to 457 ms for the basic scene, 443 to 696 ms for two pipes); the measured
+accuracy is unchanged.
 
 ### Ground and pipe search
 
