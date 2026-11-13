@@ -87,6 +87,10 @@ nonisolated enum PointCloudShader {
             colour = mix(colour, solid, 0.75 * landing);
             alpha = mix(alpha, 0.9, landing);
             alpha *= 1.0 - 0.7 * smoothstep(1.5, 4.0, distance);  // far points recede
+            // While recording, the points around where the camera points stand out and the rest
+            // step back, as the lines do.
+            float focus = u.aim.w > 0.0 ? 1.0 - smoothstep(0.8, 2.0, metal::distance(p, u.aim.xyz)) : 1.0;
+            alpha *= mix(1.0, mix(0.5, 1.0, focus), u.style.y);
             alpha *= smoothstep(0.0, 0.15, age);                   // new points fade in
             // About 4.5 mm across in the world: fine grain that reads as a measured surface.
             float size = clamp(0.0045 * u.style.x / distance, 2.0, 7.0);

@@ -172,6 +172,23 @@ struct CloudRendererTests {
         #expect(Int(later.red(near: Self.pixel(of: now))) <= Int(Self.grey) + 2)
     }
 
+    /// Recording, the points around where the camera points stand out and the rest step back,
+    /// as the lines do; before recording they look alike.
+    @Test func pointsAwayFromTheAimStepBackWhileRecording() throws {
+        let renderer = try makeRenderer()
+        renderer.setAnimatesWave(false)
+        let near: SIMD3<Float> = [1, 0, -2]
+        let away: SIMD3<Float> = [-1, 0, -2]  // as far from the camera, 2 m from the aim
+        add(renderer, [near, away], observations: [12, 12], at: 0)
+        renderer.setAim(near)
+        let before = try render(renderer, at: 1)
+        let gap = Int(before.red(near: Self.pixel(of: near))) - Int(before.red(near: Self.pixel(of: away)))
+        #expect(abs(gap) < 6, "\(gap)")
+        renderer.setRecording(true)
+        let frame = try run(renderer, from: 1, seconds: 1)
+        #expect(Int(frame.red(near: Self.pixel(of: near))) > Int(frame.red(near: Self.pixel(of: away))) + 30)
+    }
+
     /// Two equal points, one where the wave front is and one it hasn't reached.
     func waveFrame(animates: Bool) throws -> (Frame, reached: (x: Int, y: Int), ahead: (x: Int, y: Int)) {
         let renderer = try makeRenderer()
