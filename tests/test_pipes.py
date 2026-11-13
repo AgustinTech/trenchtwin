@@ -1,5 +1,6 @@
 """Utility (pipe) detection regressions on noisy scans."""
 
+import itertools
 import math
 
 import numpy as np
@@ -19,7 +20,7 @@ from trenchtwin.core._legacy.pipes import (
     _share_out,
     detect_pipes,
 )
-from trenchtwin.core._pipeline import _clearance
+from trenchtwin.core._pipeline import _clearance, _one_pipe
 from trenchtwin.model import Status, Utility
 from trenchtwin.synthetic import generate_trench
 
@@ -721,6 +722,43 @@ def test_clearance_is_the_gap_where_two_pipes_come_closest():
     # runs that do not overlap along their axes: the gap between their ends
     ahead = _utility((5.0, -0.30, 0.08), (1.0, 0.0, 0.0), DN160, 2.0)
     assert _clearance(along, ahead) == pytest.approx(1.0 - 2 * DN160, abs=1e-9)
+
+
+def test_runs_of_one_bending_pipe_are_one_pipe_and_pipes_beside_or_across_are_not():
+    bend = math.radians(3.0)
+    first = _utility((-0.85, 0.0, 0.1), (1.0, 0.0, 0.0), DN110, 1.7)
+    second = _utility(
+        (0.85 * math.cos(bend), 0.01 + 0.85 * math.sin(bend), 0.1),
+        (math.cos(bend), math.sin(bend), 0.0),
+        DN110 + 0.002,
+        1.7,
+    )
+    assert _one_pipe(first, second)
+    along = _utility((0.0, -0.30, 0.08), (1.0, 0.0, 0.0), DN160, 6.0)
+    for other in (
+        _utility((0.0, 0.0, 0.335), (0.0, 1.0, 0.0), DN110, 1.1),  # crossing above
+        _utility((0.5, -0.30 + 2 * DN160 + 0.05, 0.08), (1.0, 0.0, 0.0), DN160, 2.0),  # beside
+        _utility((0.0, -0.30, 0.08 + 2 * DN160), (1.0, 0.0, 0.0), DN160, 6.0),  # on top
+    ):
+        assert not _one_pipe(along, other)
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+def test_a_pipe_along_a_trench_curving_in_plan_is_found_as_runs_end_to_end(seed):
+    """A DN200 following a 10 m trench that curves to a 30 m radius in plan strays 0.42 m from
+    the chord; a straight cylinder took 7.2 m of it. Searched in stretches, it comes out as
+    straight runs of its size along the whole trench, and the clearance check does not read
+    the runs as pipes that touch."""
+    cloud, _ = shaped_trench(
+        length=10.0, width=1.2, depth=1.2, curve_radius=30.0, pipes=((0.1, 0.0),), seed=seed
+    )
+    result = analyze(cloud)
+    runs = sorted(result.utilities, key=lambda u: u.station)
+    assert [u.radius for u in runs] == pytest.approx([0.1] * len(runs), abs=0.005)
+    assert sum(u.visible_length for u in runs) > 8.5
+    for a, b in itertools.pairwise(runs):
+        assert b.station - b.visible_length / 2 > a.station + a.visible_length / 2 - 0.05
+    assert [c.id for c in result.qa if c.id.endswith(".clearance")] == []
 
 
 def test_pipe_crossing_above_one_along_the_floor_gives_both_and_their_true_clearance():

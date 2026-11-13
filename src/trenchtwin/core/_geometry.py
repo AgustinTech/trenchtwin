@@ -60,6 +60,11 @@ _MIN_WALL_POINTS = 20
 _MIN_WALL_SPAN = 0.05
 #: Steepest wall batter accepted as a wall (|dv/dh|; 1.5 is ~34 deg from horizontal).
 _MAX_WALL_BATTER = 1.5
+#: Distances (m) from an end wall's face over which the wall band and the floor are counted inside
+#: the trench and beyond the face, and the share of the inside count beyond which they go on past
+#: the face, so that it is no end wall.
+_END_WINDOW = (0.1, 0.5)
+_MAX_BEYOND_END = 0.5
 #: Height bins of the wall band in which the outermost layer is located, and how many of them
 #: must see it for a wall fit.
 _WALL_BINS = 7
@@ -755,6 +760,17 @@ def fit_end_walls(
     Uses the mid-height points strictly between the fitted side walls: in an open trench these
     are end-wall points (pipes and clutter spread along ``u`` and do not form a peak). Each end
     wall is a robust line ``u = a + b h`` evaluated halfway between floor and ground.
+
+    Large pipes can fill that band all along the trench, and then the densest stretch of their
+    surface is the peak: in OpenTrench3D Heating Area 1, pieces of a long trench open at both
+    ends, a 7.03 m trench came out 2.45 m long between two such faces, its pipes cut off with
+    it. Nothing is seen behind an end wall, so a face past which the band holds more than half
+    the points it holds as far inside the trench (:data:`_END_WINDOW`) and the floor (below the
+    band) does too is not one, and there are no end walls. The band alone does not tell: in
+    OpenTrench3D Water Area 3 an end wall was dug back around the pipe entering it, from low on
+    the wall up, and of the 123 end walls of 197 development-area captures whose band went on
+    past the face, the floor went on past 40 (21 of the 24 whose face was mostly pipe surface,
+    19 of the 99 whose face was soil).
     """
     u, v, h = suv[:, 0], suv[:, 1], suv[:, 2]
     inset_l = max(0.03, 3.0 * left.sigma)
@@ -763,6 +779,8 @@ def fit_end_walls(
     band = _wall_band(suv, ground, floor_h0, floor_slope) & between
     clear = max(0.03, 4.0 * ground.sigma)
     full = _wall_band(suv, ground, floor_h0, floor_slope, (0.0, 1.0), clear) & between
+    rel, above, _ = _relative_height(suv, ground, floor_h0, floor_slope)
+    floor = between & (rel < _WALL_FRAC[0]) & (above > -clear)  # below the band
     bin_w = max(0.01, 2.0 * ground.sigma)
     reach = length / 2 + 0.5
     ends: list[float] = []
@@ -773,6 +791,8 @@ def fit_end_walls(
         line = _fit_plane_wall(u, h, band, full, peak, 0.15)
         if line is None or abs(line.b) > _MAX_WALL_BATTER:
             return None
+        if all(_goes_on(side * (u[m] - line.at(h[m]))) for m in (band, floor)):
+            return None
         h_mid = 0.5 * (
             float(_floor_ref(np.array(line.a), floor_h0, floor_slope))
             + float(ground.at(line.a, 0.0))
@@ -781,6 +801,15 @@ def fit_end_walls(
     if ends[1] - ends[0] < 0.15:
         return None
     return ends[0], ends[1]
+
+
+def _goes_on(past: np.ndarray) -> bool:
+    """Whether points at distances ``past`` beyond an end wall's face (negative: in front of
+    it) go on past it: more than half as many lie beyond it as in front (:data:`_END_WINDOW`)."""
+    lo, hi = _END_WINDOW
+    beyond = int(np.count_nonzero((past > lo) & (past < hi)))
+    inside = int(np.count_nonzero((past < -lo) & (past > -hi)))
+    return beyond >= _MIN_WALL_POINTS and beyond > _MAX_BEYOND_END * inside
 
 
 def _fit_one_wall(v: np.ndarray, h: np.ndarray) -> WallLine | None:

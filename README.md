@@ -158,7 +158,9 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   within 3 cm of the ground beside the rims; a vertical step is smoothed over a few decimetres.
 - Every measurement uses one straight axis. A trench that curves in plan is reported when
   its walls bow more than 10 cm off a straight line; its width can then be several
-  centimetres off (9 cm for a 0.37 m trench bowing 57 cm over 9 m).
+  centimetres off (9 cm for a 0.37 m trench bowing 57 cm over 9 m). A pipe that bends along a
+  trench longer than 2 m is reported as straight runs of up to 2 m end to end, one utility each;
+  the clearance check skips runs of one pipe.
 - In a pit about as wide as it is long, the axis is ambiguous, so length and width may be
   swapped. The analysis warns about it, and searches the pipes along both axes, keeping the
   one along which they hold more points.
@@ -166,11 +168,14 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   seed: the ground is fitted without random sampling, and the pipe search keeps the best of four
   random runs, counting only the cylinders that two runs agree on. Over seeds 0–7 each capture finds the same number of runs, and matched points vary
   by under 1%, false positives by at most 330 points. Recall on the three test
-  captures rose from 12% to 26% at 98.6% precision, but one of them still finds nothing, and the
-  analysis takes three to six times as long on them (see [docs/OPENTRENCH3D.md](docs/OPENTRENCH3D.md)).
-  Over all 113 captures of the three test areas, TrenchTwin's utility IoU is 14.6%. A research
-  script that adds a trained point classifier's utility points inside TrenchTwin's pipe search
-  reached 48.3% there (75.7% precision), trained on 197 captures of other areas; it needs RGB,
+  captures rose from 12% to 26% at 98.6% precision, and the analysis takes three to six times as
+  long on them (see [docs/OPENTRENCH3D.md](docs/OPENTRENCH3D.md)). Since the search in stretches
+  for pipes that bend and the end-wall rule, the Heating Area 2 capture finds nothing (a test
+  capture, not inspected): recall on the three is now 12% at 97.1% precision. Over all 113 captures of the three
+  test areas, TrenchTwin's utility IoU is 16.1% (83.0% precision; 14.6% at 87.7% before it). A
+  research script that adds a trained point classifier's utility points inside TrenchTwin's pipe
+  search reached 48.3% there (75.7% precision, with the pipe search before that change), trained on
+  197 captures of other areas; it needs RGB,
   labels no pipe geometry, and is not part of the analysis.
 
 ## Documentation

@@ -11,8 +11,8 @@ import pytest
 from scene_builder import shaped_trench
 from trenchtwin.config import AnalysisConfig
 from trenchtwin.core import _pipeline, analyze
-from trenchtwin.core._geometry import _interp_stations
-from trenchtwin.model import TrenchFrame
+from trenchtwin.core._geometry import GroundModel, WallLine, _interp_stations, fit_end_walls
+from trenchtwin.model import PointCloud, TrenchFrame
 from trenchtwin.synthetic import generate_trench
 
 
@@ -123,6 +123,64 @@ def test_depth_and_volume_with_one_battered_wall_under_a_cross_fall():
     assert geom.depth_mean == pytest.approx(truth["depth"], abs=0.004)
     assert geom.width_top == pytest.approx(truth["width_top"], abs=0.01)
     assert geom.volume == pytest.approx(truth["volume"], rel=0.004)
+
+
+@pytest.mark.parametrize("seed", [0, 3])
+def test_a_trench_the_scan_cuts_off_keeps_its_length_when_pipes_fill_its_mid_height(seed):
+    """Regression: OpenTrench3D Heating Area 1 captures are pieces of a long trench, open at
+    both ends. Two district-heating pipes filled the mid-height band between the side walls
+    all along it, the densest stretch of their points was taken for an end wall, and a
+    7.03 m trench came out 2.45 m long, its pipes cut off with it. Here the detector's
+    footprint measured 5.93-5.99 m and the end walls 1.31-4.62 m."""
+    cloud, _ = shaped_trench(
+        length=8.0,
+        width=1.6,
+        depth=1.5,
+        pipes=((0.2, -0.35), (0.2, 0.35)),
+        density=1500.0,
+        noise=0.005,
+        seed=seed,
+    )
+    x = cloud.xyz[:, 0]
+    result = analyze(PointCloud(xyz=cloud.xyz[np.abs(x - np.median(x)) < 3.0]))
+    assert result.geometry.length == pytest.approx(6.0, abs=0.15)
+    assert [u.visible_length for u in result.utilities] == pytest.approx([6.0, 6.0], abs=0.3)
+
+
+def test_an_end_wall_dug_back_around_the_pipe_entering_it_stays_an_end_wall():
+    """Regression: in OpenTrench3D Water Area 3 (Area_3_Site_16) the end wall was dug back
+    around the pipe that runs into it, from low on the wall up, 0.1-0.5 m behind its face.
+    The mid-height band held 2,176 points there against 417 in front of the face, so the
+    rule for faces the trench goes on past dropped the end walls, and the pipe was lost.
+    No floor lies behind that face (none of 2,174 floor points in front of it)."""
+    rng = np.random.default_rng(4)
+
+    def patch(n, u, v, h):
+        return np.column_stack([rng.uniform(*u, n), rng.uniform(*v, n), rng.uniform(*h, n)])
+
+    dug = (0.3, 1.1)  # heights of the pocket around the pipe (|v| < 0.2)
+    parts = [patch(4500, (-1.5, 1.5), (-0.5, 0.5), (0.0, 0.0))]  # floor
+    for end in (-1.5, 1.5):  # end walls, the +u one dug back around the pipe
+        wall = patch(1500, (end, end), (-0.5, 0.5), (0.0, 1.2))
+        if end > 0:
+            wall = wall[
+                ~((np.abs(wall[:, 1]) < 0.2) & (wall[:, 2] > dug[0]) & (wall[:, 2] < dug[1]))
+            ]
+        parts.append(wall)
+    parts += [  # the pocket: back, sides, bottom, top
+        patch(430, (1.8, 1.8), (-0.2, 0.2), dug),
+        patch(360, (1.5, 1.8), (0.2, 0.2), dug),
+        patch(360, (1.5, 1.8), (-0.2, -0.2), dug),
+        patch(180, (1.5, 1.8), (-0.2, 0.2), (dug[0], dug[0])),
+        patch(180, (1.5, 1.8), (-0.2, 0.2), (dug[1], dug[1])),
+    ]
+    t, phi = rng.uniform(-1.5, 1.5, 1700), rng.uniform(0.0, math.pi, 1700)  # a DN110 on the floor
+    parts.append(np.column_stack([t, 0.055 * np.cos(phi), 0.055 + 0.055 * np.sin(phi)]))
+    suv = np.vstack(parts) + rng.normal(0.0, 0.005, (sum(len(p) for p in parts), 3))
+    ground = GroundModel(h0=1.2, gu=0.0, gv=0.0, sigma=0.005)
+    left, right = WallLine(a=0.5, b=0.0, sigma=0.005, n=900), WallLine(-0.5, 0.0, 0.005, 900)
+    ends = fit_end_walls(suv, ground, 0.0, 0.0, left, right, 3.0)
+    assert ends == pytest.approx((-1.5, 1.5), abs=0.05)
 
 
 def test_station_interpolation_equals_numpy_interp():

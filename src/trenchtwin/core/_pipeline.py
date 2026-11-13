@@ -1306,6 +1306,29 @@ def _clearance(a: Utility, b: Utility) -> float:
     return gap - a.radius - b.radius
 
 
+def _one_pipe(a: Utility, b: Utility) -> bool:
+    """Whether ``a`` and ``b`` are consecutive runs of one pipe, as a pipe that bends along a
+    long trench is reported (straight runs end to end): where they meet, halfway between their
+    nearest ends, their axes lie within the smaller radius of each other, and the radii agree
+    within a quarter of the larger one. Two pipes cannot share an axis, so a gap between such
+    runs is no clearance."""
+    ends = [
+        [u.axis_point + s * 0.5 * u.visible_length * u.direction for s in (-1.0, 1.0)]
+        for u in (a, b)
+    ]
+    ea, eb = min(
+        ((p, q) for p in ends[0] for q in ends[1]), key=lambda e: float(np.linalg.norm(e[0] - e[1]))
+    )
+    at = 0.5 * (ea + eb)
+    on_a, on_b = (
+        u.axis_point + float((at - u.axis_point) @ u.direction) * u.direction for u in (a, b)
+    )
+    return bool(
+        np.linalg.norm(on_a - on_b) < min(a.radius, b.radius)
+        and abs(a.radius - b.radius) < 0.25 * max(a.radius, b.radius)
+    )
+
+
 def _run_qa(
     geom: TrenchGeometry,
     utilities: list[Utility],
@@ -1518,8 +1541,15 @@ def _run_qa(
             "OK" if u.cover >= cfg.min_utility_cover else f"{u.id} cover {u.cover:.2f} m < min.",
         )
 
+    pipe = list(range(len(utilities)))  # runs of one pipe share the index of one of them
     for i, u1 in enumerate(utilities):
-        for u2 in utilities[i + 1 :]:
+        for j, u2 in enumerate(utilities[i + 1 :], start=i + 1):
+            if _one_pipe(u1, u2):
+                pipe = [pipe[i] if k == pipe[j] else k for k in pipe]
+    for i, u1 in enumerate(utilities):
+        for j, u2 in enumerate(utilities[i + 1 :], start=i + 1):
+            if pipe[i] == pipe[j]:
+                continue
             gap = _clearance(u1, u2)
             add(
                 f"utility.{u1.id}-{u2.id}.clearance",

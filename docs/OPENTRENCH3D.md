@@ -31,15 +31,17 @@ The entries below are relative to `OpenTrench3D/OpenTrench3D/` in the Kaggle arc
 
 | Test capture | Utility points | TrenchTwin precision / recall / IoU | CPU baseline precision / recall / IoU | Combined (research) precision / recall / IoU |
 |---|---:|---|---|---|
-| Heating Area 2 | 223,885 | 100.00% / 29.90% / 29.90% | 27.86% / 67.96% / 24.63% | 84.76% / 30.43% / 28.85% |
+| Heating Area 2 | 223,885 | — / 0.00% / 0.00% | 27.86% / 67.96% / 24.63% | 84.76% / 30.43% / 28.85% |
 | Water Area 4 | 125,683 | 97.07% / 45.47% / 44.86% | 25.53% / 50.30% / 20.39% | 94.65% / 78.76% / 75.40% |
 | Water Area 5 | 128,943 | — / 0.00% / 0.00% | 29.48% / 69.67% / 26.13% | 84.36% / 71.88% / 63.43% |
-| Pooled counts | 478,511 | 98.63% / 25.93% / 25.84% | 27.78% / 63.78% / 24.00% | 88.12% / 54.29% / 50.59% |
+| Pooled counts | 478,511 | 97.07% / 11.94% / 11.90% | 27.78% / 63.78% / 24.00% | 88.12% / 54.29% / 50.59% |
 
-TrenchTwin recovered two runs in Heating Area 2 and three in Water Area 4, and found no supported
-run in Water Area 5. Dashes denote undefined precision with zero positive predictions. TrenchTwin
-matched 124,087 utility points with 1,725 false positives, the same at seeds 0–7 to within 24
-points. Before the per-wall geometry engine was merged it recovered one run in Water Area 4 (14,717
+TrenchTwin recovers three runs in Water Area 4 and none in Heating Area 2 or Water Area 5. Dashes
+denote undefined precision with zero positive predictions. TrenchTwin matches 57,150 utility
+points with 1,725 false positives, the same at seeds 0–7. Before the stretch search and the
+end-wall rule (see Missed utility points on the 197 development-area captures) it also recovered
+two runs in Heating Area 2 (66,937 points, 100.00% / 29.90% / 29.90%; pooled 98.63% / 25.93% /
+25.84%), and the combined column, not rerun since, was measured with those labels. Before the per-wall geometry engine was merged it recovered one run in Water Area 4 (14,717
 points, 14 false positives). The merged straight-pipe search rejects a cylinder with a 10 cm or
 wider core that encloses observed points (over 2% of its surface count) and labels only the pipe's
 surface layer. Both rules were set after inspecting Water Areas 1 and 4, so neither capture is held
@@ -108,6 +110,10 @@ utility IoU, pooled over its captures:
 | Test areas, 113 captures | 14.70% | 42.14% | 48.62% |
 | The three test captures above | 25.84% | 50.59% | 47.61% |
 
+These figures, and those of the next paragraphs, were measured with the pipe search before the
+changes under Missed utility points on the 197 development-area captures. TrenchTwin alone now
+reaches 23.06%, 16.24% and 11.90% on the three rows; the combined columns have not been rerun.
+
 On the 113 test-area captures, the combined labels from the larger training set reach 48.3% pooled
 IoU at 75.7% precision and 57.2% recall (Heating Area 2 36.5%, Water Area 4 45.9%, Water Area 5
 63.5%). The three test captures were the exception: there the larger training set scored lower,
@@ -154,6 +160,104 @@ there) is therefore tested over its whole core. The rule changes 7 of the 197 ca
 them in Heating Area 1, and raises the pooled TrenchTwin IoU of the 197 from 17.81% to 22.16%
 (precision 90.21% to 91.05%; Heating Area 1 from 20.50% to 28.57%). The 70% limit rests on that
 one cylinder. None of the 113 test-area captures changed.
+
+### Missed utility points on the 197 development-area captures
+
+The 197 captures hold 42.16 million annotated utility points, of which TrenchTwin found 22.65% at
+91.05% precision. Each missed point was traced through the analysis: is it in the pipe-search
+region, and if so, which check rejected the hypotheses it lay on. Shares of all annotated points:
+
+| Where a missed point is lost | Share |
+|---|---:|
+| Outside the search region: beyond the end walls | 15.1% |
+| Outside it, within the trench's box (not beyond walls or ends, not above ground) | 11.8% |
+| Outside it: beyond the side walls | 5.2% |
+| Outside it: above the ground | 3.4% |
+| On hypotheses whose fit leaves over 20 mm of residuals | 21.7% |
+| In captures where the search along the trench did not run | 3.8% |
+| On hypotheses that fail the support test | 2.8% |
+| On candidate points no hypothesis lay on | 2.7% |
+| On fits the underside test drops | 2.0% |
+| On hypotheses that fail the coverage test | 1.9% |
+| Below the floor cut | 1.8% |
+| On kept fits, but left unlabelled | 1.7% |
+| Each other cause | 1.0% or less |
+
+Two causes were fixed, both in Heating Area 1 first.
+
+**End walls inside the trench.** Long trenches the scan cuts off at both ends came out short,
+between two end walls inside them: `Area_1_Site_2_part_2` (7.03 m) as 2.45 m,
+`Area_1_Site_8_part_2` (5.13 m) as 1.79 m, `Area_1_Site_6_part_5` (7.61 m) as 2.01 m, their pipes
+cut off with them. An end wall is the densest bin of mid-height points between the side walls;
+large pipes fill that band all along the trench, and the densest stretch of their surface was
+taken for a wall. Nothing is seen behind an end wall, so a face past which the band holds more
+than half the points it holds as far inside the trench (0.1–0.5 m either side), and the floor
+below the band does too, is no end wall, and the trench keeps the length of its depression. The
+band alone does not tell: in `Water_Area_3/Area_3_Site_16` the end wall was dug back around the
+pipe entering it, from low on the wall up (2,176 band points behind its face, 417 in front, and no
+floor behind it), and the pipe was lost with the end walls. Of the 463 end-wall fits on the 197
+captures, the band went on past 123: 24 faces of mostly pipe surface and 99 of mostly soil. The
+floor went on past 21 of the 24 and 19 of the 99; the band-only rule had dropped all 123. The
+threshold of one half was set before the first census and kept for the floor. The rule alone
+lowers the pooled IoU: over the whole length, the district-heating pipes of these trenches bend,
+and a straight cylinder through one leaves 23–35 mm of residuals.
+
+**Pipes that bend.** A pipe bent to a 10 m radius strays 5 cm from a straight line over 2 m, so a
+trench longer than 2 m is also searched in equal stretches of at most 2 m. A piece must cover
+half its stretch (a quarter let 0.5 m fragments through as pipes in two synthetic tests) and show
+its crown and flanks at several stations, as a short run crossing the trench must; it keeps the
+20 mm residual limit of a run along the trench, since the bend is what it must absorb. Pieces that
+clash with a cylinder fitted over the whole trench replace it when they put 10% more points within
+the inlier band; the others are kept beside it. The searches for pipes crossing the trench stay
+whole: a crossing run must be seen over 80% of the wall-to-wall width, which no piece is. A pipe
+that bends is reported as straight runs end to end, one utility each, and the clearance check
+skips runs of one pipe (where they meet, their axes lie within the smaller radius of each other,
+and their radii agree within 25%). In a synthetic 10 m trench curving to a 30 m radius, a DN200
+came out as six runs totalling 9.1 m, where one straight cylinder had taken 7.2 m of it.
+
+| 197 development-area captures | Pooled IoU | Precision | Recall | Mean over areas |
+|---|---:|---:|---:|---:|
+| Before | 22.16% | 91.05% | 22.65% | 18.56% |
+| Stretch search alone | 25.18% | 90.35% | 25.88% | 21.01% |
+| End-wall rule alone | 21.60% | 91.99% | 22.01% | 18.11% |
+| Both | 29.44% | 91.67% | 30.25% | 23.06% |
+
+By area, utility IoU went from 28.57% to 39.51% in Heating Area 1, 18.93% to 19.87% in Water Area
+1, 14.76% to 15.53% in Water Area 2 and 11.98% to 17.35% in Water Area 3 (precision 95.1% to 94.0%,
+81.0% to 84.9%, 83.0% to 81.1%, 86.5% to 89.5%). 44 captures changed: 40 gained 3.32 million
+utility points, 3 lost 116,440 (in `Area_1_Site_3_part_2`, `Area_1_Site_11` and `Area_1_Site_65`
+the floor goes on past a face, and the search over the longer trench finds less), and false
+positives rose by 219,717. These were chosen on the 197, the first four with the band-only
+end-wall rule:
+
+- The band-only end-wall rule: 29.32% at 91.60% precision, 73 captures changed.
+- Requiring a piece to be continued by one in a neighbouring stretch: 26.16% at 92.47% precision.
+  It dropped real pipes seen in one stretch only, such as the one credible piece of four in
+  `Area_1_Site_6_part_5` (a 0.38 m pipe over 1.9 m).
+- Without the half-stretch span: 29.32% at 91.28% precision.
+- In a first version, which searched the stretches only among the points the whole-trench fits
+  left: 29.47% at 91.19% precision; without the station support 29.13% at 90.09%, and with the
+  stricter 17 mm residual limit of a crossing run 26.68% at 91.55%.
+
+The 113 test-area captures were scored once with the band-only end-wall rule: pooled IoU 14.61% to
+15.48%, precision 87.71% to 82.62%, 33 captures changed. The development-area losses were traced
+after that (above), the floor condition was added on their evidence, and the test areas were
+scored once more, with the rule as it stands:
+
+| 113 test-area captures | Pooled IoU | Precision | Recall | Mean over areas |
+|---|---:|---:|---:|---:|
+| Before | 14.61% | 87.71% | 14.91% | 14.70% |
+| End-wall rule and stretch search | 16.13% | 83.02% | 16.68% | 16.24% |
+
+By area, utility IoU went from 13.87% to 17.13% in Heating Area 2, 12.03% to 12.76% in Water Area
+4 and 18.21% to 18.82% in Water Area 5. 18 captures changed: 12 gained 450,894 utility points, 3
+lost 146,438, and false positives rose by 227,893, so precision fell by 4.7 points where it rose
+on the development areas. One of the three, `Area_2_Site_1_part_1`, the Heating Area 2 test
+capture of the results table, lost all its 66,937 points. The test captures were not inspected.
+The combined columns of the tables above were measured with the pipe search before these changes
+and have not been rerun. On the ARM64 Mac the median analysis time over nine runs is now 840,
+2,591 and 792 ms on the three test captures and 1,553, 2,623, 807 and 1,135 ms on the four
+development captures (Heating Area 1, Water Areas 1–3).
 
 ### Ground and pipe search
 
@@ -213,12 +317,15 @@ runs (in brackets: seeds at which anything was found). "First change" is evaluat
 | Water Area 2 (dev) | 98.69% / 11.77% | 98.68% / 11.83% | 98.85% / 11.75% | 98.69% / 11.77% (8) | 98.85% / 11.75% (8) |
 | Water Area 3 (dev) | 94.56% / 31.22% | 94.59% / 31.32% | 95.20% / 31.12% | 94.51% / 23.41% (6) | 94.78% / 31.17% (8) |
 | Development pooled | 95.40% / 3.32% | 88.84% / 29.06% | 99.30% / 35.05% | 96.54% / 14.51% | 99.27% / 35.05% |
-| Heating Area 2 (test) | — / 0.00% | stops: no trench | 100.00% / 29.90% | — / 0.00% (0) | 100.00% / 29.90% (8) |
+| Heating Area 2 (test) | — / 0.00% | stops: no trench | — / 0.00% | — / 0.00% (0) | — / 0.00% (0) |
 | Water Area 4 (test) | 98.62% / 44.17% | 98.44% / 44.91% | 97.07% / 45.47% | 98.63% / 42.67% (8) | 97.07% / 45.47% (8) |
 | Water Area 5 (test) | — / 0.00% | — / 0.00% | — / 0.00% | 92.36% / 2.13% (4) | — / 0.00% (0) |
-| Test pooled | 98.62% / 11.60% | 98.44% / 11.80% | 98.63% / 25.93% | 98.30% / 11.78% | 98.63% / 25.93% |
+| Test pooled | 98.62% / 11.60% | 98.44% / 11.80% | 97.07% / 11.94% | 98.30% / 11.78% | 97.07% / 11.94% |
 
-Over seeds 0–7 every capture now finds the same number of runs at every seed. Matched utility
+Heating Area 2 lost its two runs with the stretch search and the end-wall rule (see Missed utility
+points on the 197 development-area captures); before them it read 100.00% / 29.90% at every seed,
+and the test pooled 98.63% / 25.93%. Over seeds 0–7 every capture now finds the same number of
+runs at every seed. Matched utility
 points vary by at most 0.6% (Water Area 3: 37,603–37,809); false positives vary most in Water Area 3
 (1,899–2,228), Heating Area 1 (778–923) and Water Area 1 (656–709), and not at all in Water
 Areas 2 and 4 and Heating Area 2. Not every capture gained. Water Area 2 matched 20 points fewer (9,919). Water Area 4 has
