@@ -69,6 +69,15 @@ On the development captures, each one scored by a baseline trained on the other 
 | Water Area 3 | 95.20% / 31.12% / 30.64% | 80.62% / 83.75% / 69.71% |
 | Pooled | 99.30% / 35.05% / 34.97% | 90.57% / 46.25% / 44.12% |
 
+Trained with seeds 42, 7 and 1, the baseline gave a pooled development IoU of 43.94–44.12%, and
+each capture stayed within 1 point. Three variants were measured the same way and dropped:
+
+| Variant | Pooled development IoU | Why dropped |
+|---|---|---|
+| 100,000 training samples per class and capture instead of 25,000 | 43.29–43.44% (2 seeds) | lower in Water Areas 1 and 3 |
+| Height above TrenchTwin's floor line as an extra feature | 42.07–42.42% (3 seeds) | precision 95.6–95.8%, but Water Area 1 lost 14 points: its utility lies 1.2 m above the floor |
+| Added clusters (5 cm links) spanning under 0.5 m left out | 44.00% | mostly false in all three water captures, but they also held true points: IoU unchanged |
+
 The rule (probability 0.5, 3 cm, the search along the trench) was fixed before the test captures
 were scored with it, once, by a baseline trained on all four development captures (the script then
 reproduced the same counts): the right-hand column of the results table. It doubles the pooled IoU and finds the utility of Water Area 5, at
