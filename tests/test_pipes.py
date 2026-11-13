@@ -930,3 +930,26 @@ def test_a_circle_around_material_is_not_proposed():
 
     assert proposes_it(rim)
     assert not proposes_it(np.vstack([rim, core]))
+
+
+@pytest.mark.parametrize(("crown_depth", "found"), [(0.12, 0), (0.55, 1)])
+def test_a_run_along_the_rim_against_a_side_wall_is_not_a_pipe(crown_depth, found):
+    """Regression: on the OpenTrench3D development captures 8 runs lay along the trench with
+    their crown 0.05-0.19 m below the ground (one above it) and their surface within 5 cm of a
+    side wall: bulges of the wall just below the rim, 143,451 false utility points and none
+    true. No pipe of the 197 captures lies there: the shallowest within 8 cm of a wall has its
+    crown 0.32 m down. A pipe as shallow against the wall is taken for the rim's edge too."""
+    radius = 0.05
+    cloud, _ = generate_trench(
+        length=6.0,
+        width=1.2,
+        depth=1.4,
+        pipes=[{"radius": radius, "offset": 0.6 - radius - 0.03, "z": -crown_depth - radius}],
+        density=1500.0,
+        yaw_deg=25.0,
+        seed=3,
+    )
+    utilities = analyze(cloud).utilities
+    assert len(utilities) == found
+    if found:
+        assert utilities[0].cover == pytest.approx(crown_depth, abs=0.02)

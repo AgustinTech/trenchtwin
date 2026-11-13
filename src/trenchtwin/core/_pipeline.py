@@ -98,6 +98,10 @@ _CROSSING_MIN_SPAN = 0.8  # fraction of the wall-to-wall run a crossing pipe mus
 _HALO_M = 0.10  # m, the space above a crossing run beside its surface
 _CROSSING_MAX_HALO = 0.25  # points there, as a fraction of the surface count, that reject it
 _STEEP_ALONG_DEG = 30.0  # along-axis runs this steep or more are tested for crowding too
+#: A cylinder whose crown lies less than this below the ground (m) and whose surface lies less
+#: than _RIM_GAP from a side wall, or behind it, is the trench's rim (see :func:`_at_the_rim`)
+_RIM_COVER = 0.25
+_RIM_GAP = 0.08  # m
 #: Largest share of a fitted cylinder's surface count observed inside it (an earth bank or a
 #: floor-wall corner fitted as a large pipe encloses material; a pipe is hollow to the scanner)
 _MAX_ENCLOSED = 0.02
@@ -865,7 +869,25 @@ def _detect_utilities(
         pipes += _crossing_pipes(
             xyz, suv, in_trench, pipes, det, left, right, config, shape, side * _DIAGONAL_DEG
         )
+    pipes = [pipe for pipe in pipes if not _at_the_rim(pipe, frame, left, right, det.surface)]
     return _utilities_from_pipes(pipes, frame, length, det.surface)
+
+
+def _at_the_rim(
+    pipe: LegacyPipe, frame: TrenchFrame, left: WallLine, right: WallLine, ground: GroundSurface
+) -> bool:
+    """True for a cylinder fitted to the rim of the trench rather than to a pipe: its crown less
+    than :data:`_RIM_COVER` below the ground and its surface less than :data:`_RIM_GAP` from a
+    side wall, or behind it. On the 197 OpenTrench3D development captures 8 runs lay there
+    (crowns 0.05-0.19 m down, one above the ground, surfaces within 5 cm of the wall), on bulges
+    of the wall just below the rim, and no pipe did; the shallowest pipe within 8 cm of a wall
+    has its crown 0.32 m down."""
+    mid = np.asarray(pipe.axis_point, dtype=np.float64)
+    radius = float(pipe.radius)
+    if float(ground.z_at(mid[0], mid[1])) - (float(mid[2]) + radius) >= _RIM_COVER:
+        return False
+    _, v, h = frame.to_frame(mid.reshape(1, 3))[0]
+    return min(float(left.at(h)) - v, v - float(right.at(h))) - radius < _RIM_GAP
 
 
 def _crossing_pipes(

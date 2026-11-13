@@ -112,7 +112,7 @@ utility IoU, pooled over its captures:
 
 These figures, and those of the next paragraphs, were measured with the pipe search before the
 changes under Missed utility points on the 197 development-area captures. TrenchTwin alone now
-reaches 23.09%, 16.30% and 11.90% on the three rows; the combined columns have not been rerun.
+reaches 23.27%, 16.31% and 11.90% on the three rows; the combined columns have not been rerun.
 
 On the 113 test-area captures, the combined labels from the larger training set reach 48.3% pooled
 IoU at 75.7% precision and 57.2% recall (Heating Area 2 36.5%, Water Area 4 45.9%, Water Area 5
@@ -284,21 +284,36 @@ it from oblique views, and where a pipe sinks into its bedding the soil meets it
 both lie in the pipe's surface layer. (The synthetic generator hides everything below a pipe's
 outline, so its scenes never hold that floor.) The floor layer, the fitted floor within its noise
 band of at least 3 cm, now stays floor beside a pipe. On the 197 captures it held 27.5% of the
-false utility points and 0.5% of the true ones, the pipes' own surface that close to the floor:
+false utility points and 0.5% of the true ones, the pipes' own surface that close to the floor.
 
-| Floor layer kept as floor | Pooled IoU | Precision | Recall | Mean over areas |
+**Runs along the rim.** 8 of the 24 runs mostly on excavation lay along the trench with their
+crown 0.05–0.19 m below the ground (one above it) and their surface within 5 cm of a side wall:
+in cross-sections, bulges of the wall just below the rim. No pipe of the 197 captures lies there:
+the shallowest within 8 cm of a wall has its crown 0.32 m down, while two pipes 0.14–0.16 m down
+lie mid-trench in `Heating_Area_1/Area_1_Site_3_part_3`. A cylinder whose crown lies less than
+0.25 m below the ground and whose surface lies less than 8 cm from a side wall, or behind it, is
+now dropped as the rim; on the runs found before, crown limits from 0.20 to 0.30 m and wall
+distances from 6 to 10 cm select the same 8 runs. A pipe that shallow against a wall would be
+dropped too. The rule also dropped five rim runs during the search in `Area_1_Site_3_part_3`,
+whose two pipes then gained 68,363 matched points.
+
+| Captures and rules | Pooled IoU | Precision | Recall | Mean over areas |
 |---|---:|---:|---:|---:|
-| 197 development-area captures, before | 29.44% | 91.67% | 30.25% | 23.06% |
-| 197 development-area captures, after | 29.51% | 93.80% | 30.10% | 23.09% |
-| 113 test-area captures, before | 16.13% | 83.02% | 16.68% | 16.24% |
-| 113 test-area captures, after (scored once) | 16.19% | 84.83% | 16.67% | 16.30% |
+| 197 development-area captures, before both rules | 29.44% | 91.67% | 30.25% | 23.06% |
+| … with the floor layer kept as floor | 29.51% | 93.80% | 30.10% | 23.09% |
+| … and the rim rule | 29.77% | 94.81% | 30.26% | 23.27% |
+| 113 test-area captures, before both rules | 16.13% | 83.02% | 16.68% | 16.24% |
+| … with the floor layer kept as floor (scored once) | 16.19% | 84.83% | 16.67% | 16.30% |
+| … and the rim rule (scored once) | 16.20% | 85.11% | 16.67% | 16.31% |
 
-On the development areas precision rose from 93.97% to 96.43% in Heating Area 1, 84.89% to 86.87%
+With the floor layer kept as floor, on the development areas precision rose from 93.97% to 96.43% in Heating Area 1, 84.89% to 86.87%
 in Water Area 1, 81.11% to 83.57% in Water Area 2 and 89.50% to 89.94% in Water Area 3. 27
 captures changed and 6 lost IoU, most `Water_Area_2/Area_2_Site_21` (15.09% to 9.33%): the axis of
 its 12 cm pipe lies 3 cm above the fitted floor, so its flanks lie in the floor layer. On the test
 areas 15 captures changed (74,012 fewer false positives, 469 fewer matched points), none lost
-IoU, and the three captures of the results table are unchanged.
+IoU, and the three captures of the results table are unchanged. The rim rule changed 10
+development captures (140,685 fewer false positives, 68,919 more matched points) and 2 test
+captures (11,028 fewer false positives); none lost IoU.
 
 ### Ground and pipe search
 
