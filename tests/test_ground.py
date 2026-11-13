@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -13,6 +14,7 @@ from trenchtwin.config import AnalysisConfig
 from trenchtwin.core import analyze
 from trenchtwin.core._geometry import GroundModel
 from trenchtwin.core._ground import GroundSurface, envelope_ground, fit_ground
+from trenchtwin.core._legacy import trench as trench_module
 from trenchtwin.core._legacy.models import PointCloud as LegacyCloud
 from trenchtwin.core._legacy.trench import _detect_trench, detect_trench
 from trenchtwin.model import Plane, TrenchFrame
@@ -225,3 +227,19 @@ def test_a_pipe_across_a_small_pit_does_not_collapse_its_footprint() -> None:
     cloud = np.concatenate([p, pipe + rng.normal(0.0, 0.004, pipe.shape)])
     trench = detect_trench(LegacyCloud(points=cloud))
     assert sorted([trench.width, trench.length]) == pytest.approx([0.6, 0.8], abs=0.1)
+
+
+def test_a_plane_tilted_under_the_trench_by_the_ring_refit_is_not_kept() -> None:
+    # an OpenTrench3D capture that ends beside one wall: the ground refit on the ring around the
+    # trench saw that side only and came out tilted 48 degrees (a 0.78 x + 0.84 y), under the
+    # floor at the trench centre, against the surface and against the plane ("no trench found:
+    # the depression is too shallow"); the plane that found the depression is kept instead
+    p, floor_z = _trench_cloud(lambda x, y: np.zeros_like(x))
+
+    def tilted(points: np.ndarray, sel: np.ndarray, *, planar: bool) -> tuple[GroundSurface, float]:
+        return GroundSurface(0.78, 0.84, -2.3), 0.05
+
+    with mock.patch.object(trench_module, "fit_ground", tilted):
+        trench = detect_trench(LegacyCloud(points=p))
+    assert trench.floor_z == pytest.approx(floor_z, abs=0.02)
+    assert trench.depth == pytest.approx(1.0, abs=0.03)

@@ -378,7 +378,12 @@ def _detect_trench(cloud: PointCloud, *, planar: bool) -> Trench:
         sel = ring & (np.abs(res) < thr_g)
         if int(sel.sum()) < 200:
             break
-        ground, sigma = fit_ground(p, sel, planar=planar)
+        refit, refit_sigma = fit_ground(p, sel, planar=planar)
+        if planar and float(refit.z_at(*origin_xy)) - floor0 < _MIN_TRENCH_DEPTH_M:
+            # a plane through a ring beside one wall only can tilt under the depression it was
+            # fitted around; this is the last attempt, so the plane that found it is kept
+            break
+        ground, sigma = refit, refit_sigma
     thr_dep = float(np.clip(5.0 * sigma, 0.04, 0.15))
     d = _ground_height(p, ground) - p[:, 2]
     ground_z = float(ground.z_at(origin_xy[0], origin_xy[1]))

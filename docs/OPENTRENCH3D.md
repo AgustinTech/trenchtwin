@@ -96,13 +96,13 @@ Water Area 4, 50 in Water Area 5). The baseline was retrained on the 197 develop
 (`--samples-per-class 4000 --max-depth 0 --min-samples-leaf 2`). Scoring a single capture per area
 proved too noisy to choose by, so both configurations were also scored on every capture: leave
 one development area out (train on the other three, score all its captures), then the test areas
-once, by a model trained on all 197. These evaluations ran in a scratch harness outside the
-repository that reuses `_voxel_features` and `_pipes_and_search_region`. The table gives the mean
-over areas of each area's utility IoU, pooled over its captures:
+once, by a model trained on all 197 (`scripts/opentrench_areas.py`, which reuses the baseline's
+features and TrenchTwin's pipe-search region). The table gives the mean over areas of each area's
+utility IoU, pooled over its captures:
 
 | Evaluation | TrenchTwin | Combined, trained on 4 captures | Combined, trained on 197 captures |
 |---|---:|---:|---:|
-| Development areas, 197 captures (one area left out) | 16.36% | 40.86% | 46.41% |
+| Development areas, 197 captures (one area left out) | 16.46% | 40.96% | 46.51% |
 | Test areas, 113 captures | 14.70% | 42.14% | 48.62% |
 | The three test captures above | 25.84% | 50.59% | 47.61% |
 
@@ -110,13 +110,25 @@ On the 113 test-area captures, the combined labels from the larger training set 
 IoU at 75.7% precision and 57.2% recall (Heating Area 2 36.5%, Water Area 4 45.9%, Water Area 5
 63.5%). The three test captures were the exception: there the larger training set scored lower,
 and that result was obtained first. The configuration was chosen on the development areas before
-the 113 captures were scored, once; seeds 42 and 7 gave 46.41% and 46.38% there. On the development
-areas, 8,000 samples per class (45.97%), 1 or 4 samples per leaf (46.26%, 46.41%) and thresholds
-0.4 or 0.6 (45.99%, 44.68%) did not score higher.
+the 113 captures were scored, once. Before the ground fix below, when one Heating Area 1 capture
+still had no TrenchTwin labels, that choice was made at 46.41%: seed 7 gave 46.38%, and 8,000
+samples per class (45.97%), 1 or 4 samples per leaf (46.26%, 46.41%) and thresholds 0.4 or 0.6
+(45.99%, 44.68%) did not score higher. Run as written in Reproduce, the larger training set gives
+47.71% pooled IoU on the three test captures (its file order samples other voxels).
 
 Scored over all captures, TrenchTwin alone finds much less than on the seven used so far: 14.6% pooled IoU
-over the 113 test-area captures, against 25.8% on the three test captures. One of the 197
-development-area captures stops the analysis with an error.
+over the 113 test-area captures, against 25.8% on the three test captures.
+
+`Heating_Area_1_Finetuning_All/Area_1_Site_2_part_1.ply` stopped the analysis ("no trench found:
+the depression is too shallow"). The scan ends beside one wall, so the ground points on the ring
+around the trench lay on that side only, and the plane refitted to them came out tilted 48
+degrees, under the floor at the trench centre: against the surface and against the plane alone.
+In the plane pass, the last attempt, a refit that would leave the ground less than 10 cm above
+the depression's floor is no longer taken; the plane that found the depression is kept. Rejecting
+every ring that lies beside one wall was tried first and dropped: it changed 14 of the 197
+captures and lowered their pooled TrenchTwin IoU from 17.60% to 16.53%. The kept rule changes only
+that capture (17.81%; 89,304 utility points found, 1,496 false positives) and none of the 113
+test-area captures.
 
 ### Ground and pipe search
 
@@ -129,7 +141,8 @@ bent, V-shaped trench): the plane, the frame and the pipes found changed with th
   them are dropped), fitted without random sampling. The refit on the ground around the trench adds
   a smooth height field on cells of 0.2 m or more where the ground spreads over 1.25 times as much
   about the plane as about the field. If no trench is found against that surface, the detection is
-  repeated against the plane alone.
+  repeated against the plane alone, where a refit that would sink under the depression's floor
+  keeps the plane that found it.
 - The walls refine the footprint of the depression only while they leave it at least 0.15 m wide
   and long. A pipe across the middle of a small synthetic pit, halfway down, had pulled both wall
   lines onto its flanks and left no trench.
@@ -327,6 +340,22 @@ PYTHONPATH="$PWD/$deps:$PWD/src" .venv/bin/python scripts/opentrench_baseline.py
 
 The scored run listed the four development captures first, so this file order samples slightly
 different voxels.
+
+Every capture of each area, with the test areas extracted into `$t` (the second run is the
+four-capture training):
+
+```bash
+t=out/kaggle/test-areas/OpenTrench3D/OpenTrench3D
+areas=(--area H1 "$k"/Heating_Area_1_Finetuning_All/*.ply --area W1 "$k"/Water_Area_1/*.ply
+  --area W2 "$k"/Water_Area_2/*.ply --area W3 "$k"/Water_Area_3/*.ply
+  --test-area H2 "$t"/Heating_Area_2/*.ply --test-area W4 "$t"/Water_Area_4/*.ply
+  --test-area W5 "$t"/Water_Area_5/*.ply --cache out/kaggle/cache)
+PYTHONPATH="$PWD/$deps:$PWD/src" .venv/bin/python scripts/opentrench_areas.py "${areas[@]}"
+PYTHONPATH="$PWD/$deps:$PWD/src" .venv/bin/python scripts/opentrench_areas.py "${areas[@]}" \
+  --train-only "$k"/Heating_Area_1_Finetuning_All/Area_1_Site_2_part_3.ply \
+  "$k"/Water_Area_1/Area_1_Site_01.ply "$k"/Water_Area_2/Area_2_Site_01.ply \
+  "$k"/Water_Area_3/Area_3_Site_02.ply --samples-per-class 25000 --max-depth 16 --min-samples-leaf 8
+```
 
 Score them by passing `combined_<scan>.ply` from that folder as `--opentrench-predictions`.
 Omit `--opentrench-predictions` to score only TrenchTwin. To score another model, pass one
