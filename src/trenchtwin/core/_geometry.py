@@ -1570,8 +1570,9 @@ def classify(
 
     Returns:
         (N,) uint8 :class:`~trenchtwin.model.Label` values. GROUND outside the opening,
-        FLOOR / WALL inside it (the end walls included), UTILITY around each detected pipe,
-        UNCLASSIFIED for anything else (debris, vegetation, points above the ground).
+        FLOOR / WALL inside it (the end walls included), UTILITY around each detected pipe
+        above the floor layer, UNCLASSIFIED for anything else (debris, vegetation, points
+        above the ground).
     """
     u, v, h = suv[:, 0], suv[:, 1], suv[:, 2]
     labels = np.full(len(suv), Label.UNCLASSIFIED, dtype=np.uint8)
@@ -1594,7 +1595,10 @@ def classify(
     )
     labels[in_trench & ~is_floor & near_wall] = Label.WALL
     if pipes:
-        idx = np.flatnonzero(in_plan & below)
+        # The floor layer stays floor where a pipe lies on it or sinks into it: on the
+        # OpenTrench3D development captures it held 27.5 % of the false utility points and
+        # 0.5 % of the true ones (the pipe's own surface that close to the floor).
+        idx = np.flatnonzero(in_plan & below & ~is_floor)
         labels[idx[near_pipes(suv[idx], pipes, floor.sigma, spans, bands)]] = Label.UTILITY
     return labels
 

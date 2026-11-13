@@ -112,7 +112,7 @@ utility IoU, pooled over its captures:
 
 These figures, and those of the next paragraphs, were measured with the pipe search before the
 changes under Missed utility points on the 197 development-area captures. TrenchTwin alone now
-reaches 23.06%, 16.24% and 11.90% on the three rows; the combined columns have not been rerun.
+reaches 23.09%, 16.30% and 11.90% on the three rows; the combined columns have not been rerun.
 
 On the 113 test-area captures, the combined labels from the larger training set reach 48.3% pooled
 IoU at 75.7% precision and 57.2% recall (Heating Area 2 36.5%, Water Area 4 45.9%, Water Area 5
@@ -261,6 +261,44 @@ development captures (Heating Area 1, Water Areas 1–3). On the synthetic bench
 pipes the stretch search adds 29–57% to the analysis time (one run each, before and after on the
 same machine: 316 to 457 ms for the basic scene, 443 to 696 ms for two pipes); the measured
 accuracy is unchanged.
+
+### False utility points on the 197 development-area captures
+
+With the changes above, TrenchTwin labels 12,754,315 reference utility points and 1,158,626
+excavation points as utility on the 197 captures (91.67% precision). Each utility point was
+assigned to the run whose surface it lies nearest:
+
+| Where the false utility points lie | Points | Share |
+|---|---:|---:|
+| Runs mostly on excavation (24 runs, under half their points reference utility) | 485,650 | 41.9% |
+| The floor layer beside or under a run that is a pipe | 282,618 | 24.4% |
+| The wall layer beside such a run | 258,164 | 22.3% |
+| Elsewhere around such a run | 132,194 | 11.4% |
+
+20 of the 24 runs mostly on excavation were found before the stretch search too. 13 of them run
+along the trench more than three radii above the floor with their surface within 6 cm of a side
+wall; so do 3 runs that are pipes, so that shape alone would drop real pipes.
+
+**The floor layer stays floor.** A photogrammetric scan sees the floor right up to a pipe lying on
+it from oblique views, and where a pipe sinks into its bedding the soil meets it at its flanks;
+both lie in the pipe's surface layer. (The synthetic generator hides everything below a pipe's
+outline, so its scenes never hold that floor.) The floor layer, the fitted floor within its noise
+band of at least 3 cm, now stays floor beside a pipe. On the 197 captures it held 27.5% of the
+false utility points and 0.5% of the true ones, the pipes' own surface that close to the floor:
+
+| Floor layer kept as floor | Pooled IoU | Precision | Recall | Mean over areas |
+|---|---:|---:|---:|---:|
+| 197 development-area captures, before | 29.44% | 91.67% | 30.25% | 23.06% |
+| 197 development-area captures, after | 29.51% | 93.80% | 30.10% | 23.09% |
+| 113 test-area captures, before | 16.13% | 83.02% | 16.68% | 16.24% |
+| 113 test-area captures, after (scored once) | 16.19% | 84.83% | 16.67% | 16.30% |
+
+On the development areas precision rose from 93.97% to 96.43% in Heating Area 1, 84.89% to 86.87%
+in Water Area 1, 81.11% to 83.57% in Water Area 2 and 89.50% to 89.94% in Water Area 3. 27
+captures changed and 6 lost IoU, most `Water_Area_2/Area_2_Site_21` (15.09% to 9.33%): the axis of
+its 12 cm pipe lies 3 cm above the fitted floor, so its flanks lie in the floor layer. On the test
+areas 15 captures changed (74,012 fewer false positives, 469 fewer matched points), none lost
+IoU, and the three captures of the results table are unchanged.
 
 ### Ground and pipe search
 
