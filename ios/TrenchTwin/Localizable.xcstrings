@@ -37,6 +37,16 @@
         }
       }
     },
+    "%@ points" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ puntos"
+          }
+        }
+      }
+    },
     "192.168.1.20:8000" : {
       "localizations" : {
         "es" : {
@@ -223,6 +233,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Capacidad usada"
+          }
+        }
+      }
+    },
+    "Capture %@ full" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Captura llena al %@"
           }
         }
       }
@@ -1015,6 +1035,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Comprobaciones de calidad"
+          }
+        }
+      }
+    },
+    "Recording time" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tiempo de grabación"
           }
         }
       }

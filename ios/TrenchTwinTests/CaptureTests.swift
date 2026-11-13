@@ -96,6 +96,50 @@ struct CaptureHapticsTests {
     }
 }
 
+@Suite("Capture controls")
+@MainActor
+struct CaptureControlsTests {
+    /// As in the Camera app, recording leaves only what it needs: the shutter, the time, and a
+    /// way to start over once there is something to lose. Close comes back when it stops.
+    @Test func recordingKeepsOnlyWhatItNeeds() {
+        let recording = CaptureChrome(phase: .recording, pointCount: 12_000)
+        #expect(!recording.showsClose)
+        #expect(recording.showsTimer)
+        #expect(recording.showsStartOver)
+        #expect(recording.showsReadouts)
+
+        let justStarted = CaptureChrome(phase: .recording, pointCount: 0)
+        #expect(!justStarted.showsStartOver)
+        #expect(!justStarted.showsReadouts)
+
+        let ready = CaptureChrome(phase: .ready, pointCount: 0)
+        #expect(ready.showsClose)
+        #expect(!ready.showsTimer)
+        #expect(!ready.showsStartOver)
+        #expect(!ready.showsReadouts)
+
+        let reviewing = CaptureChrome(phase: .reviewing, pointCount: 12_000)
+        #expect(reviewing.showsClose)
+        #expect(!reviewing.showsTimer)
+    }
+
+    /// The ring around the shutter is the room left in the capture: a plain white ring before
+    /// recording, as in the Camera app, then the share used, never past full.
+    @Test func theShutterRingShowsTheRoomUsed() {
+        #expect(ShutterButton.ringProgress(fill: 0.4, isRecording: false) == 1)
+        #expect(ShutterButton.ringProgress(fill: 0.4, isRecording: true) == 0.4)
+        #expect(ShutterButton.ringProgress(fill: 1.7, isRecording: true) == 1)
+        #expect(ShutterButton.ringProgress(fill: -0.2, isRecording: true) == 0)
+        #expect(ShutterButton.ringProgress(fill: .nan, isRecording: true) == 0)
+    }
+
+    /// The recording time reads like the Camera app's, with fixed-width digits so it doesn't jiggle.
+    @Test func theTimerReadsMinutesAndSeconds() {
+        #expect(RecordingTimer.text(seconds: 0) == "00:00")
+        #expect(RecordingTimer.text(seconds: 72) == "01:12")
+    }
+}
+
 @Suite("PLY export")
 struct PLYFileTests {
     /// Default names carry the date, whose "/" and ":" can't go in a file name.
