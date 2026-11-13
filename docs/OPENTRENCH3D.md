@@ -87,6 +87,37 @@ position). The baseline needs RGB and was trained only on these photogrammetry c
 4.0), so nothing is claimed for other scans. The three test captures had already been
 development captures of the guided experiment below, and Water Area 4 informed the enclosure rule.
 
+### More training captures and every capture of each area (research)
+
+The Kaggle archive holds 197 captures of the development areas (Water Areas 1–3 and the
+`Heating_Area_1_Finetuning_All` folder) and 113 of the test areas (21 in Heating Area 2, 42 in
+Water Area 4, 50 in Water Area 5). The baseline was retrained on the 197 development-area captures:
+4,000 voxels per class and capture, trees without a depth limit, at least 2 samples per leaf
+(`--samples-per-class 4000 --max-depth 0 --min-samples-leaf 2`). Scoring a single capture per area
+proved too noisy to choose by, so both configurations were also scored on every capture: leave
+one development area out (train on the other three, score all its captures), then the test areas
+once, by a model trained on all 197. These evaluations ran in a scratch harness outside the
+repository that reuses `_voxel_features` and `_pipes_and_search_region`. The table gives the mean
+over areas of each area's utility IoU, pooled over its captures:
+
+| Evaluation | TrenchTwin | Combined, trained on 4 captures | Combined, trained on 197 captures |
+|---|---:|---:|---:|
+| Development areas, 197 captures (one area left out) | 16.36% | 40.86% | 46.41% |
+| Test areas, 113 captures | 14.70% | 42.14% | 48.62% |
+| The three test captures above | 25.84% | 50.59% | 47.61% |
+
+On the 113 test-area captures, the combined labels from the larger training set reach 48.3% pooled
+IoU at 75.7% precision and 57.2% recall (Heating Area 2 36.5%, Water Area 4 45.9%, Water Area 5
+63.5%). The three test captures were the exception: there the larger training set scored lower,
+and that result was obtained first. The configuration was chosen on the development areas before
+the 113 captures were scored, once; seeds 42 and 7 gave 46.41% and 46.38% there. On the development
+areas, 8,000 samples per class (45.97%), 1 or 4 samples per leaf (46.26%, 46.41%) and thresholds
+0.4 or 0.6 (45.99%, 44.68%) did not score higher.
+
+Scored over all captures, TrenchTwin alone finds much less than on the seven used so far: 14.6% pooled IoU
+over the 113 test-area captures, against 25.8% on the three test captures. One of the 197
+development-area captures stops the analysis with an error.
+
 ### Ground and pipe search
 
 Before these changes the ground was one plane fitted by random sampling, and one random stream
@@ -281,6 +312,21 @@ PYTHONPATH="$PWD/$deps:$PWD/src" .venv/bin/python scripts/opentrench_baseline.py
   --test "$data/Area_2_Site_1_part_1.ply" "$data/Area_4_Site_01.ply" "$data/Area_5_Site_01.ply" \
   --out "$data/predictions-combined"
 ```
+
+With the four development-area folders extracted from the Kaggle archive into `$k` (197 captures,
+the four development captures included), the larger training set is:
+
+```bash
+k=out/kaggle/extracted/OpenTrench3D/OpenTrench3D
+PYTHONPATH="$PWD/$deps:$PWD/src" .venv/bin/python scripts/opentrench_baseline.py --combine \
+  --samples-per-class 4000 --max-depth 0 --min-samples-leaf 2 \
+  --train "$k"/{Water_Area_1,Water_Area_2,Water_Area_3,Heating_Area_1_Finetuning_All}/*.ply \
+  --test "$data/Area_2_Site_1_part_1.ply" "$data/Area_4_Site_01.ply" "$data/Area_5_Site_01.ply" \
+  --out "$data/predictions-combined-197"
+```
+
+The scored run listed the four development captures first, so this file order samples slightly
+different voxels.
 
 Score them by passing `combined_<scan>.ply` from that folder as `--opentrench-predictions`.
 Omit `--opentrench-predictions` to score only TrenchTwin. To score another model, pass one

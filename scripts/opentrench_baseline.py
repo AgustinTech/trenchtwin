@@ -116,6 +116,11 @@ def main() -> None:
         action="store_true",
         help="Also write TrenchTwin's pipes plus the predicted points inside its pipe search",
     )
+    parser.add_argument(
+        "--samples-per-class", type=int, default=25_000, help="Training voxels per class and scan"
+    )
+    parser.add_argument("--max-depth", type=int, default=16, help="Tree depth limit, 0 for none")
+    parser.add_argument("--min-samples-leaf", type=int, default=8)
     args = parser.parse_args()
     if any(train.samefile(test) for train in args.train for test in args.test):
         parser.error("Training and test scans must come from different sites.")
@@ -127,8 +132,8 @@ def main() -> None:
     train_labels = []
     model = ExtraTreesClassifier(
         n_estimators=64,
-        max_depth=16,
-        min_samples_leaf=8,
+        max_depth=args.max_depth or None,
+        min_samples_leaf=args.min_samples_leaf,
         n_jobs=4,
         random_state=SEED,
         class_weight="balanced",
@@ -145,7 +150,9 @@ def main() -> None:
                 (False, classes == 2),
             ):
                 candidates = np.flatnonzero(selected)
-                sample = rng.choice(candidates, min(len(candidates), 25_000), replace=False)
+                sample = rng.choice(
+                    candidates, min(len(candidates), args.samples_per_class), replace=False
+                )
                 train_features.append(features[sample])
                 train_labels.append(np.full(len(sample), is_utility))
         labels = np.concatenate(train_labels)
