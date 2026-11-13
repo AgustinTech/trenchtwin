@@ -164,8 +164,8 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   one along which they hold more points.
 - On the OpenTrench3D photogrammetry captures the pipes found barely change with the random
   seed: the ground is fitted without random sampling, and the pipe search keeps the best of four
-  random runs. Over seeds 0–7 each capture finds the same number of runs, and matched points vary
-  by under 1%, false positives by up to 6,000 points in one capture. Recall on the three test
+  random runs, counting only the cylinders that two runs agree on. Over seeds 0–7 each capture finds the same number of runs, and matched points vary
+  by under 1%, false positives by at most 330 points. Recall on the three test
   captures rose from 12% to 26% at 98.6% precision, but one of them still finds nothing, and the
   analysis takes three to six times as long on them (see [docs/OPENTRENCH3D.md](docs/OPENTRENCH3D.md)).
 

@@ -14,6 +14,7 @@ from trenchtwin.core._legacy.pipes import (
     _lm_cylinder,
     _local_floor,
     _polish,
+    _ransac_circles,
     _residuals,
     _share_out,
     detect_pipes,
@@ -821,3 +822,22 @@ def test_pipe_crossing_at_60_deg_is_not_taken_for_pieces_along_the_trench(scene,
     assert len(pipes) == 1
     assert pipes[0].diameter_mm == pytest.approx(diameter, abs=10.0)
     assert pipes[0].crossing_angle_deg == pytest.approx(60.0, abs=3.0)
+
+
+def test_a_circle_around_material_is_not_proposed():
+    # Seen from outside, a pipe is a hollow shell. A circle whose core holds more points than its
+    # rim (a bank whose profile changes along the trench fills its cross-section) is dropped as
+    # enclosing material later on, so it must not take one of the few hypotheses refined: such
+    # circles crowded out the pipes of OpenTrench3D Heating Area 1 and Water Area 1.
+    rng = np.random.default_rng(0)
+    t = math.pi * rng.random(1500)
+    rim = np.column_stack([0.3 * np.cos(t), 0.4 + 0.3 * np.sin(t)])
+    rad, ang = 0.2 * np.sqrt(rng.random(3000)), 2.0 * math.pi * rng.random(3000)
+    core = np.column_stack([rad * np.cos(ang), 0.4 + rad * np.sin(ang)])
+
+    def proposes_it(q):
+        out = _ransac_circles(q, np.random.default_rng(1), 0.02, 0.8, 0.005)
+        return any(math.hypot(c[0], c[1] - 0.4) < 0.02 and abs(c[2] - 0.3) < 0.02 for c in out)
+
+    assert proposes_it(rim)
+    assert not proposes_it(np.vstack([rim, core]))

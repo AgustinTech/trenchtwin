@@ -64,6 +64,9 @@ bent, V-shaped trench): the plane, the frame and the pipes found changed with th
   lines onto its flanks and left no trench.
 - The pipe search runs on four random streams drawn from the seed, and keeps the run whose cylinders
   explain the candidate points best (the MSAC score of all of them about the nearest cylinder).
+  A cylinder counts only when another stream fits one on most of the same points.
+- A RANSAC circle with more points in its core than on its rim is not refined: a pipe seen from
+  outside is a hollow shell, and such a fit would be dropped later for enclosing material.
 - A cylinder with over 10% of its inliers more than 30° below its equator (and three noise sigmas
   below it) is rejected: a scan from above never sees the underside of a pipe. In Heating Area 1
   and Water Area 3 at the default seed, the runs kept had at most 0.5% of their labelled points
@@ -80,62 +83,69 @@ failed two synthetic pipe tests (two small pipes 5 cm apart at 16 mm noise, and 
 search lost).
 
 All of this was designed and tuned on the development captures (Heating Area 1, Water Areas 1–3).
-The test captures were scored three times, and nothing was changed after the third:
+The test captures were scored four times, and nothing was changed after the fourth:
 
 1. after the first change (the surface ground, still with one random stream): 98.44% precision and
    11.80% recall pooled, with Heating Area 2 stopping with "no trench found: degenerate footprint";
 2. with all the changes above except the footprint check: 97.07% / 11.94%, Heating Area 2 stopping
    again;
 3. with the footprint check, added for that error. The check was found and tested on the synthetic
-   pit; Heating Area 2 was analysed once to see that it no longer stopped before the third scoring.
+   pit; Heating Area 2 was analysed once to see that it no longer stopped before the third scoring;
+4. with the cross-stream check and the core test, designed on Heating Area 1 and Water Area 1
+   (see below): the same counts as the third scoring at every seed of every test capture.
 
 Precision / recall at the default seed, and over seeds 0–7 with the counts summed over the eight
 runs (in brackets: seeds at which anything was found). "First change" is evaluation 1 above.
 
 | Capture | Before, seed 0 | First change, seed 0 | Now, seed 0 | Before, seeds 0–7 | Now, seeds 0–7 |
 |---|---|---|---|---|---|
-| Heating Area 1 (dev) | — / 0.00% | 88.05% / 33.43% | 99.79% / 37.51% | 99.44% / 12.10% (4) | 99.49% / 37.51% (8) |
-| Water Area 1 (dev) | — / 0.00% | — / 0.00% | 98.44% / 32.97% | 88.05% / 29.01% (6) | 98.33% / 32.95% (8) |
+| Heating Area 1 (dev) | — / 0.00% | 88.05% / 33.43% | 99.79% / 37.50% | 99.44% / 12.10% (4) | 99.79% / 37.49% (8) |
+| Water Area 1 (dev) | — / 0.00% | — / 0.00% | 98.44% / 32.97% | 88.05% / 29.01% (6) | 98.40% / 32.96% (8) |
 | Water Area 2 (dev) | 98.69% / 11.77% | 98.68% / 11.83% | 98.85% / 11.75% | 98.69% / 11.77% (8) | 98.85% / 11.75% (8) |
-| Water Area 3 (dev) | 94.56% / 31.22% | 94.59% / 31.32% | 95.20% / 31.12% | 94.51% / 23.41% (6) | 94.75% / 31.17% (8) |
-| Development pooled | 95.40% / 3.32% | 88.84% / 29.06% | 99.30% / 35.06% | 96.54% / 14.51% | 99.01% / 35.06% |
+| Water Area 3 (dev) | 94.56% / 31.22% | 94.59% / 31.32% | 95.20% / 31.12% | 94.51% / 23.41% (6) | 94.78% / 31.17% (8) |
+| Development pooled | 95.40% / 3.32% | 88.84% / 29.06% | 99.30% / 35.05% | 96.54% / 14.51% | 99.27% / 35.05% |
 | Heating Area 2 (test) | — / 0.00% | stops: no trench | 100.00% / 29.90% | — / 0.00% (0) | 100.00% / 29.90% (8) |
 | Water Area 4 (test) | 98.62% / 44.17% | 98.44% / 44.91% | 97.07% / 45.47% | 98.63% / 42.67% (8) | 97.07% / 45.47% (8) |
 | Water Area 5 (test) | — / 0.00% | — / 0.00% | — / 0.00% | 92.36% / 2.13% (4) | — / 0.00% (0) |
 | Test pooled | 98.62% / 11.60% | 98.44% / 11.80% | 98.63% / 25.93% | 98.30% / 11.78% | 98.63% / 25.93% |
 
 Over seeds 0–7 every capture now finds the same number of runs at every seed. Matched utility
-points vary by at most 0.6% (Heating Area 1: 414,283–415,469); false positives vary most in Heating Area 1
-(778–6,852) and Water Area 3 (1,899–2,228), and not at all in Water Areas 2 and 4 and Heating
-Area 2. Not every capture gained. Water Area 2 matched 20 points fewer (9,919). Water Area 4 has
+points vary by at most 0.6% (Water Area 3: 37,603–37,809); false positives vary most in Water Area 3
+(1,899–2,228), Heating Area 1 (778–923) and Water Area 1 (656–709), and not at all in Water
+Areas 2 and 4 and Heating Area 2. Not every capture gained. Water Area 2 matched 20 points fewer (9,919). Water Area 4 has
 twice the false positives (1,725 instead of 778). Water Area 5 no longer finds the run (5,475–5,503
 points) it found at four seeds. At three seeds Water Area 1 matched more before (51,717–62,921
 points, two of them with 15,964 and 22,752 false positives) than the 41,444 it matches now.
 
-Two development results rest on a thin margin. This was traced after the third scoring, with no
-change to the code:
+Two development results rested on a thin margin, and one still does. This was traced on the
+development captures after the third scoring:
 
 - In Heating Area 1 the run at 47° to the axis was found by only 6 of the 16 streams at seeds 0–3.
-  At seeds 4 and 7 the stream that found it fitted 0.171 and 0.169 m (rms 9.3 and 8.8 mm, against
-  0.156 m and 5.4 mm at the other seeds). Those fits carry 6,325 and 4,593 of the false positives.
+  At seeds 4 and 7 the one stream that found it fitted 0.171 and 0.169 m (rms 9.3 and 8.8 mm,
+  against 0.156 m and 5.4 mm at the other seeds), with 6,325 and 4,593 false positives. The six
+  circles refined per extraction were taken by circles through the mixed material of the banks.
+  With the core test it is found by 11 of 16 streams, but two false runs (r 0.11–0.12 m, rms
+  14 mm, 46,418 and 48,735 false positives) then won the best score at seeds 2 and 5. Each was
+  found by one stream only, while every run kept at seeds 0–7 was found by two or more. With both
+  checks, Heating Area 1 keeps its three runs at every seed, with 778–923 false positives.
 - Water Area 1 is fitted in the turned frame. Its floor line there starts from the detector's slope
   along the other axis (−6.1%) and comes out 7 mm lower and 1.7% steeper than where repeated
-  refinement settles from any start (−0.2% to −0.4%). From a level start, the candidates form one blob
-  instead of two, and the six circles refined per extraction are all 0.31–0.72 m circles through
-  mixed material. One run is found then at 2 of seeds 0–7, none at the others; the current line
-  finds two runs at all eight.
+  refinement settles from any start (−0.2% to −0.4%). From a level start the candidates form one
+  blob instead of two, the six circles refined per extraction are all 0.31–0.72 m circles through
+  mixed material, and no run is found at any of seeds 0–7. The current line finds two runs at all
+  eight. This is unresolved.
 - The largest labelled utility in Water Area 1 is about 0.8 m wide and lies 1.2 m above the floor.
   The search fits a 0.17 m cylinder to its crown. 99.6% of that cylinder's rim points are labelled
   utility, but its core holds 5.8% as many points as its rim (also labelled utility). The enclosure
   test (2%) therefore drops it: the object is not a cylinder of that size.
 
-These four changes were measured on the development captures, and none was adopted:
+These changes were measured on the development captures, and none was adopted:
 
 | Change | Effect | Cost |
 |---|---|---|
 | Underside test before a fit removes its points, not after the search | — | Heating Area 1 lost a run (3 to 2, recall 37.5% to 26.0%) |
 | 12 circles refined per extraction instead of 6 | 47° run found by 10 of 16 streams at seeds 0–3 | 25% slower |
-| Circles with more points in their core than on their rim dropped before refinement | 47° run found by 11 of 16 streams; Water Area 1 with a level floor line found at 6 of 8 seeds | Heating Area 1 gained a false run (55,605 and 47,257 false positives at seeds 2 and 5) |
+| The cross-stream check without the core test | the false runs go | Heating Area 1 lost the 47° run at 4 of 8 seeds |
 | The four streams run in threads | — | twice as slow: the fits call back into Python, which holds the interpreter lock |
 
 ### Why annotated runs are missed
@@ -190,9 +200,9 @@ per scan. The searches for pipes crossing the trench (across it and at 45° eith
 nothing new on these scans; before the first of them was added the times were 220, 290 and 136 ms,
 and before the per-wall geometry merge 161, 120 and 90 ms. The CPU baseline took 0.43–0.64 s per
 scan for one run of feature extraction and inference.
-With the changes above the medians over seeds 0–7 were 1,314, 2,384 and 726 ms, against 220, 418
-and 270 ms before, measured the same way; on the development captures 1,203, 2,144, 709 and 997 ms
-against 523, 387, 214 and 333 ms (Heating Area 1, Water Areas 1–3). Most of the rise is the four
+With the changes above the medians over seeds 0–7 were 1,319, 2,435 and 744 ms, against 220, 418
+and 270 ms before, measured the same way; on the development captures 1,442, 2,461, 758 and
+1,091 ms against 523, 387, 214 and 333 ms (Heating Area 1, Water Areas 1–3). Most of the rise is the four
 pipe-search streams; Water Area 1 also runs the search along both axes of its pit.
 The timings exclude reading and writing PLY files.
 

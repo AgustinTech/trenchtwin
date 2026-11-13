@@ -285,7 +285,10 @@ def _ransac_circles(
     beyond ``half_width`` of the axis, or whose sample points lie on its lower half on average
     (a scan from above sees the top of a pipe, never its underside from within). Without this,
     at high noise (when neighbouring pipes merge into one blob) a huge circle through the
-    crowns of two pipes outscores both pipes and fills the hypothesis list.
+    crowns of two pipes outscores both pipes and fills the hypothesis list. Nor is a circle
+    with more points in its core than on its rim kept: seen from outside a pipe is a hollow
+    shell, and :func:`_encloses_material` drops such a fit later on. On OpenTrench3D such
+    circles, through the mixed material of a bank, took the place of the pipes beside it.
     """
     n = len(q)
     if n < 3:
@@ -318,11 +321,15 @@ def _ransac_circles(
         d += dw
         np.sqrt(d, out=d)
         d -= r[keep, None]
+        core = np.count_nonzero(d < -np.maximum(0.3 * r[keep], 2.0 * tol)[:, None], axis=1)
         d *= inv_tol
         d *= d
         np.subtract(1.0, d, out=d)
         np.maximum(d, 0.0, out=d)
         scores[keep] = d.sum(axis=1)
+        enclosing = keep[core > scores[keep]]
+        ok[enclosing] = False
+        scores[enclosing] = -1.0
     out: list[tuple[float, float, float]] = []
     while len(out) < _RANSAC_TOP:
         k = int(np.argmax(scores))
@@ -1004,18 +1011,31 @@ def _search(
     The search (:func:`_search_run`) is run on :data:`_SEARCH_RUNS` random streams drawn from
     ``seed``, and the run whose cylinders explain the candidates best (the MSAC score of all of
     them about the nearest cylinder) is kept. A pipe that one stream misses is then found by
-    another, so the pipes found hardly depend on ``seed``.
+    another, so the pipes found hardly depend on ``seed``. A cylinder counts only when another
+    stream fits one on most of the same points: in OpenTrench3D Heating Area 1 every run kept
+    was found by two streams or more, while the two false runs (46,000-49,000 false positives
+    each) that won a seed's best score were found by one.
     """
     labels, sizes = _blobs(q)
+    runs = [
+        _search_run(q, uu, lim, max_pipes, tol_remove, labels, sizes, np.random.default_rng(st))
+        for st in np.random.SeedSequence(seed).spawn(_SEARCH_RUNS)
+    ]
     best: list[tuple[np.ndarray, np.ndarray]] = []
     best_score = -math.inf
-    for stream in np.random.SeedSequence(seed).spawn(_SEARCH_RUNS):
-        rng = np.random.default_rng(stream)
-        found = _search_run(q, uu, lim, max_pipes, tol_remove, labels, sizes, rng)
-        score = _total_score(found, q, uu, lim.tol_score)
+    for i, found in enumerate(runs):
+        others = [m for j, run in enumerate(runs) if j != i for _, m in run]
+        confirmed = [(x, m) for x, m in found if any(_same_points(m, o) for o in others)]
+        score = _total_score(confirmed, q, uu, lim.tol_score)
         if score > best_score:
-            best, best_score = found, score
+            best, best_score = confirmed, score
     return best
+
+
+def _same_points(a: np.ndarray, b: np.ndarray) -> bool:
+    """Whether two fits share most of the points of the smaller one (member indices)."""
+    shared = np.intersect1d(a, b, assume_unique=True).size
+    return shared > 0 and 2 * shared >= min(a.size, b.size)
 
 
 def _search_run(
