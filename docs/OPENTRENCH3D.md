@@ -43,8 +43,10 @@ points. Before the per-wall geometry engine was merged it recovered one run in W
 points, 14 false positives). The merged straight-pipe search rejects a cylinder with a 10 cm or
 wider core that encloses observed points (over 2% of its surface count) and labels only the pipe's
 surface layer. Both rules were set after inspecting Water Areas 1 and 4, so neither capture is held
-out for them. The CPU baseline matched 305,206 utility points with 793,308 false positives. The CPU
-baseline stays in the research script. It produces candidate points and has no cylinder fitting or
+out for them. Since the enclosure test was scored on every development-area capture (below), it
+counts only the inner half of the radius, unless the cylinder is seen by its crown alone. The CPU
+baseline matched 305,206 utility points with 793,308 false positives. The CPU baseline stays in
+the research script. It produces candidate points and has no cylinder fitting or
 geometry export.
 
 ### Classifier inside the pipe search (research)
@@ -102,7 +104,7 @@ utility IoU, pooled over its captures:
 
 | Evaluation | TrenchTwin | Combined, trained on 4 captures | Combined, trained on 197 captures |
 |---|---:|---:|---:|
-| Development areas, 197 captures (one area left out) | 16.46% | 40.96% | 46.51% |
+| Development areas, 197 captures (one area left out) | 18.56% | 41.90% | 47.29% |
 | Test areas, 113 captures | 14.70% | 42.14% | 48.62% |
 | The three test captures above | 25.84% | 50.59% | 47.61% |
 
@@ -110,11 +112,12 @@ On the 113 test-area captures, the combined labels from the larger training set 
 IoU at 75.7% precision and 57.2% recall (Heating Area 2 36.5%, Water Area 4 45.9%, Water Area 5
 63.5%). The three test captures were the exception: there the larger training set scored lower,
 and that result was obtained first. The configuration was chosen on the development areas before
-the 113 captures were scored, once. Before the ground fix below, when one Heating Area 1 capture
-still had no TrenchTwin labels, that choice was made at 46.41%: seed 7 gave 46.38%, and 8,000
-samples per class (45.97%), 1 or 4 samples per leaf (46.26%, 46.41%) and thresholds 0.4 or 0.6
-(45.99%, 44.68%) did not score higher. Run as written in Reproduce, the larger training set gives
-47.71% pooled IoU on the three test captures (its file order samples other voxels).
+the 113 captures were scored, once. Before the ground fix and the enclosure change below, when one
+Heating Area 1 capture still had no TrenchTwin labels, that choice was made at 46.41%: seed 7 gave
+46.38%, and 8,000 samples per class (45.97%), 1 or 4 samples per leaf (46.26%, 46.41%) and
+thresholds 0.4 or 0.6 (45.99%, 44.68%) did not score higher. Run as written in Reproduce, the
+larger training set gives 47.71% pooled IoU on the three test captures (its file order samples
+other voxels).
 
 Scored over all captures, TrenchTwin alone finds much less than on the seven used so far: 14.6% pooled IoU
 over the 113 test-area captures, against 25.8% on the three test captures.
@@ -129,6 +132,28 @@ every ring that lies beside one wall was tried first and dropped: it changed 14 
 captures and lowered their pooled TrenchTwin IoU from 17.60% to 16.53%. The kept rule changes only
 that capture (17.81%; 89,304 utility points found, 1,496 false positives) and none of the 113
 test-area captures.
+
+On the 197 development-area captures the enclosure test applied to 41 fits in 24 captures and
+dropped 23: 18 on annotated utilities (83,649 utility points on their surfaces) and 5 on other
+surfaces (9,041 points), four of which hold 4–33% of their surface count in the inner half of the
+radius. One of the 18 is a district-heating pipe whose surface lies about 6 cm inside its straight
+fit along half the run. Pooled over the 24 captures:
+
+| Points counted inside the core | TrenchTwin IoU | Precision |
+|---|---:|---:|
+| The whole core, over 2% (before) | 21.04% | 93.8% |
+| The inner half of the radius, over 2% | 38.13% | 94.1% |
+| The inner half of the radius, over 5% | 39.22% | 92.5% |
+| No enclosure test | 39.00% | 89.7% |
+
+The inner half at 2% was kept. It also kept the 0.17 m cylinder on the crown of the Water Area 1
+utility described under Ground and pipe search, whose diameter is wrong: 89% of its surface points
+lie within 30° of its top, against 25–51% on the 18 other fits tested in the eight captures it
+changed and three others. A cylinder seen by its crown alone (over 70% of its surface points
+there) is therefore tested over its whole core. The rule changes 7 of the 197 captures, six of
+them in Heating Area 1, and raises the pooled TrenchTwin IoU of the 197 from 17.81% to 22.16%
+(precision 90.21% to 91.05%; Heating Area 1 from 20.50% to 28.57%). The 70% limit rests on that
+one cylinder. None of the 113 test-area captures changed.
 
 ### Ground and pipe search
 
@@ -221,7 +246,9 @@ development captures after the third scoring:
 - The largest labelled utility in Water Area 1 is about 0.8 m wide and lies 1.2 m above the floor.
   The search fits a 0.17 m cylinder to its crown. 99.6% of that cylinder's rim points are labelled
   utility, but its core holds 5.8% as many points as its rim (also labelled utility). The enclosure
-  test (2%) therefore drops it: the object is not a cylinder of that size.
+  test (2%) therefore drops it: the object is not a cylinder of that size. Nearly all of those
+  points lie in the outer half of the core, and 89% of the rim within 30° of the top: the test now
+  drops it as a cylinder seen by its crown alone.
 
 These changes were measured on the development captures, and none was adopted:
 

@@ -550,6 +550,57 @@ def test_a_cylinder_that_encloses_observed_material_is_not_a_pipe(
     assert _encloses_material(pipe, np.vstack([shell, core]), 0.006) is expected
 
 
+def test_a_pipe_surface_just_inside_its_fit_is_not_material_inside_it() -> None:
+    # An OpenTrench3D district-heating pipe (r 0.181 m over a 2 m run) was dropped: along the
+    # second half of the run its surface lay about 6 cm inside the straight fit (a gentle bend),
+    # 8.6 % of the shell count, all of it annotated pipe. Material fills a cylinder fitted to an
+    # earth bank through its middle; a pipe's own surface stays near its fitted surface.
+    from trenchtwin.core._legacy.models import Pipe
+    from trenchtwin.core._pipeline import _encloses_material
+
+    radius, n = 0.181, 6000
+    rng = np.random.default_rng(2)
+    shell = _shell(radius, n, 0) + rng.normal(0.0, 0.006, (n, 3))
+    bent = _shell(0.12, int(0.086 * n), 1) + rng.normal(0.0, 0.006, (int(0.086 * n), 3))
+    bent[:, 0] = 1.0 + 0.5 * bent[:, 0]  # the second half of the run
+    pipe = Pipe(
+        axis_point=np.array([1.0, 0.0, 0.0]),
+        direction=np.array([1.0, 0.0, 0.0]),
+        radius=radius,
+        start=np.zeros(3),
+        end=np.array([2.0, 0.0, 0.0]),
+    )
+    assert not _encloses_material(pipe, np.vstack([shell, bent]), 0.006)
+
+
+def test_a_cylinder_fitted_to_the_crown_of_a_larger_object_is_not_a_pipe() -> None:
+    # On an OpenTrench3D utility about 0.8 m wide the search fitted a 0.179 m cylinder to its
+    # crown: 89 % of the cylinder's surface count lay within 30 deg of its top, and the object's
+    # flanks crossed its core (7.2 % of that count, nearly all between the core edge and half the
+    # radius). Seen by its crown alone, the cylinder does not show its size.
+    from trenchtwin.core._legacy.models import Pipe
+    from trenchtwin.core._pipeline import _encloses_material
+
+    radius, n, inside = 0.179, 1400, 100
+    rng = np.random.default_rng(3)
+    angle = rng.uniform(-math.pi / 6, math.pi / 6, n)
+    crown = np.column_stack(
+        [rng.uniform(0.0, 2.0, n), radius * np.sin(angle), radius * np.cos(angle)]
+    )
+    angle = rng.choice([-1.0, 1.0], inside) * rng.uniform(math.pi / 6, math.pi / 3, inside)
+    flanks = 0.65 * radius * np.column_stack([np.zeros(inside), np.sin(angle), np.cos(angle)])
+    flanks[:, 0] = rng.uniform(0.0, 2.0, inside)
+    points = np.vstack([crown, flanks]) + rng.normal(0.0, 0.006, (n + inside, 3))
+    pipe = Pipe(
+        axis_point=np.array([1.0, 0.0, 0.0]),
+        direction=np.array([1.0, 0.0, 0.0]),
+        radius=radius,
+        start=np.zeros(3),
+        end=np.array([2.0, 0.0, 0.0]),
+    )
+    assert _encloses_material(pipe, points, 0.006)
+
+
 def test_utility_labels_cover_the_pipe_surface_not_material_inside_or_against_it() -> None:
     # Labels were a disk of radius + 2 cm or more around the axis: soil against a pipe and
     # stray points inside it counted as the pipe (OpenTrench3D: 91-94 % label precision,

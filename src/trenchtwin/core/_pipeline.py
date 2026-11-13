@@ -105,6 +105,14 @@ _MAX_ENCLOSED = 0.02
 #: straight model departs from a pipe that bends with the floor or enters a wall obliquely by
 #: a few centimetres, and those departures must not reach the core
 _MIN_ENCLOSED_CORE = 0.10
+#: ... counting only the points this close to the axis (fraction of the radius): material fills
+#: a cylinder fitted to a bank through its middle, while a pipe's own surface that bends away
+#: from the straight model stays near the model's surface
+_ENCLOSED_DEPTH = 0.5
+#: ... unless more than this share of the surface count lies within 30 deg of the top: a
+#: cylinder seen by its crown alone does not show its size, and a larger object it was fitted
+#: to crosses its core with its own flanks
+_MAX_CROWN_SHARE = 0.7
 # m, largest bow shared by both walls before the straight axis is flagged
 _STRAIGHT_AXIS_TOL_M = 0.10
 #: Largest share of the trench opening seen covered at ground level before the scan is taken
@@ -674,10 +682,17 @@ def _encloses_material(pipe: LegacyPipe, xyz: np.ndarray, noise: float) -> bool:
 
     Seen from outside, a pipe is a hollow shell. On OpenTrench3D scans, large cylinders fitted
     to earth banks enclosed 5-34 % of their shell count in points; every pipe of the synthetic
-    benchmark and every annotated pipe fit under 0.1 %. A pipe whose inner core is narrower
-    than :data:`_MIN_ENCLOSED_CORE` is not tested: a DN110-160 that bends with a wavy floor, or
+    benchmark fit under 0.1 %. A pipe whose inner core is narrower than
+    :data:`_MIN_ENCLOSED_CORE` is not tested: a DN110-160 that bends with a wavy floor, or
     crosses the trench at 17-30 deg into the walls, left 3-31 % of its count inside its
-    straight model.
+    straight model. Only points within :data:`_ENCLOSED_DEPTH` of the radius count, unless the
+    cylinder is seen by its crown alone (:data:`_MAX_CROWN_SHARE`): on 197 OpenTrench3D
+    development-area captures, counting the whole core dropped 18 fits on annotated utilities
+    (a district-heating pipe whose surface lay 6 cm inside its straight fit along half the run
+    held 8.6 % there) against 5 on other surfaces, four of which still hold 4-33 % in the
+    middle. One of the 18 was a 0.179 m cylinder on the crown of a utility about 0.8 m wide,
+    with 89 % of its surface count within 30 deg of its top; the 18 other fits tested in
+    eleven of those captures held 25-51 % there.
     """
     radius = float(pipe.radius)
     inner = radius - max(0.3 * radius, 3.0 * noise)
@@ -696,9 +711,16 @@ def _encloses_material(pipe: LegacyPipe, xyz: np.ndarray, noise: float) -> bool:
     along = rel @ direction
     radial = np.sqrt(np.maximum(np.einsum("ij,ij->i", rel, rel) - along * along, 0.0))
     run = (along >= 0.0) & (along <= length)
-    shell = int(np.count_nonzero(run & (np.abs(radial - radius) < band)))
-    inside = int(np.count_nonzero(run & (radial < inner)))
-    return inside > _MAX_ENCLOSED * max(shell, 1)
+    on_shell = run & (np.abs(radial - radius) < band)
+    shell = int(np.count_nonzero(on_shell))
+    limit = _MAX_ENCLOSED * max(shell, 1)
+    if np.count_nonzero(run & (radial < _ENCLOSED_DEPTH * radius)) > limit:
+        return True
+    if np.count_nonzero(run & (radial < inner)) <= limit:
+        return False
+    up = np.array([0.0, 0.0, 1.0]) - direction[2] * direction
+    top = rel[on_shell] @ (up / np.linalg.norm(up)) > radial[on_shell] * math.cos(math.radians(30))
+    return int(np.count_nonzero(top)) > _MAX_CROWN_SHARE * shell
 
 
 def _utilities_from_pipes(
