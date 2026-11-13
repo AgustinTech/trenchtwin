@@ -241,25 +241,38 @@ struct ErrorBanner: View {
     }
 }
 
-/// Stand-in rows while the first list loads, so the screen is never blank.
+/// Stand-in rows while the first list loads, so the screen is never blank. They have the real
+/// rows' shape, and their content breathes so the screen reads as loading rather than frozen;
+/// under Reduce Motion it holds still.
 struct LoadingScansView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dims = false
+
     var body: some View {
         VStack(spacing: Space.m) {
             ForEach(0..<3, id: \.self) { _ in
                 HStack(spacing: Space.l) {
                     RoundedRectangle(cornerRadius: Radius.inner, style: .continuous)
                         .fill(Color(.tertiarySystemFill))
-                        .frame(width: 76, height: 64)
+                        .frame(width: ScanRow.tileSide, height: ScanRow.tileSide)
                     VStack(alignment: .leading, spacing: Space.xs) {
-                        Text(verbatim: "Trench name").font(.headline)
+                        HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                            Text(verbatim: "Trench name").font(.headline)
+                            Spacer(minLength: Space.s)
+                            Text(verbatim: "2 min ago").font(.footnote)
+                        }
                         Text(verbatim: "Depth 1.2 m  Width 0.6 m").font(.subheadline)
                     }
-                    Spacer(minLength: 0)
                 }
+                // The cards stay put; only what stands in for their content breathes.
+                .opacity(dims ? 0.45 : 1)
                 .card(padding: Space.m)
             }
         }
         .redacted(reason: .placeholder)
+        .onChange(of: reduceMotion, initial: true) { _, reduces in
+            withAnimation(reduces ? Motion.fade : Motion.pulse) { dims = !reduces }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Loading trenches")
     }

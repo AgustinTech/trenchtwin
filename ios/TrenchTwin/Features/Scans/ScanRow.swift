@@ -4,6 +4,8 @@ import TrenchTwinKit
 /// One scan in the list: an SF Symbol for where it stands, its name and the headline figures.
 struct ScanRow: View {
     let scan: Scan
+    /// Side of the symbol tile; the loading rows use it too, so nothing jumps when they're replaced.
+    static let tileSide: CGFloat = 56
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -28,7 +30,7 @@ struct ScanRow: View {
                 .foregroundStyle(scan.status == .done ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                 .symbolEffect(.pulse, options: .repeating, isActive: !scan.isFinished)
                 .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
-                .frame(width: 56, height: 56)
+                .frame(width: Self.tileSide, height: Self.tileSide)
                 .background(Color(.tertiarySystemFill), in: .rect(cornerRadius: Radius.inner, style: .continuous))
                 .accessibilityHidden(true)
 

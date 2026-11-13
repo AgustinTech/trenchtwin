@@ -13,8 +13,9 @@ enum Motion {
     static let bouncy = Animation.bouncy(duration: 0.5)
     /// Opacity and colour fades; also the Reduce Motion replacement.
     static let fade = Animation.easeInOut(duration: 0.2)
-    /// A slow, endless pulse for something live or still searching (the recording dot, the
-    /// reticle looking for a surface). Callers switch it off under Reduce Motion.
+    /// A slow, endless pulse for something still searching or loading (the capture reticle
+    /// looking for a surface, the rows standing in while the list loads). Callers switch it off
+    /// under Reduce Motion.
     static let pulse = Animation.easeInOut(duration: 0.9).repeatForever(autoreverses: true)
 
     static func resolved(_ animation: Animation, reduceMotion: Bool) -> Animation {
