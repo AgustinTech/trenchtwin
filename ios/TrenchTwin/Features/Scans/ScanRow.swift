@@ -72,9 +72,9 @@ struct ScanRow: View {
         case .done:
             if let m = scan.metrics {
                 AdaptiveStack(spacing: stacks ? Space.s : Space.l) {
-                    InlineMetric(title: "Depth", value: Fmt.metresText(m.depthMeanM))
-                    InlineMetric(title: "Width", value: Fmt.metresText(m.widthBottomM ?? m.widthTopM ?? 0))
-                    InlineMetric(title: "Length", value: Fmt.metresText(m.lengthM))
+                    InlineMetric(title: "Depth", metres: m.depthMeanM)
+                    InlineMetric(title: "Width", metres: m.widthBottomM ?? m.widthTopM ?? 0)
+                    InlineMetric(title: "Length", metres: m.lengthM)
                 }
                 .padding(.top, 2)
             }

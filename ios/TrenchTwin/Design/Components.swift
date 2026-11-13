@@ -18,11 +18,13 @@ extension View {
     func card(padding: CGFloat = Space.l) -> some View { modifier(CardBackground(padding: padding)) }
 }
 
-/// A large figure with its unit set smaller, Health-app style.
+/// A figure with its unit set smaller and quieter, Health-app style. Measurements read this
+/// way everywhere, from the capture screen to the result: SF Pro Rounded, fixed-width digits.
 struct MetricValue: View {
     let value: String
     let unit: String
     var font: Font = .system(.title, design: .rounded, weight: .semibold)
+    var unitFont: Font = .subheadline.weight(.medium)
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 3) {
@@ -31,7 +33,7 @@ struct MetricValue: View {
                 .monospacedDigit()
                 .contentTransition(.numericText())
             Text(unit)
-                .font(.subheadline.weight(.medium))
+                .font(unitFont)
                 .foregroundStyle(.secondary)
         }
     }
@@ -140,10 +142,10 @@ struct AdaptiveStack<Content: View>: View {
     }
 }
 
-/// Small labelled figure for rows: caption on top, value below.
+/// Small labelled length for rows: caption on top, the figure below in the result's style.
 struct InlineMetric: View {
     let title: LocalizedStringResource
-    let value: String
+    let metres: Double
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
@@ -151,10 +153,12 @@ struct InlineMetric: View {
                 .font(.caption2.weight(.medium))
                 .foregroundStyle(.secondary)
                 .textCase(.uppercase)
-            Text(value)
-                .font(.subheadline.weight(.semibold))
-                .monospacedDigit()
+            MetricValue(
+                value: Fmt.metres(metres), unit: "m", font: .system(.subheadline, design: .rounded, weight: .semibold),
+                unitFont: .caption.weight(.medium))
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(Fmt.metresSpoken(metres))
     }
 }

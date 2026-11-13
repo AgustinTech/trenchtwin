@@ -373,7 +373,7 @@ private struct Reticle: View {
                 .opacity(mode == .searching ? 0 : 1)
             if let distance, mode != .searching {
                 Text(Fmt.metresText(Double(distance)))
-                    .font(.caption.weight(.semibold))
+                    .font(.system(.caption, design: .rounded, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(tint)
                     .contentTransition(.numericText(value: Double(distance)))
@@ -462,14 +462,16 @@ private struct StartMarker: View {
 
 /// What the capture holds so far, compact over the camera like the Camera app's zoom control:
 /// the length along the trench and the points recorded. The room left is the shutter's ring.
+/// Figures in the result's style at HUD size, so the numbers read the same before and after.
 private struct CaptureReadouts: View {
     let status: CaptureStatus
+    private static let figure = Font.system(.subheadline, design: .rounded, weight: .semibold).monospacedDigit()
+    private static let unit = Font.caption.weight(.semibold)
 
     var body: some View {
         HStack(spacing: Space.m) {
             Label {
-                Text(Fmt.metresText(Double(status.length)))
-                    .contentTransition(.numericText())
+                MetricValue(value: Fmt.metres(Double(status.length)), unit: "m", font: Self.figure, unitFont: Self.unit)
             } icon: {
                 Image(systemName: "ruler")
             }
@@ -477,7 +479,8 @@ private struct CaptureReadouts: View {
             .accessibilityLabel("Length")
             .accessibilityValue(Fmt.metresSpoken(Double(status.length)))
 
-            Text("\(status.pointCount.formatted(.number.notation(.compactName))) points")
+            Text("\(Text(status.pointCount.formatted(.number.notation(.compactName))).font(Self.figure).foregroundStyle(.primary)) points")
+                .font(Self.unit)
                 .foregroundStyle(.secondary)
                 .contentTransition(.numericText())
         }
