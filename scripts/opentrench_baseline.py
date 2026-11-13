@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 from time import perf_counter
+from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
@@ -17,6 +18,10 @@ from trenchtwin.model import PointCloud
 VOXEL_M = 0.02
 NEIGHBOURHOODS = (16, 48)
 SEED = 42
+# --combine: classifier points this far above TrenchTwin's floor line, inside its pipe search,
+# join its pipes; a vertex takes the search mask of the analysed point within REGION_REACH_M
+COMBINE_FLOOR_M = 0.03
+REGION_REACH_M = 0.03
 
 
 def _voxel_features(
@@ -63,6 +68,41 @@ def _voxel_features(
     return index, inverse, features
 
 
+def _pipes_and_search_region(cloud: PointCloud) -> tuple[NDArray[np.bool_], NDArray[np.bool_]]:
+    """TrenchTwin's utility vertices, and the vertices its pipe search along the trench covered
+    more than ``COMBINE_FLOOR_M`` above the floor line (none when it ran no such search, as in
+    a bent trench). The search region is internal to the analysis, so it is recorded here."""
+    from unittest import mock
+
+    from trenchtwin.core import _pipeline, analyze
+    from trenchtwin.model import Label
+
+    searched: list[tuple[NDArray[np.float64], Any]] = []
+    search = _pipeline.detect_pipes
+
+    def record(points: Any, trench: Any, *args: Any, **kwargs: Any) -> Any:
+        if not kwargs.get("strict_support") and not searched:
+            searched.append((np.asarray(points.points, dtype=np.float64), trench))
+        return search(points, trench, *args, **kwargs)
+
+    with mock.patch.object(_pipeline, "detect_pipes", record):
+        pipes = analyze(cloud).labels == Label.UTILITY
+    region = np.zeros(len(cloud), dtype=bool)
+    if searched:
+        points, trench = searched[0]
+        distance, nearest = cKDTree(points).query(cloud.xyz, distance_upper_bound=REGION_REACH_M)
+        hit = np.isfinite(distance)
+        region[hit] = np.asarray(trench.mask, dtype=bool)[nearest[hit]]
+        line = np.asarray(trench.centre_line, dtype=np.float64)
+        axis = (line[-1, :2] - line[0, :2]) / np.linalg.norm(line[-1, :2] - line[0, :2])
+        along = (cloud.xyz[:, :2] - line[0, :2]) @ axis
+        across = cloud.xyz[:, :2] - line[0, :2] - np.outer(along, axis)
+        floor = np.interp(along, (line[:, :2] - line[0, :2]) @ axis, line[:, 2])
+        floor += across @ np.asarray(trench.floor_cross, dtype=np.float64)
+        region &= cloud.xyz[:, 2] > floor + COMBINE_FLOOR_M
+    return pipes, region
+
+
 def main() -> None:
     from sklearn.ensemble import ExtraTreesClassifier
     from threadpoolctl import threadpool_limits
@@ -71,6 +111,11 @@ def main() -> None:
     parser.add_argument("--train", type=Path, nargs="+", required=True)
     parser.add_argument("--test", type=Path, nargs="+", required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument(
+        "--combine",
+        action="store_true",
+        help="Also write TrenchTwin's pipes plus the predicted points inside its pipe search",
+    )
     args = parser.parse_args()
     if any(train.samefile(test) for train in args.train for test in args.test):
         parser.error("Training and test scans must come from different sites.")
@@ -119,6 +164,11 @@ def main() -> None:
                 f"{path.name}: features and inference {perf_counter() - started:.3f} s", flush=True
             )
             write_cloud(cloud, args.out / f"pred_{path.name}", labels=labels)
+            if args.combine:
+                pipes, region = _pipes_and_search_region(cloud)
+                combined = pipes | (utility[inverse] & region)
+                labels = np.where(combined, 0, 2).astype(np.uint8)
+                write_cloud(cloud, args.out / f"combined_{path.name}", labels=labels)
 
 
 if __name__ == "__main__":

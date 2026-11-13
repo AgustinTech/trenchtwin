@@ -218,3 +218,27 @@ def test_opentrench_scores_external_predictions_on_the_same_points(tmp_path, cap
         bench.main(args)
     assert exc.value.code == 2
     assert "same vertex coordinates in the same order" in capsys.readouterr().err
+
+
+def test_the_combined_research_labels_cover_the_pipe_search_above_the_floor() -> None:
+    # scripts/opentrench_baseline.py --combine adds classifier points only inside TrenchTwin's
+    # pipe search along the trench, above its floor line: never the ground or the floor
+    import importlib.util
+    from pathlib import Path
+
+    from trenchtwin.core import analyze
+    from trenchtwin.model import Label
+    from trenchtwin.synthetic import LABEL_FLOOR, LABEL_GROUND
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "opentrench_baseline.py"
+    spec = importlib.util.spec_from_file_location("opentrench_baseline", path)
+    assert spec is not None
+    assert spec.loader is not None
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    cloud, labels, _ = generate_trench_labeled(length=4.0, seed=3)  # a DN110 on the floor
+    pipes, region = script._pipes_and_search_region(cloud)
+    assert np.array_equal(pipes, analyze(cloud).labels == Label.UTILITY)
+    assert not region[labels == LABEL_GROUND].any()
+    assert region[labels == LABEL_FLOOR].mean() < 0.01
+    assert region[labels >= LABEL_PIPE_BASE].mean() > 0.5

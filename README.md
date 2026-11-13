@@ -168,6 +168,9 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   by under 1%, false positives by at most 330 points. Recall on the three test
   captures rose from 12% to 26% at 98.6% precision, but one of them still finds nothing, and the
   analysis takes three to six times as long on them (see [docs/OPENTRENCH3D.md](docs/OPENTRENCH3D.md)).
+  A research script that adds a trained point classifier's utility points inside TrenchTwin's pipe
+  search reached 50.6% utility IoU on those captures (88.1% precision), against 25.8%; it needs RGB,
+  labels no pipe geometry, and is not part of the analysis.
 
 ## Documentation
 

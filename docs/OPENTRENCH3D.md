@@ -29,12 +29,12 @@ The entries below are relative to `OpenTrench3D/OpenTrench3D/` in the Kaggle arc
 
 ## Results
 
-| Test capture | Utility points | TrenchTwin precision / recall / IoU | CPU baseline precision / recall / IoU |
-|---|---:|---|---|
-| Heating Area 2 | 223,885 | 100.00% / 29.90% / 29.90% | 27.86% / 67.96% / 24.63% |
-| Water Area 4 | 125,683 | 97.07% / 45.47% / 44.86% | 25.53% / 50.30% / 20.39% |
-| Water Area 5 | 128,943 | — / 0.00% / 0.00% | 29.48% / 69.67% / 26.13% |
-| Pooled counts | 478,511 | 98.63% / 25.93% / 25.84% | 27.78% / 63.78% / 24.00% |
+| Test capture | Utility points | TrenchTwin precision / recall / IoU | CPU baseline precision / recall / IoU | Combined (research) precision / recall / IoU |
+|---|---:|---|---|---|
+| Heating Area 2 | 223,885 | 100.00% / 29.90% / 29.90% | 27.86% / 67.96% / 24.63% | 84.76% / 30.43% / 28.85% |
+| Water Area 4 | 125,683 | 97.07% / 45.47% / 44.86% | 25.53% / 50.30% / 20.39% | 94.65% / 78.76% / 75.40% |
+| Water Area 5 | 128,943 | — / 0.00% / 0.00% | 29.48% / 69.67% / 26.13% | 84.36% / 71.88% / 63.43% |
+| Pooled counts | 478,511 | 98.63% / 25.93% / 25.84% | 27.78% / 63.78% / 24.00% | 88.12% / 54.29% / 50.59% |
 
 TrenchTwin recovered two runs in Heating Area 2 and three in Water Area 4, and found no supported
 run in Water Area 5. Dashes denote undefined precision with zero positive predictions. TrenchTwin
@@ -46,6 +46,37 @@ surface layer. Both rules were set after inspecting Water Areas 1 and 4, so neit
 out for them. The CPU baseline matched 305,206 utility points with 793,308 false positives. The CPU
 baseline stays in the research script. It produces candidate points and has no cylinder fitting or
 geometry export.
+
+### Classifier inside the pipe search (research)
+
+Most annotated utility points in Water Areas 1–3 lie where TrenchTwin searches for pipes (77–91%),
+but only 13–34% of those are found: many annotated objects are flat or massive, not cylinders.
+Restricting the pipe search to the points the CPU baseline predicts as utility changed nothing
+(the same runs, within 0.8% of the matched points). What worked was the other way round: the baseline's
+predicted utility points count as utility where TrenchTwin's pipe search along the trench covers
+them, more than 3 cm above its floor line, added to TrenchTwin's pipes. The walls, the floor, the
+ground and everything beyond the trench stay as TrenchTwin labels them. `--combine` in
+`scripts/opentrench_baseline.py` writes these labels; the analysis itself does not use them.
+
+On the development captures, each one scored by a baseline trained on the other three
+(leave-one-capture-out):
+
+| Development capture | TrenchTwin precision / recall / IoU | Combined precision / recall / IoU |
+|---|---|---|
+| Heating Area 1 | 99.79% / 37.50% / 37.47% | unchanged (a bent trench: no search along it) |
+| Water Area 1 | 98.44% / 32.97% / 32.80% | 89.09% / 72.32% / 66.44% |
+| Water Area 2 | 98.85% / 11.75% / 11.73% | 63.70% / 68.29% / 49.16% |
+| Water Area 3 | 95.20% / 31.12% / 30.64% | 80.62% / 83.75% / 69.71% |
+| Pooled | 99.30% / 35.05% / 34.97% | 90.57% / 46.25% / 44.12% |
+
+The rule (probability 0.5, 3 cm, the search along the trench) was fixed before the test captures
+were scored with it, once, by a baseline trained on all four development captures (the script then
+reproduced the same counts): the right-hand column of the results table. It doubles the pooled IoU and finds the utility of Water Area 5, at
+10 points of precision. In Heating Area 2 it adds 1,194 utility points and 12,254 false positives,
+a lower IoU than TrenchTwin alone. These points carry no pipe geometry (no diameter, cover or
+position). The baseline needs RGB and was trained only on these photogrammetry captures (CC BY-NC
+4.0), so nothing is claimed for other scans. The three test captures had already been
+development captures of the guided experiment below, and Water Area 4 informed the enclosure rule.
 
 ### Ground and pipe search
 
@@ -232,6 +263,17 @@ PYTHONPATH="$PWD/$deps:$PWD/src" .venv/bin/python scripts/opentrench_baseline.py
   --opentrench-predictions "$data/predictions/pred_Area_5_Site_01.ply"
 ```
 
+The combined labels come from a baseline trained on the four development captures:
+
+```bash
+PYTHONPATH="$PWD/$deps:$PWD/src" .venv/bin/python scripts/opentrench_baseline.py --combine \
+  --train "$data/Area_1_Site_2_part_3.ply" "$data/Area_1_Site_01.ply" \
+  "$data/Area_2_Site_01.ply" "$data/Area_3_Site_02.ply" \
+  --test "$data/Area_2_Site_1_part_1.ply" "$data/Area_4_Site_01.ply" "$data/Area_5_Site_01.ply" \
+  --out "$data/predictions-combined"
+```
+
+Score them by passing `combined_<scan>.ply` from that folder as `--opentrench-predictions`.
 Omit `--opentrench-predictions` to score only TrenchTwin. To score another model, pass one
 prediction PLY per reference in the same argument order. The PLY must contain the reference's
 exact vertex coordinates in their original order and the model's predictions encoded with the
