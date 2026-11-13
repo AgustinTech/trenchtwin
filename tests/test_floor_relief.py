@@ -463,7 +463,7 @@ def test_ground_relief_is_not_scan_noise(relief: float) -> None:
     assert [round(u.diameter_mm, -1) for u in an.utilities] == [110.0]
     assert not _warned(an, "scan noise")
     assert not _warned(an, "floor between the walls is hidden")
-    # the ground plane is fitted through the relief, so depth carries a little of it
+    # the ground surface is a smoothed fit of the relief, so depth carries a little of it
     assert an.geometry.depth_mean == pytest.approx(truth["depth"], abs=0.015)
 
 

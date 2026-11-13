@@ -112,6 +112,32 @@ twice the false positives (1,725 instead of 778). Water Area 5 no longer finds t
 points) it found at four seeds. At three seeds Water Area 1 matched more before (51,717–62,921
 points, two of them with 15,964 and 22,752 false positives) than the 41,444 it matches now.
 
+Two development results rest on a thin margin. This was traced after the third scoring, with no
+change to the code:
+
+- In Heating Area 1 the run at 47° to the axis was found by only 6 of the 16 streams at seeds 0–3.
+  At seeds 4 and 7 the stream that found it fitted 0.171 and 0.169 m (rms 9.3 and 8.8 mm, against
+  0.156 m and 5.4 mm at the other seeds). Those fits carry 6,325 and 4,593 of the false positives.
+- Water Area 1 is fitted in the turned frame. Its floor line there starts from the detector's slope
+  along the other axis (−6.1%) and comes out 7 mm lower and 1.7% steeper than where repeated
+  refinement settles from any start (−0.2% to −0.4%). From a level start, the candidates form one blob
+  instead of two, and the six circles refined per extraction are all 0.31–0.72 m circles through
+  mixed material. One run is found then at 2 of seeds 0–7, none at the others; the current line
+  finds two runs at all eight.
+- The largest labelled utility in Water Area 1 is about 0.8 m wide and lies 1.2 m above the floor.
+  The search fits a 0.17 m cylinder to its crown. 99.6% of that cylinder's rim points are labelled
+  utility, but its core holds 5.8% as many points as its rim (also labelled utility). The enclosure
+  test (2%) therefore drops it: the object is not a cylinder of that size.
+
+These four changes were measured on the development captures, and none was adopted:
+
+| Change | Effect | Cost |
+|---|---|---|
+| Underside test before a fit removes its points, not after the search | — | Heating Area 1 lost a run (3 to 2, recall 37.5% to 26.0%) |
+| 12 circles refined per extraction instead of 6 | 47° run found by 10 of 16 streams at seeds 0–3 | 25% slower |
+| Circles with more points in their core than on their rim dropped before refinement | 47° run found by 11 of 16 streams; Water Area 1 with a level floor line found at 6 of 8 seeds | Heating Area 1 gained a false run (55,605 and 47,257 false positives at seeds 2 and 5) |
+| The four streams run in threads | — | twice as slow: the fits call back into Python, which holds the interpreter lock |
+
 ### Why annotated runs are missed
 
 Each annotated utility run of the four development captures (Heating Area 1, Water Areas 1–3) was
