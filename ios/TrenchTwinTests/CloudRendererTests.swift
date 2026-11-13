@@ -156,6 +156,22 @@ struct CloudRendererTests {
         #expect(abs(Int(new.x) - Int(Self.grey)) <= 1, "invisible on its first frame: \(new)")
     }
 
+    /// Points just measured glow white, then cool to their colour within a second: the eye
+    /// sees where the scan is adding points right now. A cyan point seen once is darker in red
+    /// than the grey image, so only a glowing one lifts the red near it above the grey.
+    @Test func pointsJustMeasuredGlowThenCool() throws {
+        let renderer = try makeRenderer()
+        let earlier: SIMD3<Float> = [0.3, 0, -1]
+        let now: SIMD3<Float> = [-0.3, 0, -1]
+        add(renderer, [earlier], observations: [1], at: 10)
+        add(renderer, [now], observations: [1], at: 11.8)
+        let frame = try render(renderer, at: 12)
+        #expect(Int(frame.red(near: Self.pixel(of: now))) > Int(Self.grey) + 12)
+        #expect(Int(frame.red(near: Self.pixel(of: earlier))) <= Int(Self.grey) + 2)
+        let later = try render(renderer, at: 13.5)
+        #expect(Int(later.red(near: Self.pixel(of: now))) <= Int(Self.grey) + 2)
+    }
+
     /// Two equal points, one where the wave front is and one it hasn't reached.
     func waveFrame(animates: Bool) throws -> (Frame, reached: (x: Int, y: Int), ahead: (x: Int, y: Int)) {
         let renderer = try makeRenderer()

@@ -81,8 +81,13 @@ nonisolated enum PointCloudShader {
             float certainty = saturate((float(observations[vid]) - 1.0) / (solidAfter - 1.0));
             float3 colour = mix(fresh, solid, certainty);
             float alpha = mix(0.5, 0.85, certainty);
+            // Just measured: white and bright, cooling to its colour within a second, so the
+            // eye sees where the scan is adding points right now.
+            float landing = 1.0 - smoothstep(0.0, 0.8, age);
+            colour = mix(colour, solid, 0.75 * landing);
+            alpha = mix(alpha, 0.9, landing);
             alpha *= 1.0 - 0.7 * smoothstep(1.5, 4.0, distance);  // far points recede
-            alpha *= smoothstep(0.0, 0.35, age);                   // new points fade in
+            alpha *= smoothstep(0.0, 0.15, age);                   // new points fade in
             // About 4.5 mm across in the world: fine grain that reads as a measured surface.
             float size = clamp(0.0045 * u.style.x / distance, 2.0, 7.0);
 
