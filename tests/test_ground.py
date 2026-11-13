@@ -8,10 +8,13 @@ from collections.abc import Callable
 import numpy as np
 import pytest
 
+from scene_builder import shaped_trench
+from trenchtwin.config import AnalysisConfig
+from trenchtwin.core import analyze
 from trenchtwin.core._geometry import GroundModel
 from trenchtwin.core._ground import GroundSurface, envelope_ground, fit_ground
 from trenchtwin.core._legacy.models import PointCloud as LegacyCloud
-from trenchtwin.core._legacy.trench import detect_trench
+from trenchtwin.core._legacy.trench import _detect_trench, detect_trench
 from trenchtwin.model import Plane, TrenchFrame
 
 Ground = Callable[[np.ndarray, np.ndarray], np.ndarray]
@@ -194,3 +197,31 @@ def test_the_ground_model_follows_the_surface_in_the_trench_frame() -> None:
     flat = GroundModel.from_surface(GroundSurface(0.1, 0.0, 0.0), frame, 0.01)
     assert flat.surface is None
     assert flat.at(0.0, 0.0) == pytest.approx(0.1 * 0.2 - 0.05)
+
+
+def test_a_trench_lost_against_the_surface_is_found_against_the_plane() -> None:
+    # a 15 cm deep trench in ground rising and falling by 30 cm: against the smooth surface
+    # through the ground around it the opening comes out too shallow to be a trench; the
+    # detection then falls back to the plane, as before the surface, instead of failing
+    cloud, truth = shaped_trench(width=1.0, depth=0.15, ground_relief=0.3, length=4.0, seed=1)
+    with pytest.raises(ValueError, match="no trench found"):
+        _detect_trench(LegacyCloud(points=cloud.xyz), planar=False)
+    trench = detect_trench(LegacyCloud(points=cloud.xyz))
+    assert trench.ground_surface is not None
+    assert trench.ground_surface.is_plane
+    assert trench.depth == pytest.approx(truth["depth"], abs=0.03)
+    an = analyze(cloud, AnalysisConfig())
+    assert an.geometry.depth_max > 0.1
+
+
+def test_a_pipe_across_a_small_pit_does_not_collapse_its_footprint() -> None:
+    # a DN200 across the middle of a 0.8 m by 0.6 m pit, halfway down: at mid-height its flanks
+    # look like two walls 0.2 m apart, and refining the footprint on them left a degenerate
+    # one ("no trench found"); the depression's own footprint is kept instead
+    rng = np.random.default_rng(0)
+    p, floor_z = _trench_cloud(lambda x, y: np.zeros_like(x), width=0.8, length=0.6)
+    x, t = rng.uniform(-0.4, 0.4, 6000), rng.uniform(0.0, math.pi, 6000)
+    pipe = np.column_stack([x, 0.1 * np.cos(t), floor_z + 0.5 + 0.1 * np.sin(t)])
+    cloud = np.concatenate([p, pipe + rng.normal(0.0, 0.004, pipe.shape)])
+    trench = detect_trench(LegacyCloud(points=cloud))
+    assert sorted([trench.width, trench.length]) == pytest.approx([0.6, 0.8], abs=0.1)

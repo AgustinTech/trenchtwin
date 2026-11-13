@@ -61,6 +61,8 @@ _RANSAC_ITERS = 2000
 _RANSAC_EVAL = 4000  # points used to score the hypotheses
 _RANSAC_CHUNK = 250  # hypotheses scored per vectorised block
 _RANSAC_TOP = 6  # distinct hypotheses refined per extraction
+_SEARCH_RUNS = 4  # random streams the search runs on; the best run is kept (see _search)
+_MAX_UNDERSIDE = 0.1  # share of inliers a pipe may have over 30 deg below its equator
 _FIT_EVAL = 2500  # points used by the refinement of one hypothesis (more are subsampled)
 _MAX_DRIFT_RAD = math.radians(15.0)  # largest vertical pipe/floor misalignment that is fitted
 _MAX_CROSSING_RAD = math.radians(35.0)  # largest horizontal pipe/axis angle that is fitted
@@ -997,10 +999,37 @@ def _make_pipe(
 def _search(
     q: np.ndarray, uu: np.ndarray, lim: _Limits, max_pipes: int, tol_remove: float, seed: int
 ) -> list[tuple[np.ndarray, np.ndarray]]:
-    """Cylinders among the candidates ``(q, uu)``, blob by blob, one pipe at a time:
-    ``(parameters, member indices into q)``."""
-    rng = np.random.default_rng(seed)
+    """Cylinders among the candidates ``(q, uu)``: ``(parameters, member indices into q)``.
+
+    The search (:func:`_search_run`) is run on :data:`_SEARCH_RUNS` random streams drawn from
+    ``seed``, and the run whose cylinders explain the candidates best (the MSAC score of all of
+    them about the nearest cylinder) is kept. A pipe that one stream misses is then found by
+    another, so the pipes found hardly depend on ``seed``.
+    """
     labels, sizes = _blobs(q)
+    best: list[tuple[np.ndarray, np.ndarray]] = []
+    best_score = -math.inf
+    for stream in np.random.SeedSequence(seed).spawn(_SEARCH_RUNS):
+        rng = np.random.default_rng(stream)
+        found = _search_run(q, uu, lim, max_pipes, tol_remove, labels, sizes, rng)
+        score = _total_score(found, q, uu, lim.tol_score)
+        if score > best_score:
+            best, best_score = found, score
+    return best
+
+
+def _search_run(
+    q: np.ndarray,
+    uu: np.ndarray,
+    lim: _Limits,
+    max_pipes: int,
+    tol_remove: float,
+    labels: np.ndarray,
+    sizes: np.ndarray,
+    rng: np.random.Generator,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """One run of the search on one random stream: blob by blob (``labels``, ``sizes``), one
+    pipe at a time."""
     fits: list[tuple[np.ndarray, np.ndarray]] = []
     for blob in np.argsort(-sizes, kind="stable"):  # biggest blob first
         remaining = np.flatnonzero(labels == blob + 1)
@@ -1012,11 +1041,25 @@ def _search(
             fits.append((x, remaining[inl]))
             gone = np.abs(_residuals(x, q[remaining], uu[remaining])) < tol_remove
             remaining = remaining[~gone]
-    kept = _drop_interpenetrating(fits, q, uu, lim.tol_score)
+    seen = [(x, m) for x, m in fits if _underside(x, q[m], uu[m], lim.sigma) <= _MAX_UNDERSIDE]
+    kept = _drop_interpenetrating(seen, q, uu, lim.tol_score)
     if len(kept) < len(fits):  # the survivors may have lost points to the dropped fragments
         kept = [_polish(x, m, q, uu, lim) for x, m in kept]
         kept = [(x, m) for x, m in kept if _support_ratio(x, uu[m], len(m), lim) >= _MIN_SUPPORT]
     return _share_out(kept, q, uu, lim)
+
+
+def _underside(x: np.ndarray, q: np.ndarray, u: np.ndarray, sigma: float) -> float:
+    """Share of the points ``(q, u)`` lying over 30 degrees below the equator of cylinder ``x``
+    (and over three noise ``sigma`` below it, so a small pipe's noise is not taken for one).
+
+    A scan from above sees the top of a pipe and at most its flanks, never its underside. A
+    cylinder with many inliers there is fitted to a hollow or an edge: the floor and a wall
+    beneath a circle through a pipe's crown, or the ground and the face of a bank at the rim.
+    """
+    if len(q) == 0:
+        return 0.0
+    return float(np.mean(q[:, 1] - (x[1] + x[4] * u) < -max(0.5 * x[2], 3.0 * sigma)))
 
 
 def _total_score(

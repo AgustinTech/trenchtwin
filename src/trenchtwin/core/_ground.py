@@ -228,7 +228,7 @@ def _plane(x: np.ndarray, y: np.ndarray, z: np.ndarray) -> tuple[float, float, f
     return float(a), float(b), float(mz - a * mx - b * my)
 
 
-def envelope_ground(p: np.ndarray) -> tuple[GroundSurface, float]:
+def envelope_ground(p: np.ndarray, *, planar: bool = False) -> tuple[GroundSurface, float]:
     """Ground of a scan before the trench is known: the upper surface without the trench.
 
     The upper surface of small cells (:data:`_TOP_QUANTILE` of their heights; cells spanning
@@ -236,8 +236,8 @@ def envelope_ground(p: np.ndarray) -> tuple[GroundSurface, float]:
     fitted with a plane, then with the smooth field; cells deeper below the fit than
     :data:`_ENVELOPE_DROP_M`, or :data:`_ENVELOPE_DROP_DEPTH` of the depth of the deepest cells
     (a floor), are dropped and the fit repeated, so the trench is bridged by the ground on
-    either side of it, whichever is higher. Returns the surface and the robust noise of the
-    points about it.
+    either side of it, whichever is higher. ``planar`` stops at the plane. Returns the surface
+    and the robust noise of the points about it.
 
     Raises:
         ValueError: fewer than three cells hold enough points.
@@ -268,7 +268,7 @@ def envelope_ground(p: np.ndarray) -> tuple[GroundSurface, float]:
         plane = _plane(cx[keep], cy[keep], top[keep])
     surface = coarse.surface(plane, None)
     rel = top - surface.plane_z(cx, cy)
-    for _ in range(_ENVELOPE_ITERS):
+    for _ in range(0 if planar else _ENVELOPE_ITERS):
         data, (value,) = _cell_quantiles(cid[keep], rel[keep], (0.5,), 1)
         surface = coarse.surface(plane, _smooth_field(coarse, data, value))
         new = keep & (top - surface.z_at(cx, cy) >= -drop)
@@ -280,11 +280,14 @@ def envelope_ground(p: np.ndarray) -> tuple[GroundSurface, float]:
     return surface, max(_mad_sigma(res[near]), 1e-4)
 
 
-def fit_ground(p: np.ndarray, ground: np.ndarray) -> tuple[GroundSurface, float]:
+def fit_ground(
+    p: np.ndarray, ground: np.ndarray, *, planar: bool = False
+) -> tuple[GroundSurface, float]:
     """Ground surface through the ground points ``p[ground]`` (the rim around a trench).
 
     A least-squares plane, plus the smooth field of the cell medians about it when the ground
-    scatters about the plane by over :data:`_RELIEF_RATIO` times more than about the field.
+    scatters about the plane by over :data:`_RELIEF_RATIO` times more than about the field
+    (never with ``planar``).
     Returns the surface and the robust spread of the ground points about the plane: relief
     included, so it still tells a rough site from a smooth one.
     """
@@ -296,7 +299,7 @@ def fit_ground(p: np.ndarray, ground: np.ndarray) -> tuple[GroundSurface, float]
     grid = _Grid.around(p[:, :2])
     ids = grid.ids(g[:, :2])
     cells, (med,) = _cell_quantiles(ids, res, (0.5,))
-    if len(cells) < 3:
+    if planar or len(cells) < 3:
         return surface, sigma_plane
     curved = grid.surface(plane, _smooth_field(grid, cells, med))
     sigma_field = max(_mad_sigma(g[:, 2] - curved.z_at(g[:, 0], g[:, 1])), 1e-4)

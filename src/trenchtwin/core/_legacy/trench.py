@@ -6,11 +6,11 @@ to the input frame at the very end.
 
 Pipeline:
 
-1. **Ground**: the upper surface of the scan with the trench left out
-   (:func:`~trenchtwin.core._ground.envelope_ground`): a plane plus a smooth height field, so a
-   bank higher than the other or a bending ground is followed, and cells far below it (a floor,
-   however large) are not ground. Deterministic: no random sampling. The ground noise is the
-   robust spread of the points about it.
+1. **Ground**: the plane of the upper surface of the scan with the trench left out
+   (:func:`~trenchtwin.core._ground.envelope_ground`): cells far below it (a floor, however large)
+   are not ground. A smooth field is added only in step 5, on the ground around the trench: from
+   the start it followed walls battered 45 degrees or more into a shallow opening. Deterministic:
+   no random sampling. The ground noise is the robust spread of the points about it.
 2. **Depressed region**: points deeper than a few noise sigmas below the ground are rasterised on a
    density-adaptive 2-D grid; the largest connected blob (holes filled) of those at least a
    quarter of the trench depth below it (not the face of a bank beside it) is the trench candidate.
@@ -19,7 +19,9 @@ Pipeline:
    mean-shift to its mode.
 4. **Geometry refinement**: points on the walls (30-70 % of the local depth) are collected; the two
    side walls are fitted with robust lines (their mean slope corrects the axis angle, their
-   separation is the width) and the end walls give the length. A few passes shrink the search window.
+   separation is the width) and the end walls give the length. A few passes shrink the search window;
+   lines that would leave the footprint under 0.15 m (the flanks of a pipe across a small pit) are not
+   walls, and the depression's own footprint is kept.
 5. **Final ground / floor**: the ground is refitted on a ring around the trench
    (:func:`~trenchtwin.core._ground.fit_ground`: a plane, plus the smooth field where the ground
    departs from that plane) and evaluated at the trench centre (the spread about it is the ground
@@ -232,7 +234,10 @@ def detect_trench(cloud: PointCloud) -> Trench:
     """Detect the open trench in ``cloud`` and measure it.
 
     The trench may have any yaw and the ground may be tilted or offset (UTM-like coordinates are
-    fine). Units are those of the cloud (metres).
+    fine). Units are those of the cloud (metres). The ground is a plane plus a smooth field where
+    the relief needs one; if no trench is found against that surface, the detection is repeated
+    against the plane alone, as before the field, so a trench is not lost to a surface that sank
+    into its opening.
 
     Args:
         cloud: points ``(N, 3)``; non-finite rows are ignored (and are never in the mask).
@@ -249,6 +254,17 @@ def detect_trench(cloud: PointCloud) -> Trench:
     Raises:
         ValueError: bad input, or no trench found (e.g. a flat plane).
     """
+    try:
+        return _detect_trench(cloud, planar=False)
+    except ValueError as exc:
+        try:
+            return _detect_trench(cloud, planar=True)
+        except ValueError:
+            raise exc from None
+
+
+def _detect_trench(cloud: PointCloud, *, planar: bool) -> Trench:
+    """:func:`detect_trench` against the ground surface, or its plane alone (``planar``)."""
     pts = np.asarray(cloud.points, dtype=np.float64)
     if pts.ndim != 2 or pts.shape[1] != 3:
         raise ValueError(f"cloud.points must have shape (N, 3), got {pts.shape}")
@@ -262,7 +278,7 @@ def detect_trench(cloud: PointCloud) -> Trench:
     p = pts[valid] - origin
 
     # ---- 1. ground ---------------------------------------------------------------------
-    ground, sigma = envelope_ground(p)
+    ground, sigma = envelope_ground(p, planar=True)
     thr_g = float(np.clip(3.5 * sigma, 0.02, 0.12))
     thr_dep = float(np.clip(5.0 * sigma, 0.04, 0.15))
     d = _ground_height(p, ground) - p[:, 2]  # depth below the ground
@@ -309,6 +325,7 @@ def detect_trench(cloud: PointCloud) -> Trench:
     frac = (cp[:, 2] - floor0) / np.where(local_depth > 0.05, local_depth, np.inf)
     wall_xy = cp[(frac >= 0.3) & (frac <= 0.7), :2]
     sig_wall = sigma
+    footprint = (ang, width, length, origin_xy, sig_wall)
     for hw in (0.25, 0.12, 0.08, 0.08):
         ax = np.array([math.cos(ang), math.sin(ang)])
         lat = np.array([-ax[1], ax[0]])
@@ -334,6 +351,11 @@ def detect_trench(cloud: PointCloud) -> Trench:
             )
         (a_p, b_p, s_p), (a_m, b_m, s_m) = lines
         d_ang = math.atan(0.5 * (b_p + b_m))
+        if min((a_p - a_m) * math.cos(d_ang), ends[0] - ends[1]) < _MIN_TRENCH_SIZE_M:
+            # the walls refine the depression's footprint: lines that collapse it are not its
+            # walls (the flanks of a pipe across a small pit), so the footprint stays as it was
+            ang, width, length, origin_xy, sig_wall = footprint
+            break
         sig_wall = max(s_p, s_m, 1e-4)
         width = (a_p - a_m) * math.cos(d_ang)
         length = ends[0] - ends[1]
@@ -356,7 +378,7 @@ def detect_trench(cloud: PointCloud) -> Trench:
         sel = ring & (np.abs(res) < thr_g)
         if int(sel.sum()) < 200:
             break
-        ground, sigma = fit_ground(p, sel)
+        ground, sigma = fit_ground(p, sel, planar=planar)
     thr_dep = float(np.clip(5.0 * sigma, 0.04, 0.15))
     d = _ground_height(p, ground) - p[:, 2]
     ground_z = float(ground.z_at(origin_xy[0], origin_xy[1]))

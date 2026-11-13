@@ -234,6 +234,72 @@ class _Detection:
     noise: float
 
 
+@dataclass(frozen=True, slots=True)
+class _Fit:
+    """Walls, first floor line and pipes of one trench axis."""
+
+    det: _Detection
+    gm: GroundModel
+    suv: np.ndarray
+    left: WallLine
+    right: WallLine
+    shape: _FloorShape
+    covered: float
+    utilities: list[Utility]
+
+
+def _stations(length: float, config: AnalysisConfig) -> tuple[np.ndarray, float]:
+    """Profile stations along the trench and the half window of each."""
+    n_st = max(2, round(length / config.profile_step) + 1)
+    stations_u = np.linspace(-length / 2, length / 2, n_st)
+    return stations_u, config.profile_step / 2 + config.section_half_width
+
+
+def _walls_and_pipes(
+    xyz: np.ndarray, det: _Detection, config: AnalysisConfig, *, along: bool
+) -> _Fit:
+    """Side and end walls, the first floor line and the pipes for the axis of ``det``: straight
+    runs when ``along``, else the pipes of a bent trench."""
+    det, gm, suv, left, right = _refine_frame(xyz, det)
+    stations_u, half_window = _stations(det.length, config)
+    # The pipe detector looks for pipes above the floor line: a first floor profile (lowest
+    # layer between the walls, checked against the wall foot) replaces the detector's line,
+    # which lands on a pipe crown when pipes cover most of a narrow floor.
+    det, shape = _refine_floor_line(suv, det, left, right, stations_u, half_window)
+    floor_h0 = det.floor_z - float(det.frame.origin[2])
+    # Utilities run BEFORE the floor: the pipe neighbourhoods are excluded from the floor
+    # points, so a pipe lying on the floor cannot lift the floor level (and depth/volume).
+    # Under a lid the scan is no open trench and no pipes are searched: an indoor scan passed
+    # for a 2.5 m deep trench, and two pipes were fitted to things on the room's floor.
+    covered = _covered_opening(suv, gm, left, right, det.length, floor_h0, det.noise)
+    if covered > _MAX_COVERED_OPENING:
+        utilities: list[Utility] = []
+    elif along:
+        utilities = _detect_utilities(xyz, suv, det, left, right, config, shape)
+    else:
+        utilities = _bend_utilities(xyz, det, config)
+    return _Fit(det, gm, suv, left, right, shape, covered, utilities)
+
+
+def _is_square(det: _Detection) -> bool:
+    """A pit about as wide as it is long, whose axis the footprint does not settle."""
+    return max(det.length, det.width) < _AMBIGUOUS_AXIS_RATIO * min(det.length, det.width)
+
+
+def _turned(det: _Detection) -> _Detection:
+    """``det`` with its axis turned a quarter turn (x component kept non-negative)."""
+    u = np.array([-float(det.frame.u[1]), float(det.frame.u[0])])
+    if u[0] < 0.0 or (u[0] == 0.0 and u[1] < 0.0):
+        u = -u
+    frame = TrenchFrame.from_axis(det.frame.origin, u)
+    return replace(det, frame=frame, length=det.width, width=det.length)
+
+
+def _pipe_points(utilities: list[Utility]) -> int:
+    """Points explained by the pipes found."""
+    return sum(u.inliers for u in utilities)
+
+
 def _detect_frame(xyz: np.ndarray) -> _Detection:
     """Run the trench detector and express its result as a horizontal trench frame.
 
@@ -1533,7 +1599,15 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
         det.ground_z_centre - det.floor_z,
     )
 
-    det, gm, suv, left, right = _refine_frame(xyz, det)
+    # In a pit about as wide as it is long the detector's axis is a guess: the pipes are
+    # searched along both axes, and the one along which they explain more points is kept.
+    fit = _walls_and_pipes(xyz, det, config, along=footprint_conflict is None)
+    if footprint_conflict is None and _is_square(fit.det):
+        turned = _walls_and_pipes(xyz, _turned(det), config, along=True)
+        if _pipe_points(turned.utilities) > _pipe_points(fit.utilities):
+            fit = turned
+    det, gm, suv, left, right, shape = fit.det, fit.gm, fit.suv, fit.left, fit.right, fit.shape
+    covered, utilities = fit.covered, fit.utilities
     frame, length = det.frame, det.length
     for name, wall in (("left", left), ("right", right)):
         if wall.n == 0:
@@ -1556,29 +1630,8 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     mid_wall = (depth_below > 0.05) & (height >= 0.3 * depth_below) & (height <= 0.7 * depth_below)
     wall_scan = mid_wall & (np.abs(suv[:, 1]) < 1.5 * det.width)
     wall_bow = _wall_bow(suv[wall_scan, 0], suv[wall_scan, 1], length, det.width)
-    t1 = _tick("walls", t1)
-
-    n_st = max(2, round(length / config.profile_step) + 1)
-    stations_u = np.linspace(-length / 2, length / 2, n_st)
-    half_window = config.profile_step / 2 + config.section_half_width
-    # The pipe detector looks for pipes above the floor line: a first floor profile (lowest
-    # layer between the walls, checked against the wall foot) replaces the detector's line,
-    # which lands on a pipe crown when pipes cover most of a narrow floor.
-    det, shape = _refine_floor_line(suv, det, left, right, stations_u, half_window)
+    stations_u, half_window = _stations(length, config)
     floor_h0 = det.floor_z - float(frame.origin[2])
-    t1 = _tick("floor_line", t1)
-
-    # Utilities run BEFORE the floor: the pipe neighbourhoods are excluded from the floor
-    # points, so a pipe lying on the floor cannot lift the floor level (and depth/volume).
-    # Under a lid the scan is no open trench and no pipes are searched: an indoor scan passed
-    # for a 2.5 m deep trench, and two pipes were fitted to things on the room's floor.
-    covered = _covered_opening(suv, gm, left, right, length, floor_h0, det.noise)
-    if covered > _MAX_COVERED_OPENING:
-        utilities = []
-    elif footprint_conflict is None:
-        utilities = _detect_utilities(xyz, suv, det, left, right, config, shape)
-    else:
-        utilities = _bend_utilities(xyz, det, config)
     pipes_f = _pipes_in_frame(utilities, frame)
     floor = fit_floor(
         suv,

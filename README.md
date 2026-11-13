@@ -160,14 +160,14 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   its walls bow more than 10 cm off a straight line; its width can then be several
   centimetres off (9 cm for a 0.37 m trench bowing 57 cm over 9 m).
 - In a pit about as wide as it is long, the axis is ambiguous, so length and width may be
-  swapped. The analysis warns about it.
-- On the OpenTrench3D photogrammetry captures, which frame the trench closely, the pipes found
-  still change with the random seed of the pipe search: in one development capture nothing was
-  found at two of eight seeds, and in another the false positives ranged from 453 to 94,553
-  points. No warning says so. Fitting the ground as a surface instead of a random-sampled plane
-  made the trench frame independent of the seed and raised development recall from 3% to 29% at
-  the default seed (15% to 28% over eight seeds), but test recall stayed at 12%, and one test capture now stops with "no
-  trench found" (see [docs/OPENTRENCH3D.md](docs/OPENTRENCH3D.md)).
+  swapped. The analysis warns about it, and searches the pipes along both axes, keeping the
+  one along which they hold more points.
+- On the OpenTrench3D photogrammetry captures the pipes found barely change with the random
+  seed: the ground is fitted without random sampling, and the pipe search keeps the best of four
+  random runs. Over seeds 0–7 each capture finds the same number of runs, and matched points vary
+  by under 1%, false positives by up to 6,000 points in one capture. Recall on the three test
+  captures rose from 12% to 26% at 98.6% precision, but one of them still finds nothing, and the
+  analysis takes three to six times as long on them (see [docs/OPENTRENCH3D.md](docs/OPENTRENCH3D.md)).
 
 ## Documentation
 
