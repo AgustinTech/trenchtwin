@@ -72,6 +72,9 @@ _RELIEF_STATIONS = 3
 _RELIEF_REDO = 1.0
 #: ... and again while it keeps changing, this many times at most.
 _RELIEF_REDOS = 2
+#: ... and its pipes stand unless those found over the floor line run this many times their
+#: length (the pipe search's own margin for following a relief, ``_FOLLOW_GAIN``).
+_RELIEF_LOSS = 1.1
 #: The trench is reported as curved when its walls bow more than this (m) off a straight line
 #: over its length (the sagitta): every measurement uses one straight axis.
 _MAX_BOW = 0.1
@@ -310,6 +313,11 @@ def _turned(det: _Detection) -> _Detection:
 def _pipe_points(utilities: list[Utility]) -> int:
     """Points explained by the pipes found."""
     return sum(u.inliers for u in utilities)
+
+
+def _pipe_length(utilities: list[Utility]) -> float:
+    """Length (m) along which the pipes found are seen."""
+    return sum(u.visible_length for u in utilities)
 
 
 def _detect_frame(xyz: np.ndarray) -> _Detection:
@@ -1727,8 +1735,15 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     # pipe resting on the crests of a wavy floor was otherwise fitted down to its mean level).
     # A duct bending with the floor hides it until the duct is fitted right, so the profile
     # measured beside it may tell more relief once more (a DN110 came out 83 and 88 mm after
-    # one search): the search runs again while the relief changes, twice at most.
+    # one search): the search runs again while the relief changes, twice at most. A relief
+    # measured at a few stations may be none the pipes can follow (OpenTrench3D Heating Area 1,
+    # Area_1_Site_3_part_2: departures of -37, -29 and +76 mm at three stations widened the
+    # floor layer the search measured from 10 to 27 mm and lost half of two DN400), so the
+    # pipes found on it stand only when they run about as far as those of the first search
+    # (_RELIEF_LOSS). Their length, not their points: a pipe fitted down to the mean level of
+    # a wavy floor is too large and explains more points than the right one.
     line0 = (floor_h0, det.floor_slope)
+    first_length = _pipe_length(utilities)
     for _ in range(_RELIEF_REDOS):
         relief = _relief_beside_pipes(
             _without_step(floor, shape), stations_u, length, line0, det.noise, shape.relief
@@ -1736,8 +1751,13 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
         redo = np.max(np.abs(relief - shape.relief)) > _RELIEF_REDO * det.noise
         if not (footprint_conflict is None and utilities and redo):
             break
+        redone = _detect_utilities(
+            xyz, suv, det, left, right, config, replace(shape, relief=relief)
+        )
+        if first_length > _RELIEF_LOSS * _pipe_length(redone):
+            break
         shape = replace(shape, relief=relief)
-        utilities = _detect_utilities(xyz, suv, det, left, right, config, shape)
+        utilities = redone
         pipes_f = _pipes_in_frame(utilities, frame)
         floor = fit_floor(
             suv,

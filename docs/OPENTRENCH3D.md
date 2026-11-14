@@ -108,7 +108,7 @@ utility IoU, pooled over its captures:
 
 | Evaluation | TrenchTwin | Combined, trained on 4 captures | Combined, trained on 197 captures |
 |---|---:|---:|---:|
-| Development areas, 197 captures (one area left out) | 23.41% | 46.03% | 51.59% |
+| Development areas, 197 captures (one area left out) | 23.72% | 46.03% | 51.59% |
 | Test areas, 113 captures | 16.46% | 44.34% | 51.08% |
 | The three test captures above | 11.90% | 54.77% | 61.19% |
 
@@ -393,6 +393,37 @@ and two lost IoU: `Water_Area_1/Area_1_Site_37` (24.09% to 23.57%: a false run o
 which its refit used to carry off, is kept) and `Water_Area_3/Area_3_Site_53` (8.41% to 8.32%).
 `Water_Area_2/Area_2_Site_30` gained a run (0% to 8.96%). By area Heating Area 1 rose from 40.01%
 to 40.07% and Water Area 2 from 15.54% to 15.86%; Water Area 1 fell from 20.28% to 20.27%. No
+test-area capture changed.
+
+### Searches on a relief that lose pipes
+
+Where the floor measured beside the pipes departs from the floor line, the pipe search runs again
+on that relief (twice at most); it does so in 32 of the 197 development captures. In
+`Heating_Area_1/Area_1_Site_3_part_2` the floor departed at three stations only (-37, -29 and
++76 mm, at 3.3 mm scan noise). The search on that relief measured the floor layer with 27 mm of
+noise instead of 9.9 mm, its tolerances widened with it (an inlier band of 68 mm instead of
+25 mm), every fit of the two DN400 then left 21-26 mm of residuals, over the 20 mm limit, and
+pieces of them were found over 5.7 of their 11.5 m. The pipes found on a relief now replace those
+of the first search only when the first ones do not run over 1.1 times as far. Length, not points:
+a pipe fitted down to the mean level of a wavy floor is too large and explains more points than the
+right one (comparing points failed the regression test of a DN90 on the crests of such a floor).
+
+Three development captures changed, and none lost IoU: `Area_1_Site_3_part_2` rose from 40.78% to
+72.51% (201,921 more matched points, 19,189 more false positives), `Water_Area_3/Area_3_Site_43`
+from 0% to 33.99% and `Water_Area_3/Area_3_Site_01` from 42.01% to 47.85%. Precision fell by 0.07
+points: 16,672 of the new false positives come from a 115 mm piece that the first search found
+beside one of the DN400, sunk 4 cm into the floor, and that the search on the relief lost along with
+half of the pipes. Never searching again on the relief scored 28.77%: where the floor does undulate
+it finds the pipes (`Area_1_Site_2_part_4` fell from 45.78% to 10.34% without it).
+
+| Captures and rule | Pooled IoU | Precision | Recall | Mean over areas |
+|---|---:|---:|---:|---:|
+| 197 development-area captures, before | 29.85% | 94.94% | 30.33% | 23.41% |
+| … with searches on a relief held to the first one's length | 30.39% | 94.87% | 30.90% | 23.72% |
+| 113 test-area captures, before | 16.34% | 85.46% | 16.80% | 16.46% |
+| … with searches on a relief held to the first one's length (scored once) | 16.34% | 85.46% | 16.80% | 16.46% |
+
+By area Heating Area 1 rose from 40.07% to 40.91% and Water Area 3 from 17.46% to 17.83%. No
 test-area capture changed.
 
 ### Ground and pipe search
