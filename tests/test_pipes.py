@@ -69,6 +69,39 @@ def test_polishing_a_fit_keeps_it_within_the_radius_range():
     assert x[2] <= 1.1 * lim.r_hi
 
 
+def _mound():
+    """Points on a mound of soil on the floor (``w = 0``): the part above it of a 0.2 m circle
+    centred 5 cm below it, and the limits of a search with that floor."""
+    rng = np.random.default_rng(0)
+    t = rng.uniform(math.pi / 2 - 1.2, math.pi / 2 + 1.2, 3000)
+    q = np.column_stack([0.2 * np.cos(t), 0.2 * np.sin(t) - 0.05]) + rng.normal(0, 0.003, (3000, 2))
+    u = rng.uniform(-1.0, 1.0, 3000)
+    lim = _Limits(
+        min_inliers=40, r_lo=0.02, r_hi=0.3, sigma=0.003, tol_score=0.005, tol=0.0075,
+        half_width=0.7, length=2.0,
+    )  # fmt: skip
+    return q, u, lim
+
+
+def _on_crest(q, u, lim, v):
+    """A 95 mm fit touching the mound's crest, its bottom 4 cm below the floor."""
+    x = np.array([v, 0.15 - 0.095, 0.095, 0.0, 0.0])
+    return x, np.flatnonzero(np.abs(_residuals(x, q, u)) < lim.tol)
+
+
+def test_refits_do_not_sink_a_fit_into_the_floor():
+    """Regression: in OpenTrench3D Heating Area 1 (Area_1_Site_6_part_2) the refit of two fits
+    that shared points turned a 40 mm fit 3 cm above the floor into a 216 mm cylinder with its
+    bottom 27 cm below the floor, and it was kept (45,022 false utility points). The search
+    rejects a fit whose bottom lies more than 5 cm (4 noise sigmas if that is more) below the
+    floor; neither refit may put a fit there. Here the mound pulls fits on its crest towards
+    its own circle, whose bottom lies 25 cm into the floor."""
+    q, u, lim = _mound()
+    fits = _share_out([_on_crest(q, u, lim, v) for v in (-0.02, 0.02)], q, u, lim)
+    polished, _ = _polish(*_on_crest(q, u, lim, 0.0), q, u, lim)
+    assert min(x[1] - x[2] for x in [polished, *(x for x, _ in fits)]) >= -0.05
+
+
 @pytest.mark.parametrize(
     ("radius", "noise"), [(DN110, 0.010), (DN160, 0.010)], ids=["DN110", "DN160"]
 )

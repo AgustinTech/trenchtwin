@@ -460,6 +460,27 @@ def _sane(x: np.ndarray, r_bounds: tuple[float, float]) -> bool:
     return bool(np.all(np.isfinite(x)) and r_bounds[0] <= x[2] <= r_bounds[1])
 
 
+def _bottom_min(lim: _Limits) -> float:
+    """Lowest level ``w`` a fitted cylinder's bottom may reach: lower, it cuts into the floor."""
+    return lim.floor - max(0.05, 4.0 * lim.sigma)
+
+
+def _within_limits(x: np.ndarray, residuals: np.ndarray, lim: _Limits) -> bool:
+    """The search's limits on where a cylinder ``x`` lies and how closely it fits: within the
+    trench's width, its bottom not cutting into the floor (:func:`_bottom_min`), and the
+    residuals of its inliers among the candidates (``residuals``) within the surface-fit limit.
+    """
+    inl = np.abs(residuals) < lim.tol
+    max_mean_square = (_STRICT_MAX_RMS_ERROR_M if lim.strict_support else _MAX_RMS_ERROR_M) ** 2
+    return bool(
+        abs(x[0]) <= lim.half_width + 0.05
+        and x[1] - x[2] >= _bottom_min(lim)
+        # A noisy floor may widen the search, but cannot justify a poor surface fit.
+        and inl.any()
+        and np.mean(residuals[inl] ** 2) <= max_mean_square
+    )
+
+
 def _refine_cylinder(
     q: np.ndarray,
     u: np.ndarray,
@@ -638,13 +659,12 @@ def _best_cylinder(
     Returns ``(params, inlier mask over q)`` or ``None`` when no hypothesis is credible.
     """
     r_bounds = (0.5 * lim.r_lo, 2.0 * lim.r_hi)
-    max_mean_square = (_STRICT_MAX_RMS_ERROR_M if lim.strict_support else _MAX_RMS_ERROR_M) ** 2
     if len(q) > _FIT_EVAL:
         fit_idx = rng.choice(len(q), _FIT_EVAL, replace=False)
     else:
         fit_idx = np.arange(len(q))
     best: tuple[float, np.ndarray] | None = None
-    bottom_min = lim.floor - max(0.05, 4.0 * lim.sigma)
+    bottom_min = _bottom_min(lim)
     shears = [0.0]
     oblique = _best_shear(q, u)
     if abs(oblique) > math.tan(_SHEAR_MIN_RAD):
@@ -703,10 +723,7 @@ def _best_cylinder(
         plausible = (
             int(inl.sum()) >= lim.min_inliers
             and (1.0 - _RADIUS_SLACK) * lim.r_lo <= r <= (1.0 + _RADIUS_SLACK) * lim.r_hi
-            and abs(x[0]) <= lim.half_width + 0.05
-            and x[1] - r >= bottom_min
-            # A noisy floor may widen the search, but cannot justify a poor surface fit.
-            and np.mean(residuals[inl] ** 2) <= max_mean_square
+            and _within_limits(x, residuals, lim)
             and _coverage_ok(q[inl], u[inl], x, lim.length, 2.0 * lim.half_width, lim.span)
             and _support_ratio(x, u[inl], int(inl.sum()), lim) >= _MIN_SUPPORT
             and _follows_arc(x, q[inl], u[inl], lim.sigma)
@@ -1354,7 +1371,10 @@ def _share_out(
     where on the surface a point lies, not by its own distance to either: leaving out the
     points about as near to both took the ones scattered towards the other pipe and kept those
     scattered inwards, and a DN160 touching another came out 150-156 mm at 10 mm noise. A
-    cylinder that shares no point is left as it is.
+    cylinder that shares no point is left as it is, and so is one whose refit would break the
+    search's limits on where a cylinder lies and how closely it fits (:func:`_within_limits`):
+    in OpenTrench3D Heating Area 1 a 40 mm fit 3 cm above the floor came out 216 mm with its
+    bottom 27 cm below it.
     """
     if len(fits) < 2:
         return fits
@@ -1381,6 +1401,8 @@ def _share_out(
             if not _sane(x_new, r_bounds) or _drift_too_large(x_new):
                 continue
             x_new = _prefer_resting(x_new, q[own], u[own], lim, r_bounds)
+            if not _within_limits(x_new, _residuals(x_new, q, u), lim):
+                continue
             fits[k] = (x_new, own)
             changed = True
         if not changed:
@@ -1393,7 +1415,11 @@ def _polish(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Refit a kept cylinder on all candidate points near it (not only those left to it).
 
-    Returns the new ``(parameters, member indices)``, or the old ones when the refit is not sane.
+    Returns the new ``(parameters, member indices)``, or the old ones when the refit is not sane
+    or breaks the search's limits (:func:`_within_limits`). Stopping at the first refit that
+    cuts into the floor, but not at one that breaks the residual limit, kept such a refit in
+    OpenTrench3D Heating Area 1 (a 50 mm fit came out 131 mm at 21 mm rms), and two pipes beside
+    it were lost.
     """
     r_bounds = _fitted_radius_range(lim)
     for _ in range(3):
@@ -1405,6 +1431,8 @@ def _polish(
         if not _sane(x_new, r_bounds) or _drift_too_large(x_new):
             break
         x_new = _prefer_resting(x_new, q[near], u[near], lim, r_bounds)
+        if not _within_limits(x_new, _residuals(x_new, q, u), lim):
+            break
         x, members = x_new, np.flatnonzero(np.abs(_residuals(x_new, q, u)) < lim.tol)
     return x, members
 

@@ -108,7 +108,7 @@ utility IoU, pooled over its captures:
 
 | Evaluation | TrenchTwin | Combined, trained on 4 captures | Combined, trained on 197 captures |
 |---|---:|---:|---:|
-| Development areas, 197 captures (one area left out) | 23.32% | 46.02% | 51.57% |
+| Development areas, 197 captures (one area left out) | 23.41% | 46.03% | 51.59% |
 | Test areas, 113 captures | 16.46% | 44.34% | 51.08% |
 | The three test captures above | 11.90% | 54.77% | 61.19% |
 
@@ -355,6 +355,45 @@ matched points, 3,238 fewer false positives). By area only Water Area 1 changed 
 of a face change with the window too, so the rule can also drop an end wall the wider window kept,
 as in `Heating_Area_2/Area_2_Site_8_part_3` (21.99% to 25.54%). The three captures of the results
 table are unchanged.
+
+### Refits held to the search's limits
+
+The search keeps a cylinder only within the trench's width, with its bottom no more than 5 cm (4
+noise sigmas if that is more) below the floor and its inliers within 20 mm rms (17 mm for a
+crossing run). Two
+refits follow it: each kept cylinder is refitted on all candidate points near it, and cylinders
+whose surface layers share points are refitted on their own points. Both checked only the radius
+range and the axis drift. In `Heating_Area_1/Area_1_Site_6_part_2` the second turned a 40 mm fit
+3 cm above the floor into a 216 mm cylinder with its bottom 27 cm below it, and it was kept: a
+false run of 45,022 points. Counting every random stream of the search, refits on the 197
+development captures broke the floor limit 34 times (17 captures), the width 8 times (3) and the
+residual limit 14 times (4). A refit that breaks one of these three limits is no longer taken:
+the fit stays as it was.
+
+Checking the floor alone scored lower (29.57%): the first refit then stopped at a 131 mm refit
+of a 50 mm fit, at 21 mm rms, one step before the 0.65 m cylinder that the search did not keep,
+and `Area_1_Site_2_part_4` lost 110,218 matched points. Checking all of the search's tests, also
+coverage, support and arc, added 22,642 false positives in `Water_Area_2/Area_2_Site_04` (29.83%,
+94.78% precision). Dropping a fit whose refit breaks them, instead of keeping it as it was, lost
+pipes (29.06% for both refits, 29.28% and 29.61% for each alone; `Heating_Area_1/Area_1_Site_6_part_5`
+lost all its 195,008 matched points). The two false runs above stay, smaller: the 40 mm fit
+(23,614 false positives) and, in `Area_1_Site_2_part_4`, a 147 mm fit whose bottom lies 0.19 m
+below the fitted floor (23,746): where the floor undulates along the trench, the search gates
+the circles against the floor's median level, and the floor there lies higher.
+
+| Captures and rule | Pooled IoU | Precision | Recall | Mean over areas |
+|---|---:|---:|---:|---:|
+| 197 development-area captures, before | 29.80% | 94.80% | 30.30% | 23.32% |
+| … with the refits held to the search's limits | 29.85% | 94.94% | 30.33% | 23.41% |
+| 113 test-area captures, before | 16.34% | 85.46% | 16.80% | 16.46% |
+| … with the refits held to the search's limits (scored once) | 16.34% | 85.46% | 16.80% | 16.46% |
+
+Seven development captures changed (14,565 more matched points, 18,481 fewer false positives),
+and two lost IoU: `Water_Area_1/Area_1_Site_37` (24.09% to 23.57%: a false run of 4,010 points,
+which its refit used to carry off, is kept) and `Water_Area_3/Area_3_Site_53` (8.41% to 8.32%).
+`Water_Area_2/Area_2_Site_30` gained a run (0% to 8.96%). By area Heating Area 1 rose from 40.01%
+to 40.07% and Water Area 2 from 15.54% to 15.86%; Water Area 1 fell from 20.28% to 20.27%. No
+test-area capture changed.
 
 ### Ground and pipe search
 
