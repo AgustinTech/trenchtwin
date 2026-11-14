@@ -183,6 +183,33 @@ def test_an_end_wall_dug_back_around_the_pipe_entering_it_stays_an_end_wall():
     assert ends == pytest.approx((-1.5, 1.5), abs=0.05)
 
 
+def test_an_end_wall_whose_foot_lies_behind_its_face_stays_an_end_wall():
+    """Regression: in OpenTrench3D Water Area 1 two soil end walls were taken for faces the
+    trench goes on past, and the trench ran on to the detector's footprint, over the slope
+    behind one of them: Area_1_Site_65 (an upright in front of an end wall sloping back to the
+    ground; its pipe was lost) and Area_1_Site_29. Their floor layer held 935 and 1,171 points
+    0.1-0.5 m behind the face fitted to the mid-height band (1,380 and 1,065 as far in front):
+    the face's own foot, none of it more than 0.3 m behind. Here the foot is undercut 0.25 m."""
+    rng = np.random.default_rng(5)
+
+    def patch(n, u, v, h):
+        return np.column_stack([rng.uniform(*u, n), rng.uniform(*v, n), rng.uniform(*h, n)])
+
+    toe = -1.75  # the -u end wall's foot, behind its face at -1.5
+    parts = [
+        patch(4500, (toe, 1.5), (-0.5, 0.5), (0.0, 0.0)),  # floor, into the undercut
+        patch(1500, (1.5, 1.5), (-0.5, 0.5), (0.0, 1.2)),  # +u end wall
+        patch(1125, (-1.5, -1.5), (-0.5, 0.5), (0.3, 1.2)),  # -u end wall above its foot
+        patch(375, (toe, toe), (-0.5, 0.5), (0.0, 0.3)),  # back of the undercut
+        patch(300, (toe, -1.5), (-0.5, 0.5), (0.3, 0.3)),  # its roof
+    ]
+    suv = np.vstack(parts) + rng.normal(0.0, 0.005, (sum(len(p) for p in parts), 3))
+    ground = GroundModel(h0=1.2, gu=0.0, gv=0.0, sigma=0.005)
+    left, right = WallLine(a=0.5, b=0.0, sigma=0.005, n=900), WallLine(-0.5, 0.0, 0.005, 900)
+    ends = fit_end_walls(suv, ground, 0.0, 0.0, left, right, 3.25)
+    assert ends == pytest.approx((-1.5, 1.5), abs=0.05)
+
+
 def test_station_interpolation_equals_numpy_interp():
     """The direct-index interpolation of the floor profile is ``np.interp`` (to rounding),
     beyond the ends, at the stations and for NaN."""

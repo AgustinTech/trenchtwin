@@ -62,8 +62,10 @@ _MIN_WALL_SPAN = 0.05
 _MAX_WALL_BATTER = 1.5
 #: Distances (m) from an end wall's face over which the wall band and the floor are counted inside
 #: the trench and beyond the face, and the share of the inside count beyond which they go on past
-#: the face, so that it is no end wall.
+#: the face, so that it is no end wall. The floor is counted from farther out: a face's own foot
+#: can lie behind the face fitted to the band (see fit_end_walls).
 _END_WINDOW = (0.1, 0.5)
+_FLOOR_WINDOW = (0.3, 0.5)
 _MAX_BEYOND_END = 0.5
 #: Height bins of the wall band in which the outermost layer is located, and how many of them
 #: must see it for a wall fit.
@@ -770,7 +772,11 @@ def fit_end_walls(
     OpenTrench3D Water Area 3 an end wall was dug back around the pipe entering it, from low on
     the wall up, and of the 123 end walls of 197 development-area captures whose band went on
     past the face, the floor went on past 40 (21 of the 24 whose face was mostly pipe surface,
-    19 of the 99 whose face was soil).
+    19 of the 99 whose face was soil). The floor is counted 0.3-0.5 m either side of the face
+    (:data:`_FLOOR_WINDOW`): in OpenTrench3D Water Area 1 the floor layer 0.1-0.5 m behind two
+    soil end walls (935 and 1,171 points) was their own foot, behind the face fitted to the
+    band, none of it farther than 0.3 m; dropping them let the pipe search run on over the
+    slope behind one of them (an upright stood in front of it), and its pipe was lost.
     """
     u, v, h = suv[:, 0], suv[:, 1], suv[:, 2]
     inset_l = max(0.03, 3.0 * left.sigma)
@@ -791,7 +797,8 @@ def fit_end_walls(
         line = _fit_plane_wall(u, h, band, full, peak, 0.15)
         if line is None or abs(line.b) > _MAX_WALL_BATTER:
             return None
-        if all(_goes_on(side * (u[m] - line.at(h[m]))) for m in (band, floor)):
+        past = side * (u - line.at(h))
+        if _goes_on(past[band], _END_WINDOW) and _goes_on(past[floor], _FLOOR_WINDOW):
             return None
         h_mid = 0.5 * (
             float(_floor_ref(np.array(line.a), floor_h0, floor_slope))
@@ -803,10 +810,10 @@ def fit_end_walls(
     return ends[0], ends[1]
 
 
-def _goes_on(past: np.ndarray) -> bool:
+def _goes_on(past: np.ndarray, window: tuple[float, float]) -> bool:
     """Whether points at distances ``past`` beyond an end wall's face (negative: in front of
-    it) go on past it: more than half as many lie beyond it as in front (:data:`_END_WINDOW`)."""
-    lo, hi = _END_WINDOW
+    it) go on past it: more than half as many lie beyond it as in front, within ``window``."""
+    lo, hi = window
     beyond = int(np.count_nonzero((past > lo) & (past < hi)))
     inside = int(np.count_nonzero((past < -lo) & (past > -hi)))
     return beyond >= _MIN_WALL_POINTS and beyond > _MAX_BEYOND_END * inside
