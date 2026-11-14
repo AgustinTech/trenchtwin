@@ -164,20 +164,25 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
 - In a pit about as wide as it is long, the axis is ambiguous, so length and width may be
   swapped. The analysis warns about it, and searches the pipes along both axes, keeping the
   one along which they hold more points.
-- On the OpenTrench3D photogrammetry captures the pipes found barely change with the random
+- On most OpenTrench3D photogrammetry captures the pipes found barely change with the random
   seed: the ground is fitted without random sampling, and the pipe search keeps the best of four
-  random runs, counting only the cylinders that two runs agree on. Over seeds 0–7 each capture finds the same number of runs, and matched points vary
-  by under 1%, false positives by at most 330 points. Recall on the three test
+  random runs, counting only the cylinders that two runs agree on. Over seeds 0–7, five of the
+  seven captures of the first comparison find the same runs at every seed (matched points vary
+  by under 1%, false positives by at most 1,006 points). Since the pipe search sizes its bands
+  from the scan noise, two development captures do not: `Water_Area_1/Area_1_Site_01` finds 2–3
+  runs (41,400–62,872 matched points) and `Water_Area_3/Area_3_Site_02` 2–5 (240–19,103 false
+  positives). Recall on the three test
   captures rose from 12% to 26% at 98.6% precision, and the analysis takes three to six times as
   long on them (see [docs/OPENTRENCH3D.md](docs/OPENTRENCH3D.md)). Since the search in stretches
   for pipes that bend and the end-wall rule, the Heating Area 2 capture finds nothing (a test
-  capture, not inspected): recall on the three is now 12% at 97.1% precision. Over all 113 captures of the three
+  capture, not inspected): recall on the three was then 12% at 97.1% precision; it is now 28% at
+  76.3% (Water Area 5 finds four runs, one of them false). Over all 113 captures of the three
   test areas, TrenchTwin's utility IoU is 26.0% at 85.2% precision since the pipe search sizes its bands
   from the scan noise where the floor is rough (16.3% at 85.5% before that; 14.6% at 87.7% before the end-wall rule;
   keeping the floor beside a pipe as floor, dropping cylinders fitted to the trench's rim and
   keeping end walls whose foot lies behind their face raised precision from 83.0%). A
   research script that adds a trained point classifier's utility points inside TrenchTwin's pipe
-  search reaches 50.6% there (74.0% precision), trained on
+  search reaches 50.6% there (74.0% precision, with the pipe search before that change), trained on
   197 captures of other areas; it needs RGB,
   labels no pipe geometry, and is not part of the analysis.
 

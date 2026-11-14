@@ -32,13 +32,17 @@ The entries below are relative to `OpenTrench3D/OpenTrench3D/` in the Kaggle arc
 | Test capture | Utility points | TrenchTwin precision / recall / IoU | CPU baseline precision / recall / IoU | Combined (research) precision / recall / IoU |
 |---|---:|---|---|---|
 | Heating Area 2 | 223,885 | — / 0.00% / 0.00% | 27.86% / 67.96% / 24.63% | 51.40% / 76.77% / 44.48% |
-| Water Area 4 | 125,683 | 97.07% / 45.47% / 44.86% | 25.53% / 50.30% / 20.39% | 94.65% / 78.76% / 75.40% |
-| Water Area 5 | 128,943 | — / 0.00% / 0.00% | 29.48% / 69.67% / 26.13% | 84.36% / 71.88% / 63.43% |
-| Pooled counts | 478,511 | 97.07% / 11.94% / 11.90% | 27.78% / 63.78% / 24.00% | 66.24% / 75.98% / 54.77% |
+| Water Area 4 | 125,683 | 97.46% / 43.78% / 43.29% | 25.53% / 50.30% / 20.39% | 94.65% / 78.76% / 75.40% |
+| Water Area 5 | 128,943 | 66.24% / 61.08% / 46.58% | 29.48% / 69.67% / 26.13% | 84.36% / 71.88% / 63.43% |
+| Pooled counts | 478,511 | 76.29% / 27.96% / 25.72% | 27.78% / 63.78% / 24.00% | 66.24% / 75.98% / 54.77% |
 
-TrenchTwin recovers three runs in Water Area 4 and none in Heating Area 2 or Water Area 5. Dashes
-denote undefined precision with zero positive predictions. TrenchTwin matches 57,150 utility
-points with 1,725 false positives, the same at seeds 0–7. Before the stretch search and the
+TrenchTwin recovers three runs in Water Area 4, four in Water Area 5 (one of them, 73 mm, on
+excavation: 19,205 false positives) and none in Heating Area 2. The dash denotes undefined precision
+with zero positive predictions. TrenchTwin matches 133,781 utility points with 41,570 false
+positives. The combined column was not rerun since the pipe search sized its bands from the scan
+noise (see Inlier bands from the scan noise). Before that, TrenchTwin recovered nothing in Water
+Area 5 and matched 57,150 utility points with 1,725 false positives, the same at seeds 0–7 (Water
+Area 4 97.07% / 45.47% / 44.86%; pooled 97.07% / 11.94% / 11.90%). Before the stretch search and the
 end-wall rule (see Missed utility points on the 197 development-area captures) it also recovered
 two runs in Heating Area 2 (66,937 points, 100.00% / 29.90% / 29.90%; pooled 98.63% / 25.93% /
 25.84%), and the combined column then read 84.76% / 30.43% / 28.85% there (pooled 88.12% / 54.29% /
@@ -455,8 +459,10 @@ By area utility IoU went from 40.91% to 43.23% in Heating Area 1, 20.27% to 24.5
 15.86% to 23.32% in Water Area 2 and 17.83% to 26.10% in Water Area 3; on the test areas from
 18.41% to 28.47% in Heating Area 2, 12.06% to 17.81% in Water Area 4 and 18.91% to 32.45% in Water
 Area 5. 129 development captures changed and 50 lost IoU; 77 test captures changed and 22 lost IoU
-(not inspected). The three test captures of the results table were not looked at for this rule;
-the table is as measured before it.
+(not inspected). Of the three test captures of the results table, Water Area 5 rose from 0% to
+46.58% (four runs crossing the trench, one of them false) and Water Area 4 fell from 44.86% to
+43.29% (2,127 fewer matched points, 292 fewer false positives); pooled over the three, from 11.90%
+to 25.72%.
 
 On the development areas false positives rose from 704,199 to 1,455,429. 54 runs hold more false
 than true points (964,660 false positives); 26 of them lie along the floor, their bottom within
@@ -488,6 +494,12 @@ DN110 at 35 deg and one at 45 deg were lost, the second with the five wrong pipe
 the 288 pipes of the 144 close-pair scenes 286 were found against 283, and a DN240 duct bending
 with a 5 cm wave in a 0.4 m trench came out as one 236 mm pipe at 8 and 12 mm noise instead of
 two or three pieces.
+
+Over seeds 0-7, on the seven captures of the first comparison, two development captures no longer
+find the same runs at every seed: `Water_Area_1/Area_1_Site_01` finds 2-3 runs (41,400-62,872
+matched points, against 41,400-41,444 before) and `Water_Area_3/Area_3_Site_02` 2-5 (false
+positives 240-19,103, against 1,899-2,228). The other five find the same runs at every seed, as
+before.
 
 The development captures took 550 s of CPU against 584 s; the 108 test captures analysed again
 269 s against 239 s.
