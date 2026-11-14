@@ -14,7 +14,8 @@ Pipeline (:func:`detect_pipes`):
    Coordinates are recentred on the centre line, so UTM-like offsets cost no precision.
 2. **Candidates**: points of ``trench.mask`` clearly above the floor. The floor layer is re-estimated
    from the points (its offset and its noise), the cut is a few noise sigmas above it. The
-   candidate and fitting tolerances follow that estimate up to a 3 cm noise cap. This is a
+   fitting tolerances follow the smaller of that estimate and the scan noise the caller gives (on
+   a rough floor the layer's spread is mostly roughness), up to a 3 cm noise cap. This is a
    numerical guard, not a claim that pipes can be resolved at that noise level.
 3. **Blobs**: in the ``(v, w)`` plane separate pipes are separate blobs; they are searched one blob
    at a time, so that a large circle through the tops of several neighbouring pipes cannot outscore
@@ -1085,7 +1086,11 @@ def _search_stretches(
     scenes), and as a short run it must show its crown and flanks at several stations; its
     residual limit stays that of a run along the trench, since the bend is what it must
     absorb. Pieces that clash with a whole-trench cylinder replace it when they explain
-    clearly more of the points of both (:data:`_FOLLOW_GAIN`); the others are kept beside it.
+    clearly more of the points of both (:data:`_FOLLOW_GAIN`), counted within the band of the
+    floor layer's spread rather than the fit's own: a scan that warps smoothly (8 mm over 0.3 m,
+    as a phone scan can) moves a straight pipe's surface by more than its scan noise along the
+    trench, and counting within a band of that noise alone split such a pipe into pieces. The
+    others are kept beside it.
     Runs crossing the trench (``lim.strict_support``) are searched whole: such a run must be
     seen over most of the wall-to-wall width, which no piece of it is. On 197 OpenTrench3D
     development-area captures the pieces raised utility IoU from 21.6 % to 29.4 %, at 91.7 %
@@ -1111,8 +1116,9 @@ def _search_stretches(
         pieces = [piece for piece in pieces if not any(piece is m for m in mine)]
         if mine:
             near = np.unique(np.concatenate([fit[1], *(m for _, m in mine)]))
-            more = _explained(mine, q[near], uu[near], lim.tol)
-            if more > _FOLLOW_GAIN * _explained([fit], q[near], uu[near], lim.tol):
+            follow = max(2.5 * min(lim.sigma, _SIGMA_MAX), 0.006)
+            more = _explained(mine, q[near], uu[near], follow)
+            if more > _FOLLOW_GAIN * _explained([fit], q[near], uu[near], follow):
                 out += mine
                 continue
         out.append(fit)
@@ -1212,6 +1218,7 @@ def detect_pipes(
     floor_window: float = _FLOOR_SEARCH,
     *,
     strict_support: bool = False,
+    noise: float | None = None,
 ) -> list[Pipe]:
     """Find the straight pipes lying in a detected trench.
 
@@ -1234,6 +1241,13 @@ def detect_pipes(
             the floor along the centre line passes a few noise sigmas.
         strict_support: require crown and flank observations at multiple stations, as of a
             short run crossing the trench (which is searched whole).
+        noise: the scan noise (m), measured about local planes of the ground. Below the spread
+            of the floor layer, it sizes the bands of the circle fits (inliers, score, points
+            removed after a fit): on a rough floor that spread is mostly the floor's own
+            roughness, and a band sized from it took the floor beside a pipe into its surface
+            (a DN200 on 4 cm of floor scatter came out 258 mm). The floor cut and the choice
+            between a whole run and its pieces keep the floor's spread (see
+            :func:`_search_stretches`).
 
     Returns:
         A list of :class:`Pipe` sorted by lateral offset (``v`` of the axis midpoint, with the
@@ -1288,8 +1302,9 @@ def detect_pipes(
 
     # ---- candidates: points above the floor layer ---------------------------------------------
     floor_off, sigma = _floor_layer(w_floor, floor_window)
-    sigma_c = min(sigma, _SIGMA_MAX)  # guard against a garbage estimate; tolerances follow it
-    cut = floor_off + max(3.0 * sigma_c, 0.012)
+    sigma_f = min(sigma, _SIGMA_MAX)  # guard against a garbage estimate
+    cut = floor_off + max(3.0 * sigma_f, 0.012)
+    sigma_c = min(sigma_f, noise) if noise is not None and noise > 0.0 else sigma_f
     above = w_floor > cut
     if int(above.sum()) < min_inliers:
         return []
@@ -1314,7 +1329,7 @@ def detect_pipes(
     )
     tol_remove = max(3.5 * sigma_c, 0.01)
     kept = _search(q, uu, lim, max_pipes, tol_remove, seed)
-    if profile is not None and float(np.max(np.abs(profile[1]))) > sigma_c:
+    if profile is not None and float(np.max(np.abs(profile[1]))) > sigma_f:
         # A stiff pipe bridges a floor that undulates along the trench and rests on its crests
         # (the search above: circles on ``w``); a flexible one bends with it, and is a straight
         # cylinder only on the heights above the floor's relief. The data decide: the pipes

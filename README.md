@@ -172,7 +172,8 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   long on them (see [docs/OPENTRENCH3D.md](docs/OPENTRENCH3D.md)). Since the search in stretches
   for pipes that bend and the end-wall rule, the Heating Area 2 capture finds nothing (a test
   capture, not inspected): recall on the three is now 12% at 97.1% precision. Over all 113 captures of the three
-  test areas, TrenchTwin's utility IoU is 16.3% at 85.5% precision (14.6% at 87.7% before it;
+  test areas, TrenchTwin's utility IoU is 26.0% at 85.2% precision since the pipe search sizes its bands
+  from the scan noise where the floor is rough (16.3% at 85.5% before that; 14.6% at 87.7% before the end-wall rule;
   keeping the floor beside a pipe as floor, dropping cylinders fitted to the trench's rim and
   keeping end walls whose foot lies behind their face raised precision from 83.0%). A
   research script that adds a trained point classifier's utility points inside TrenchTwin's pipe

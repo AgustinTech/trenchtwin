@@ -852,6 +852,7 @@ def _detect_utilities(
         seed=config.seed,
         # the centre line lies on the measured floor profile (see _refine_floor_line)
         floor_window=max(_PIPE_FLOOR_WINDOW, 5.0 * det.noise),
+        noise=det.noise,
     )
 
     pipes = [pipe for pipe in pipes if not _encloses_material(pipe, xyz, det.noise)]
@@ -997,6 +998,7 @@ def _crossing_pipes(
         radius_range=(config.utility_min_radius, config.utility_max_radius),
         seed=config.seed,
         floor_window=max(_PIPE_FLOOR_WINDOW, 5.0 * det.noise),
+        noise=det.noise,
         strict_support=True,
     )
     kept: list[LegacyPipe] = []

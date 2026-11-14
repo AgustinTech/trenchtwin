@@ -426,6 +426,72 @@ it finds the pipes (`Area_1_Site_2_part_4` fell from 45.78% to 10.34% without it
 By area Heating Area 1 rose from 40.07% to 40.91% and Water Area 3 from 17.46% to 17.83%. No
 test-area capture changed.
 
+### Inlier bands from the scan noise
+
+The pipe search sized its inlier band (2.5 sigmas), its scoring band (1.5) and the band of points
+it removes after each pipe (3.5) from the spread of the floor layer. On a rough floor that spread is
+mostly the floor's own roughness: on the 197 development captures it was 1.72 times the scan noise
+measured about local planes of the ground (median), and 20 mm or more on 81 of the 193 that
+reach the pipe search. A pipe's
+inliers in such a band leave more than the 20 mm rms a fit may have: in
+`Heating_Area_1/Area_1_Site_1` the best fit left 25.5 mm in a 73 mm band (29 mm of floor spread,
+19.5 mm of scan noise), and the capture had no run, like 59 of the 197. On synthetic floors
+scattered by 3-4 cm (4-8 mm scan noise) the band took the floor beside a pipe into its surface: a
+DN200 came out 254-262 mm on 4 cm, a DN110 115-148 mm, or as four pieces of 88-100 mm. The three bands now
+come from the scan noise where it is below the floor's spread. The floor cut keeps the floor's
+spread, and so does the choice between a whole run and its pieces in 2 m stretches: a scan that
+warps smoothly (8 mm over 0.3 m in the regression test of a phone scan) moves a straight pipe's
+surface along the trench by more than its scan noise, and counting within that noise's band alone
+split the test's DN110 into four pieces.
+
+| Captures and rule | Pooled IoU | Precision | Recall | Mean over areas |
+|---|---:|---:|---:|---:|
+| 197 development-area captures, before | 30.39% | 94.87% | 30.90% | 23.72% |
+| … with the bands from the scan noise | 34.61% | 91.21% | 35.80% | 29.30% |
+| 113 test-area captures, before | 16.34% | 85.46% | 16.80% | 16.46% |
+| … with the bands from the scan noise (scored once) | 26.01% | 85.19% | 27.24% | 26.24% |
+
+By area utility IoU went from 40.91% to 43.23% in Heating Area 1, 20.27% to 24.57% in Water Area 1,
+15.86% to 23.32% in Water Area 2 and 17.83% to 26.10% in Water Area 3; on the test areas from
+18.41% to 28.47% in Heating Area 2, 12.06% to 17.81% in Water Area 4 and 18.91% to 32.45% in Water
+Area 5. 129 development captures changed and 50 lost IoU; 77 test captures changed and 22 lost IoU
+(not inspected). The three test captures of the results table were not looked at for this rule;
+the table is as measured before it.
+
+On the development areas false positives rose from 704,199 to 1,455,429. 54 runs hold more false
+than true points (964,660 false positives); 26 of them lie along the floor, their bottom within
+0.1 m of it (21 in Water Areas 1-3): fits to what lies on a rough floor, which the wider band left
+over the rms limit. The largest losses: `Water_Area_3/Area_3_Site_05` (70.16% to 45.49%),
+`Water_Area_1/Area_1_Site_47` (54.16% to 30.21%, a false run), `Water_Area_3/Area_3_Site_01`
+(47.85% to 29.79%, one of three runs lost) and `Heating_Area_1/Area_1_Site_7_part_2` (93.52% to
+78.92%): its two runs are found as before, at 7.3-7.5 mm rms instead of 12.2-15.6 mm, and a run's
+utility layer is 2.5 times its fit's rms thick. Tried on the development captures and dropped:
+
+- One band from the scan noise, the others from the floor: 32.56% (92.87% precision) for the
+  inlier band, 29.67% for the scoring band, 29.37% for the removal band.
+- An rms limit relative to the band, 0.44-0.52 of it (a surface with noise leaves 0.38, a uniform
+  fill 0.58): 29.25-33.83% at 93.05-96.06% precision. Over the scan noise, the rms of the true
+  runs (median 0.87) overlaps that of the false ones (1.24).
+- Counting points just beside the upper half of a run: it sets the false runs on the floor apart
+  only when walls and neighbouring runs count; counted as the rule for crossing runs counts them,
+  district-heating pipes in their sand bed reach 1.02 times their surface count.
+- The ground's spread about its fitted surface, which holds a scan's warp, as the band: around
+  these trenches the ground is rougher than the floor (2.0 times in the median; less on 8
+  captures), so nothing would change.
+- The stretches' choice counted within the scan noise's band too: 34.72% at 91.32% precision, but
+  the regression test of a warped phone scan split its DN110 into four pieces.
+
+On the held-out synthetic sweeps the floor-step, step-crossing and wall scenes found and missed
+the same pipes as before, with diameters within 1-3 mm of before. Of 86 pipes in 80 mixed scenes
+(any angle, steps, waves, battered walls) 79 were found against 81, with 1 wrong pipe against 11: a
+DN110 at 35 deg and one at 45 deg were lost, the second with the five wrong pipes of its scene. Of
+the 288 pipes of the 144 close-pair scenes 286 were found against 283, and a DN240 duct bending
+with a 5 cm wave in a 0.4 m trench came out as one 236 mm pipe at 8 and 12 mm noise instead of
+two or three pieces.
+
+The development captures took 550 s of CPU against 584 s; the 108 test captures analysed again
+269 s against 239 s.
+
 ### Ground and pipe search
 
 Before these changes the ground was one plane fitted by random sampling, and one random stream

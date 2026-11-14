@@ -485,6 +485,24 @@ def test_scan_noise_correlated_in_space_is_no_debris_on_the_floor(
     assert not _warned(an, _ON_FLOOR)
 
 
+@pytest.mark.parametrize(
+    ("radius", "floor_noise", "noise", "seed"),
+    [(0.1, 0.04, 0.004, 3), (0.055, 0.04, 0.004, 4), (0.055, 0.03, 0.008, 4)],
+)
+def test_a_rough_floor_is_not_fitted_into_the_pipe_lying_on_it(
+    radius: float, floor_noise: float, noise: float, seed: int
+) -> None:
+    # Regression: the pipe search sized its inlier band from the spread of the floor layer, which
+    # on a rough floor (3-4 cm of scatter here, on 4-8 mm of scan noise) is mostly the floor's
+    # own roughness: the band took the floor beside the pipe into its surface, and a DN200 came
+    # out 258 mm, a DN110 143 mm or as four pieces of 88-100 mm
+    cloud, _ = shaped_trench(
+        width=1.0, pipes=((radius, 0.2),), floor_noise=floor_noise, noise=noise, seed=seed
+    )
+    an = analyze(cloud, AnalysisConfig())
+    assert [u.diameter_mm for u in an.utilities] == pytest.approx([2000.0 * radius], abs=6.0)
+
+
 @pytest.mark.parametrize("relief", [0.07, 0.1])
 def test_ground_relief_is_not_scan_noise(relief: float) -> None:
     # a narrow trench with a centred DN110 under a ground rising and falling by decimetres:
