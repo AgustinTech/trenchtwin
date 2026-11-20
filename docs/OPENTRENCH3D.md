@@ -155,26 +155,35 @@ The network labels points, but the reported pipes (diameter, cover and run in th
 came from the pipe search alone, whose cylinders lay within 3 cm of 27% of the annotated
 utility points of the held-out captures. With the segmentation on, the analysis also fits
 cylinders to the network's utility points (2 cm voxels) that no found pipe explains
-(`core/_segpipes.py`). Each connected group (4.5 cm links) gets up to 16 cylinders, one after the
+(`core/_segpipes.py`). Each connected group (4.5 cm links) gets up to 64 cylinders, one after the
 other, each the better of two fits: one from the principal axis of the voxels left (starting
 from the circle of all of them and of each half across it), and one from 300 two-point
 hypotheses with their surface normals (RANSAC, as in Schnabel et al. 2007), which separates pipes
 lying side by side. A fit is kept with at least 100 voxels within 1 cm of its surface (in their
 largest run, gaps under 0.3 m) that cover a quarter of the surface over their arc and run, a run
 longer than its diameter and 0.25 m, voxels on at least three 30° sectors and, for a run under
-0.4 m, at least 150 voxels; a group is left after three fits in a row that are no pipe. A
+0.4 m, at least 150 voxels; a group is left after ten fits in a row that are no pipe. A
 cylinder whose axis passes inside another pipe within that pipe's run (closer than 0.8 of the two
 radii) replaces it, a pipe of the search included, when 1.5 times as many marked voxels lie
-within 1 cm of its surface, and is dropped otherwise. Then each pipe is fitted again to the
-marked voxels within 10 cm of its surface along its run, and replaced by that fit when it
-overlaps the pipe and 1.1 times as many marked voxels lie on its surface. Fits at the trench rim
-(as for the search) are dropped only on fewer than 500 voxels. The pipe-surface figures count
+within 1 cm of its surface, and is dropped otherwise; then only the voxels within 3 cm of the
+pipes that beat it leave the group, and the rest (a pipe that runs on past them) are fitted
+again. Then each pipe is fitted again to the marked voxels within 10 cm of its surface along its
+run, and replaced by that fit when it overlaps the pipe and 1.1 times as many marked voxels lie
+on its surface. Each pipe is then cut into pieces of at most 0.5 m and replaced by them when a
+piece fitted again to the marked voxels near it has 1.15 times as many on its surface (a
+sagging or bending pipe or cable is no straight cylinder over its run); it is followed past
+each end, 0.5 m at a time, while the marked voxels there form a pipe that passes inside that
+carried-on piece and overlaps no other pipe; and its run is carried on in 0.1 m steps, at most
+0.5 m past each end and not into another pipe, while the marked voxels within 1 cm of its
+surface fill 4 of 12 sectors of 30° with 2 voxels each. Fits at the trench rim (as for the
+search) are dropped only on fewer than 500 voxels. The pipe-surface figures count
 annotated points within 3 cm of a reported pipe's surface, along its run:
 
 | Captures | Pipe-surface recall | Pipe-surface precision | Pipes | Captures without a pipe |
 |---|---:|---:|---:|---:|
 | 40 held-out development captures, pipe search | 27.10% | 84.79% | 81 | 5 |
 | same, plus pipes fitted to the 9,000-step `--lidar` network's points | 73.81% | 87.08% | 266 | 0 |
+| same, fitted in pieces, followed and carried on past their ends | 80.70% | 86.70% | 708 | 0 |
 | 113 test captures, pipe search | 28.67% | 80.86% | 204 | 27 |
 | same, plus pipes fitted to the segmented points (scored once) | 71.91% | 83.89% | 660 | 0 |
 
@@ -217,10 +226,32 @@ then with the 9,000-step one:
 | 25%, and 32 fits per group | 73.70% | 87.07% |
 | 25%, and at most 10% of the inliers' count further than 3 cm inside the surface | 67.35% | 87.59% |
 
-Of the annotated utility points of the held-out captures, 73.8% lie on a reported pipe's surface,
-8.8% are marked by the network but far from every pipe, 10.8% lie 3–10 cm off a pipe's surface
-along its run (8.4% outside, 2.4% inside), 3.2% lie up to 0.5 m beyond a pipe's end and 3.4% are
-neither marked nor near a pipe. A known failure: six synthetic pipes of 4 cm radius 10 cm apart
+With the annotated utility points in place of the network's, the 73.81% rule covered 73.68% of
+them (87.75% precision): the fitting, not the network, lost most of the rest. On the held-out
+captures it then became (network points unless marked "annotated"):
+
+| Variant | Recall | Precision |
+|---|---:|---:|
+| annotated: ten fits in a row that are no pipe, 64 per group | 74.68% | 87.63% |
+| annotated: plus a dropped fit's inliers away from the pipes that beat it fitted again | 76.80% | 87.50% |
+| annotated: plus pieces of 1 m fitted again (any gain) | 78.75% | 86.76% |
+| annotated: pieces of 0.5 m / 2 m | 78.66% / 77.32% | 87.32% / 86.51% |
+| all three, pieces of 0.5 m | 77.49% | 86.26% |
+| pieces of 1 m | 76.67% | 86.49% |
+| pieces of 0.5 m replacing at 1.05 / 1.15 times the support | 77.59% / 77.60% | 86.51% / 86.52% |
+| plus every voxel near those pipes leaving the group, and the pipes followed past their ends | 79.72% | 86.67% |
+| plus the run carried on over every continuing surface voxel (gaps under 0.3 m) | 87.26% | 81.55% |
+| gaps under 0.1 m / at most 0.5 m | 86.71% / 84.59% | 82.62% / 85.14% |
+| in steps that see 90° of the surface / and at most 0.5 m | 85.45% / 83.74% | 85.53% / 85.95% |
+| steps that see 120°, at most 0.5 m (precision within 0.5 points: kept) | 83.08% | 86.44% |
+| **and not into another pipe** (kept; through them pipes were reported twice) | **80.70%** | **86.70%** |
+| annotated: the kept rule | 83.43% | 87.80% |
+
+The analysis took 842 s of CPU time over the 40 held-out captures instead of 765 s. Of their
+annotated utility points, 80.7% lie on a reported pipe's surface, 5.2% are marked by the network
+but far from every pipe, 6.3% lie 3–10 cm off a pipe's surface along its run (4.7% outside, 1.6%
+inside), 4.5% lie up to 0.5 m beyond a pipe's end and 3.2% are neither marked nor near a pipe.
+Before, these were 73.8%, 8.8%, 10.8%, 3.2% and 3.4%. A known failure: six synthetic pipes of 4 cm radius 10 cm apart
 were reported as fat cylinders through their tops (radii 0.13-0.23 m); the inside-point check
 (last row above) rejected them but lost real pipes on the held-out captures.
 
