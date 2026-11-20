@@ -11,6 +11,7 @@ from trenchtwin.core import analyze
 from trenchtwin.core._legacy.models import PointCloud, Trench
 from trenchtwin.core._legacy.pipes import (
     _floor_layer,
+    _grow_piece,
     _Limits,
     _lm_cylinder,
     _local_floor,
@@ -986,3 +987,37 @@ def test_a_run_along_the_rim_against_a_side_wall_is_not_a_pipe(crown_depth, foun
     assert len(utilities) == found
     if found:
         assert utilities[0].cover == pytest.approx(crown_depth, abs=0.02)
+
+
+def _stretch_of_pipe(v: float, r: float, seed: int = 0):
+    """Upper arc of a pipe of radius ``r`` at lateral ``v`` resting on the floor, over the
+    stretch ``0 <= u <= 2`` m, and the limits of a stretch search there."""
+    rng = np.random.default_rng(seed)
+    t = rng.uniform(math.radians(15), math.radians(165), 4000)
+    u = rng.uniform(0.0, 2.0, 4000)
+    q = np.column_stack([v + r * np.cos(t), r + r * np.sin(t)]) + rng.normal(0, 0.005, (4000, 2))
+    lim = _Limits(
+        min_inliers=40, r_lo=0.02, r_hi=0.4, sigma=0.005, tol_score=0.0075, tol=0.0125,
+        half_width=1.0, length=2.0, span=0.5, station_support=True,
+    )  # fmt: skip
+    return q, u, lim
+
+
+def test_a_piece_grows_into_the_next_stretch_along_its_own_pipe():
+    # A heating pipe of OpenTrench3D Heating Area 1 came out as pieces of the stretches whose
+    # random search found it, not of the next ones: a piece found before u = 0 is refitted on
+    # the stretch after it from its own cylinder.
+    q, u, lim = _stretch_of_pipe(0.1, 0.2)
+    seed_fit = np.array([0.11, 0.21, 0.19, 0.0, 0.0])
+    piece = _grow_piece(seed_fit, q, u, np.arange(len(q)), [], lim, 0.0)
+    assert piece is not None
+    x, members = piece
+    assert abs(x[2] - 0.2) < 0.005
+    assert abs(x[0] - 0.1) < 0.01
+    assert members.size > 0.8 * len(q)
+
+
+def test_a_piece_does_not_grow_onto_another_pipe_in_the_next_stretch():
+    q, u, lim = _stretch_of_pipe(-0.5, 0.1)
+    seed_fit = np.array([0.3, 0.2, 0.2, 0.0, 0.0])
+    assert _grow_piece(seed_fit, q, u, np.arange(len(q)), [], lim, 0.0) is None

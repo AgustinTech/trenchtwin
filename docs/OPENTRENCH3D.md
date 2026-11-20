@@ -504,6 +504,33 @@ before.
 The development captures took 550 s of CPU against 584 s; the 108 test captures analysed again
 269 s against 239 s.
 
+### Pieces grown into the next stretch
+
+Each 2 m stretch of a long trench is searched with its own random hypotheses, and in Heating Area
+1 a pipe that one stretch found was often missed by the next: in `Area_1_Site_2_part_2` two
+heating pipes over the 7.03 m trench came out as four 1.8 m pieces of the two middle stretches,
+and the refits in the end stretches left 20-26 mm of residuals. A piece that no cylinder of the
+whole-trench search explains is now refitted on the neighbouring stretch from its own cylinder
+(the tight gate of a refit), and kept when it passes the tests of a piece with up to 26 mm of
+residuals and continues the piece at their common edge (radii within 30 %, axes within the
+larger radius); this repeats outwards. A limit of 30 mm gave the same results. Growing the pieces
+of pipes the whole-trench search had found too added wrong pieces in the close-pair scenes (15
+pipes reported more than 15 mm off, against 11).
+
+| Captures and rule | Pooled IoU | Precision | Recall | Mean over areas |
+|---|---:|---:|---:|---:|
+| 197 development-area captures, before | 34.61% | 91.21% | 35.80% | 29.30% |
+| … with the pieces grown | 35.32% | 91.09% | 36.58% | 29.75% |
+| 113 test-area captures, before | 26.01% | 85.19% | 27.24% | 26.24% |
+| … with the pieces grown (scored once) | 26.11% | 85.23% | 27.35% | 26.35% |
+
+Six development captures changed and none lost IoU (`Area_1_Site_2_part_2` 36.37% to 56.30%).
+Over seeds 0-3 the development IoU is 35.08-35.46%, against 34.43-34.76%. The seven captures of
+the first comparison find the same runs at seeds 0-7 as before, and the floor-step, step-crossing,
+wall, wavy and mixed sweeps are unchanged; of the 288 pipes of the close-pair scenes 287 are sized
+within 10 % against 286 (one more DN110 of a pair 2 cm apart at 16 mm noise). The six
+timing captures take 26.7 s against 26.9 s (best of three runs).
+
 ### Ground and pipe search
 
 Before these changes the ground was one plane fitted by random sampling, and one random stream

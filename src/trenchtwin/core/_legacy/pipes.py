@@ -59,6 +59,7 @@ from .models import Pipe, PointCloud, Trench
 __all__ = ["detect_pipes"]
 
 _RANSAC_ITERS = 2000
+_GROW_MAX_RMS = 0.026  # m, residual limit of a piece grown from its neighbour's fit
 _RANSAC_EVAL = 4000  # points used to score the hypotheses
 _RANSAC_CHUNK = 250  # hypotheses scored per vectorised block
 _RANSAC_TOP = 6  # distinct hypotheses refined per extraction
@@ -466,13 +467,17 @@ def _bottom_min(lim: _Limits) -> float:
     return lim.floor - max(0.05, 4.0 * lim.sigma)
 
 
-def _within_limits(x: np.ndarray, residuals: np.ndarray, lim: _Limits) -> bool:
+def _within_limits(
+    x: np.ndarray, residuals: np.ndarray, lim: _Limits, max_rms: float | None = None
+) -> bool:
     """The search's limits on where a cylinder ``x`` lies and how closely it fits: within the
     trench's width, its bottom not cutting into the floor (:func:`_bottom_min`), and the
     residuals of its inliers among the candidates (``residuals``) within the surface-fit limit.
     """
     inl = np.abs(residuals) < lim.tol
-    max_mean_square = (_STRICT_MAX_RMS_ERROR_M if lim.strict_support else _MAX_RMS_ERROR_M) ** 2
+    if max_rms is None:
+        max_rms = _STRICT_MAX_RMS_ERROR_M if lim.strict_support else _MAX_RMS_ERROR_M
+    max_mean_square = max_rms**2
     return bool(
         abs(x[0]) <= lim.half_width + 0.05
         and x[1] - x[2] >= _bottom_min(lim)
@@ -720,20 +725,7 @@ def _best_cylinder(
         # the subsample found the shape; the final inlier set uses every point
         residuals = _residuals(x, q, u)
         inl = np.abs(residuals) < lim.tol
-        r = float(x[2])
-        plausible = (
-            int(inl.sum()) >= lim.min_inliers
-            and (1.0 - _RADIUS_SLACK) * lim.r_lo <= r <= (1.0 + _RADIUS_SLACK) * lim.r_hi
-            and _within_limits(x, residuals, lim)
-            and _coverage_ok(q[inl], u[inl], x, lim.length, 2.0 * lim.half_width, lim.span)
-            and _support_ratio(x, u[inl], int(inl.sum()), lim) >= _MIN_SUPPORT
-            and _follows_arc(x, q[inl], u[inl], lim.sigma)
-            and (
-                not (lim.strict_support or lim.station_support)
-                or _station_support_ok(q[inl], u[inl], x)
-            )
-        )
-        if not plausible:
+        if not _plausible(x, residuals, inl, q, u, lim):
             continue
         score = _msac(residuals, lim.tol_score)
         if best is None or score > best[0]:
@@ -742,6 +734,33 @@ def _best_cylinder(
         return None
     x = best[1]
     return x, np.abs(_residuals(x, q, u)) < lim.tol
+
+
+def _plausible(
+    x: np.ndarray,
+    residuals: np.ndarray,
+    inl: np.ndarray,
+    q: np.ndarray,
+    u: np.ndarray,
+    lim: _Limits,
+    max_rms: float | None = None,
+) -> bool:
+    """Whether the refined cylinder ``x``, with ``residuals`` and inliers ``inl`` over the
+    points ``(q, u)``, passes the search's tests of a pipe (``max_rms``: the residual limit of
+    :func:`_within_limits`, by default that of the search)."""
+    r = float(x[2])
+    return (
+        int(inl.sum()) >= lim.min_inliers
+        and (1.0 - _RADIUS_SLACK) * lim.r_lo <= r <= (1.0 + _RADIUS_SLACK) * lim.r_hi
+        and _within_limits(x, residuals, lim, max_rms)
+        and _coverage_ok(q[inl], u[inl], x, lim.length, 2.0 * lim.half_width, lim.span)
+        and _support_ratio(x, u[inl], int(inl.sum()), lim) >= _MIN_SUPPORT
+        and _follows_arc(x, q[inl], u[inl], lim.sigma)
+        and (
+            not (lim.strict_support or lim.station_support)
+            or _station_support_ok(q[inl], u[inl], x)
+        )
+    )
 
 
 def _lm_resting(q: np.ndarray, u: np.ndarray, x0: np.ndarray, floor: float) -> np.ndarray:
@@ -1103,13 +1122,33 @@ def _search_stretches(
     stretch = np.clip(np.searchsorted(edges, uu, side="right") - 1, 0, count - 1)
     length = (u_range[1] - u_range[0]) / count
     short = replace(lim, length=length, span=_MIN_STRETCH_SPAN, station_support=True)
-    pieces: list[tuple[np.ndarray, np.ndarray]] = []
+    per: list[list[tuple[np.ndarray, np.ndarray]]] = []
     for i in range(count):
         idx = np.flatnonzero(stretch == i)
-        if idx.size >= lim.min_inliers:
-            pieces += [
-                (x, idx[m]) for x, m in _search(q[idx], uu[idx], short, max_pipes, tol_remove, seed)
-            ]
+        per.append(
+            [(x, idx[m]) for x, m in _search(q[idx], uu[idx], short, max_pipes, tol_remove, seed)]
+            if idx.size >= lim.min_inliers
+            else []
+        )
+    grown = True
+    while grown:
+        grown = False
+        for i in range(count):
+            for j in (i - 1, i + 1):
+                if not 0 <= j < count or len(per[j]) >= max_pipes:
+                    continue
+                edge = float(edges[max(i, j)])
+                for x, m in list(per[i]):
+                    # a pipe the whole-trench search found needs no pieces: grow only the others
+                    if any(_continues(x, y, edge) for y, _ in per[j]) or any(
+                        _clash(fit, (x, m), uu) for fit in found
+                    ):
+                        continue
+                    piece = _grow_piece(x, q, uu, np.flatnonzero(stretch == j), per[j], short, edge)
+                    if piece is not None and not any(_clash(fit, piece, uu) for fit in found):
+                        per[j].append(piece)
+                        grown = True
+    pieces = [piece for found_i in per for piece in found_i]
     out: list[tuple[np.ndarray, np.ndarray]] = []
     for fit in found:
         mine = [piece for piece in pieces if _clash(fit, piece, uu)]
@@ -1123,6 +1162,55 @@ def _search_stretches(
                 continue
         out.append(fit)
     return out + pieces
+
+
+def _continues(x: np.ndarray, y: np.ndarray, edge: float) -> bool:
+    """Whether the cylinders ``x`` and ``y`` of neighbouring stretches are one pipe at the
+    stretches' common edge ``u = edge``: radii within 30 %, axes within the larger radius."""
+    r = max(float(x[2]), float(y[2]))
+    gap = math.hypot(
+        float(x[0] + x[3] * edge - y[0] - y[3] * edge),
+        float(x[1] + x[4] * edge - y[1] - y[4] * edge),
+    )
+    return abs(float(x[2] - y[2])) <= 0.3 * r and gap <= r
+
+
+def _grow_piece(
+    x: np.ndarray,
+    q: np.ndarray,
+    uu: np.ndarray,
+    idx: np.ndarray,
+    there: list[tuple[np.ndarray, np.ndarray]],
+    lim: _Limits,
+    edge: float,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """The piece of the pipe ``x`` in the neighbouring stretch (candidate rows ``idx``), fitted
+    from ``x`` itself, or ``None``. The random search of a stretch can miss a pipe that the next
+    stretch found: in OpenTrench3D Heating Area 1 two pipes over a 7.03 m trench came out as
+    four 1.8 m pieces of the two middle stretches. The fit starts on the stretch's points not
+    explained by its pieces ``there``, uses the tight gate of a refit, and must pass the tests
+    of a piece the search found, with up to :data:`_GROW_MAX_RMS` of residuals (the end
+    stretches' refits there left 20-26 mm), and continue ``x`` at the ``edge``."""
+    for y, _ in there:
+        idx = idx[np.abs(_residuals(y, q[idx], uu[idx])) >= lim.tol]
+    if idx.size < lim.min_inliers:
+        return None
+    r_bounds = (0.5 * lim.r_lo, 2.0 * lim.r_hi)
+    fit = idx[:: max(1, idx.size // _FIT_EVAL)]
+    u_mid = float(np.median(uu[fit]))
+    circle = (float(x[0]), float(x[1] + x[4] * u_mid), float(x[2]))
+    y = _refine_cylinder(q[fit], uu[fit], circle, lim.tol, r_bounds, float(x[3]), _TIGHT_SCHEDULE)
+    if y is None:
+        return None
+    y = _prefer_resting(y, q[fit], uu[fit], lim, r_bounds)
+    residuals = _residuals(y, q[idx], uu[idx])
+    inl = np.abs(residuals) < lim.tol
+    if not (
+        _plausible(y, residuals, inl, q[idx], uu[idx], lim, _GROW_MAX_RMS)
+        and _continues(x, y, edge)
+    ):
+        return None
+    return y, idx[inl]
 
 
 def _explained(

@@ -141,7 +141,7 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   above the floor stopped passing for a pipe sunk in its bedding, 83 were (a DN110 at 10 mm
   noise came out 89–98 mm).
 - Two pipes side by side were tested in 144 scenes (DN110 or DN160 pairs touching, 2 cm or
-  5 cm apart, 6–16 mm noise). 286 of the 288 pipes were sized within 10 % (at least 1 cm), and
+  5 cm apart, 6–16 mm noise). 287 of the 288 pipes were sized within 10 % (at least 1 cm), and
   11 of the pipes reported came out more than 15 mm off, 10 of them in DN110 pairs touching or
   2 cm apart at 13–16 mm noise. Before each pipe was refitted without the points it shares
   with the other, and a fit that cut into the floor was retried on the hypothesis's own width,
