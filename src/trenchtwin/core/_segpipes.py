@@ -9,9 +9,14 @@ longer than its diameter and an arc of at least 90°.
 Each cylinder is the better of two fits: one from the principal axis of the points left, and one
 from two-point hypotheses with their surface normals (RANSAC, as in Schnabel et al. 2007), which
 finds the pipes of a group that holds several side by side. A cylinder that passes inside other
-pipes replaces them when the marked points support it better, and is dropped otherwise. Last,
-each pipe is fitted again to the marked points near its surface, which corrects the pipes the
-search fitted to all points."""
+pipes replaces them when the marked points support it better, and is dropped otherwise; then
+only its points on those pipes are explained, and the rest (a pipe that runs on past them) are
+fitted again. Each pipe is then fitted again to the marked points near its surface, which
+corrects the pipes the search fitted to all points. Last, each pipe is cut into pieces of at
+most half a metre and replaced by them when a piece fitted again to the marked points near it
+fits them better: a sagging or bending pipe or cable is no straight cylinder over its run.
+Each pipe is then followed past its ends, a piece at a time, while the marked points there
+form a pipe that carries it on and that no other pipe explains."""
 
 from __future__ import annotations
 
@@ -28,9 +33,10 @@ from trenchtwin.core._legacy.pipes import _GATE_SCHEDULE, _make_pipe, _refine_cy
 #: Marked voxels this close belong to one group (2 cm voxels: a gap of one missing voxel).
 _LINK_M = 0.045
 #: Fits per group: pipes side by side form one group and are fitted one after the other.
-_MAX_FITS = 16
-#: A group is left after this many fits in a row that are no pipe.
-_MAX_MISSES = 3
+_MAX_FITS = 64
+#: A group is left after this many fits in a row that are no pipe. With the annotated utility
+#: points of the held-out development captures, 3 left 7,000 voxels of one capture unfitted.
+_MAX_MISSES = 10
 #: Arc a pipe's points must span around its axis (12 sectors of 30°).
 _MIN_SECTORS = 3
 #: Inlier distance to a cylinder's surface. The voxel centroids average the scan's noise away: on
@@ -62,6 +68,17 @@ _REPLACE_GAIN = 1.5
 #: times as many marked voxels lie on its surface.
 _REFIT_BAND_M = 0.10
 _REFIT_GAIN = 1.1
+#: Points this close to the surface of a pipe that beat a fit are explained by that pipe.
+_EXPLAINED_M = 0.03
+#: Pieces a pipe is cut into at the end, and how many times as many marked voxels a piece fitted
+#: again needs on its surface to replace the piece (on the held-out development captures 0.5 m
+#: beat 1 and 2 m, and 1.15 beat 1.0 and 1.05).
+_PIECE_M = 0.5
+_PIECE_GAIN = 1.15
+#: Pieces a pipe is followed past each of its ends, at most.
+_MAX_STEPS = 10
+#: Length at each end of a piece that follows a pipe over which it may touch other pipes.
+_JOIN_M = 0.05
 #: A run this short needs this many points: on the OpenTrench3D development captures used to
 #: train the network, short runs on few points were most of the fits away from annotated pipes.
 _SHORT_RUN_M = 0.4
@@ -309,6 +326,8 @@ def segmented_pipes(
                 pool.append(refits[int(np.argmax(mine))])
                 alive.append(True)
                 support.append(max(mine))
+        _fit_pieces(points, normals, r_bounds, min_points, rng, pool, alive)
+        _grow(points, normals, r_bounds, min_points, rng, pool, alive)
     added = [p for p, a in zip(pool[len(found) :], alive[len(found) :], strict=True) if a]
     return added, [i for i in range(len(found)) if not alive[i]]
 
@@ -354,15 +373,146 @@ def _fit_groups(
             fitted, inl = max(pipes, key=lambda f: int(f[1].sum()))
             assert fitted is not None
             misses = 0
-            left = left[~inl]
             hits = [i for i, other in enumerate(pool) if alive[i] and _overlaps(fitted, [other])]
             mine = _support(fitted, points, tol) if hits else 0
             for i in hits:
                 if support[i] < 0:
                     support[i] = _support(pool[i], points, tol)
-            if all(mine > _REPLACE_GAIN * support[i] for i in hits):
+            better = [i for i in hits if not mine > _REPLACE_GAIN * support[i]]
+            if not better:
                 for i in hits:
                     alive[i] = False
                 pool.append(fitted)
                 alive.append(True)
                 support.append(mine if hits else -1)
+            else:
+                explained = np.zeros(len(left), dtype=bool)
+                for i in better:
+                    explained |= _near(pool[i], pts[left], _EXPLAINED_M)
+                if (inl & explained).any():
+                    inl = explained
+            left = left[~inl]
+
+
+def _piece(pipe: LegacyPipe, start: np.ndarray, end: np.ndarray) -> LegacyPipe:
+    """The part of ``pipe`` between ``start`` and ``end`` on its axis."""
+    return LegacyPipe(
+        axis_point=(start + end) / 2,
+        direction=(end - start) / np.linalg.norm(end - start),
+        radius=pipe.radius,
+        start=start,
+        end=end,
+        n_inliers=pipe.n_inliers,
+        rms_error=pipe.rms_error,
+    )
+
+
+def _fit_pieces(
+    points: np.ndarray,
+    normals: np.ndarray,
+    r_bounds: tuple[float, float],
+    min_points: int,
+    rng: np.random.Generator,
+    pool: list[LegacyPipe],
+    alive: list[bool],
+) -> None:
+    """Replace each pipe of ``pool`` by its pieces (at most :data:`_PIECE_M` long) when one of
+    them, fitted again to the marked voxels near it, fits them better."""
+    tol = _TOL_M
+    for i in range(len(pool)):
+        if not alive[i]:
+            continue
+        start = np.asarray(pool[i].start, dtype=np.float64)
+        end = np.asarray(pool[i].end, dtype=np.float64)
+        n = math.ceil(float(np.linalg.norm(end - start)) / _PIECE_M)
+        if n < 2:
+            continue
+        pieces, refitted = [], False
+        for k in range(n):
+            piece = _piece(
+                pool[i], start + (end - start) * k / n, start + (end - start) * (k + 1) / n
+            )
+            best, best_support = piece, _support(piece, points, tol)
+            near = _near(piece, points, _REFIT_BAND_M)
+            if near.sum() >= _MIN_VOXELS:
+                fits = [_fit(points[near], tol, r_bounds, min_points)]
+                hypothesis = _ransac_fit(
+                    points[near], normals[near], tol, r_bounds, min_points, rng
+                )
+                if hypothesis is not None:
+                    fits.append(hypothesis)
+                for fit, _ in fits:
+                    if fit is not None and _overlaps(fit, [piece]):
+                        mine = _support(fit, points, tol)
+                        if mine > _PIECE_GAIN * best_support:
+                            best, best_support, refitted = fit, mine, True
+            pieces.append(best)
+        if refitted:
+            alive[i] = False
+            pool.extend(pieces)
+            alive.extend([True] * len(pieces))
+
+
+def _grow(
+    points: np.ndarray,
+    normals: np.ndarray,
+    r_bounds: tuple[float, float],
+    min_points: int,
+    rng: np.random.Generator,
+    pool: list[LegacyPipe],
+    alive: list[bool],
+) -> None:
+    """Follow each pipe of ``pool`` past both ends: a pipe fitted to the marked voxels near its
+    surface carried on for :data:`_PIECE_M` is added when it continues it (passes inside that
+    carried-on piece) and overlaps no pipe of ``pool``; the next piece starts where it ends."""
+    tol = _TOL_M
+    for i in range(len(pool)):
+        if not alive[i]:
+            continue
+        for sign in (1.0, -1.0):
+            tip = pool[i]
+            heading = sign * (
+                np.asarray(tip.end, dtype=np.float64) - np.asarray(tip.start, dtype=np.float64)
+            )
+            for _ in range(_MAX_STEPS):
+                ends = (
+                    np.asarray(tip.start, dtype=np.float64),
+                    np.asarray(tip.end, dtype=np.float64),
+                )
+                axis = (ends[1] - ends[0]) / np.linalg.norm(ends[1] - ends[0])
+                axis = axis if float(axis @ heading) >= 0.0 else -axis
+                front = max(ends, key=lambda e: float(e @ axis))
+                ahead = _piece(tip, front, front + _PIECE_M * axis)
+                near = _near(ahead, points, _REFIT_BAND_M)
+                if near.sum() < _MIN_VOXELS:
+                    break
+                fits = [_fit(points[near], tol, r_bounds, min_points)]
+                hypothesis = _ransac_fit(
+                    points[near], normals[near], tol, r_bounds, min_points, rng
+                )
+                if hypothesis is not None:
+                    fits.append(hypothesis)
+                grown = [
+                    f
+                    for f, _ in fits
+                    if f is not None
+                    and _overlaps(f, [ahead])
+                    and not any(
+                        a and _overlaps(_trimmed(f), [other])
+                        for other, a in zip(pool, alive, strict=True)
+                    )
+                ]
+                if not grown:
+                    break
+                tip = max(grown, key=lambda f: f.n_inliers)
+                heading = axis
+                pool.append(tip)
+                alive.append(True)
+
+
+def _trimmed(pipe: LegacyPipe) -> LegacyPipe:
+    """``pipe`` without :data:`_JOIN_M` at each end (where it may touch the pipe it follows)."""
+    start, end = np.asarray(pipe.start, dtype=np.float64), np.asarray(pipe.end, dtype=np.float64)
+    length = float(np.linalg.norm(end - start))
+    cut = min(_JOIN_M, length / 4) / length
+    return _piece(pipe, start + cut * (end - start), end - cut * (end - start))

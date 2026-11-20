@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from trenchtwin.core._legacy.models import Pipe as LegacyPipe
-from trenchtwin.core._segpipes import segmented_pipes
+from trenchtwin.core._segpipes import _fit_groups, _near, segmented_pipes
 
 
 def _arc(centre_y: float, radius: float, length: float, seed: int) -> np.ndarray:
@@ -103,3 +103,39 @@ def test_a_found_pipe_off_the_marked_surface_is_fitted_again() -> None:
     assert replaced == [0]
     assert abs(pipe.axis_point[1]) < 0.01
     assert abs(pipe.radius - 0.08) < 0.006
+
+
+def test_a_fit_that_loses_to_a_found_pipe_leaves_the_pipe_past_it_to_be_fitted() -> None:
+    pts = _arc(0.0, 0.08, 3.0, seed=9)
+    found = LegacyPipe(  # the first 2.4 m of the run, on the marked points
+        axis_point=np.array([1.2, 0.0, 0.5]),
+        direction=np.array([1.0, 0.0, 0.0]),
+        radius=0.08,
+        start=np.array([0.0, 0.0, 0.5]),
+        end=np.array([2.4, 0.0, 0.5]),
+    )
+    pool, alive, support = [found], [True], [-1]
+    _fit_groups(pts, pts, 40, (0.02, 0.8), np.random.default_rng(0), pool, alive, support)
+    kept = [p for p, a in zip(pool, alive, strict=True) if a]
+    assert kept[0] is found
+    (pipe,) = kept[1:]
+    assert min(pipe.start[0], pipe.end[0]) > 2.3
+    assert max(pipe.start[0], pipe.end[0]) > 2.9
+
+
+def test_a_sagging_pipe_is_followed_piece_by_piece() -> None:
+    pts = _arc(0.0, 0.08, 3.0, seed=12)
+    pts[:, 2] -= 0.12 * (1.0 - ((pts[:, 0] - 1.5) / 1.5) ** 2)  # 12 cm lower at the middle
+    chord = LegacyPipe(  # the straight pipe between its ends
+        axis_point=np.array([1.5, 0.0, 0.5]),
+        direction=np.array([1.0, 0.0, 0.0]),
+        radius=0.08,
+        start=np.array([0.0, 0.0, 0.5]),
+        end=np.array([3.0, 0.0, 0.5]),
+    )
+    pipes, replaced = segmented_pipes(pts, [chord], 0.005, 40, (0.02, 0.8))
+    on = np.zeros(len(pts), dtype=bool)
+    for pipe in pipes:
+        on |= _near(pipe, pts, 0.02)
+    assert replaced == [0]
+    assert on.mean() > 0.9

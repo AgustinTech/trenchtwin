@@ -1690,6 +1690,8 @@ def _segmented_utilities(
             radius=u.radius,
             start=u.axis_point - u.direction * u.visible_length / 2,
             end=u.axis_point + u.direction * u.visible_length / 2,
+            n_inliers=u.inliers,
+            rms_error=u.rmse,
         )
         for u in utilities
     ]
