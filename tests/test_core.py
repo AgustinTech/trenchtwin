@@ -5,6 +5,7 @@ import pytest
 
 from trenchtwin.config import AnalysisConfig, QAConfig
 from trenchtwin.core import analyze
+from trenchtwin.core._geometry import FloorModel, GroundModel, WallLine, classify
 from trenchtwin.core._pipeline import _voxel_downsample
 from trenchtwin.model import Label, PointCloud, Status
 from trenchtwin.synthetic import (
@@ -141,6 +142,43 @@ def test_straight_pipe_labels_stop_at_the_observed_run():
     utility_points = result.labels == Label.UTILITY
     assert not utility_points[np.abs(station[keep]) > 1.4].any()
     assert utility_points[pipe_points[keep]].mean() > 0.85
+
+
+def test_the_floor_beside_a_pipe_lying_on_it_is_floor_not_pipe():
+    """Regression: on the OpenTrench3D development captures 24 % of the false utility points
+    were floor beside pipes lying on it or sunk into it, within the pipe's surface layer. A
+    photogrammetric scan sees the floor right up to the pipe from oblique views (the project's
+    generator hides everything below a pipe's outline, so its scenes never hold that floor)."""
+    rng = np.random.default_rng(6)
+    r, n_floor, n_pipe = 0.1, 8000, 4000
+    floor_pts = np.column_stack(
+        [rng.uniform(-2, 2, n_floor), rng.uniform(-0.5, 0.5, n_floor), np.zeros(n_floor)]
+    )
+    t, phi = rng.uniform(-2, 2, n_pipe), rng.uniform(-0.8 * np.pi, 0.8 * np.pi, n_pipe)
+    pipe_pts = np.column_stack([t, r * np.sin(phi), r + r * np.cos(phi)])  # all but the underside
+    suv = np.vstack([floor_pts, pipe_pts]) + rng.normal(0.0, 0.003, (n_floor + n_pipe, 3))
+    floor = FloorModel(
+        u=np.array([-2.0, 2.0]),
+        h=np.zeros(2),
+        measured=np.ones(2, dtype=bool),
+        sigma=0.003,
+        fallback=False,
+        covered=np.zeros(2, dtype=bool),
+    )
+    labels = classify(
+        suv,
+        GroundModel(h0=1.2, gu=0.0, gv=0.0, sigma=0.005),
+        WallLine(a=0.5, b=0.0, sigma=0.005, n=900),
+        WallLine(a=-0.5, b=0.0, sigma=0.005, n=900),
+        floor,
+        4.0,
+        [(np.array([0.0, 0.0, r]), np.array([1.0, 0.0, 0.0]), r)],
+        [2.0],
+        [0.0125],
+    )
+    assert not (labels[:n_floor] == Label.UTILITY).any()
+    above_floor = suv[n_floor:, 2] > floor.band
+    assert np.mean(labels[n_floor:][above_floor] == Label.UTILITY) > 0.97
 
 
 def test_straight_pipe_fit_rejects_rough_earth_berm():

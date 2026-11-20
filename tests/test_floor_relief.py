@@ -16,8 +16,9 @@ import pytest
 
 from scene_builder import shaped_trench
 from trenchtwin.config import AnalysisConfig
-from trenchtwin.core import analyze
+from trenchtwin.core import _pipeline, analyze
 from trenchtwin.core._legacy.models import PointCloud as LegacyCloud
+from trenchtwin.core._legacy.models import Trench as LegacyTrench
 from trenchtwin.core._legacy.pipes import _coverage_ok
 from trenchtwin.core._legacy.trench import detect_trench
 
@@ -159,6 +160,39 @@ def test_the_second_pipe_search_does_not_lose_ducts_the_first_one_found() -> Non
     an = analyze(cloud, AnalysisConfig())
     # noise over 0.4 radii: the diameters are reported as uncertain, the ducts must be there
     assert [u.diameter_mm for u in an.utilities] == pytest.approx([64.0, 64.0], abs=10.0)
+
+
+def test_a_search_on_relief_that_loses_pipes_does_not_replace_the_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Regression (OpenTrench3D Heating Area 1, Area_1_Site_3_part_2): the floor measured
+    # beside two DN400 departed from its line at three stations (-37, -29 and +76 mm, at 3 mm
+    # scan noise), the second search ran on that relief, measured the floor layer 27 mm thick
+    # instead of 10 mm and widened its tolerances with it; every fit of the pipes then left
+    # over 20 mm of residuals, and pieces of them were found over 5.7 of their 11.5 m. A
+    # synthetic cylinder survives such a relief, so here the search on it loses a pipe, as the
+    # real one did: the pipes found over the flat floor, which run clearly farther, stand.
+    cloud, _ = shaped_trench(
+        length=6.6, width=1.8, pipes=((0.2, 0.25), (0.2, -0.3)), noise=0.005, seed=0
+    )
+
+    def spikes(floor: object, stations_u: np.ndarray, *args: object) -> np.ndarray:
+        out = np.zeros(len(stations_u))
+        for u, departure in ((1.11, -0.037), (1.35, -0.029), (2.34, 0.076)):
+            out[int(np.argmin(np.abs(stations_u - u)))] = departure
+        return out
+
+    search = _pipeline.detect_pipes
+
+    def loses_a_pipe_on_relief(cloud: LegacyCloud, trench: LegacyTrench, **kwargs: object) -> list:
+        found = search(cloud, trench, **kwargs)
+        heights = np.asarray(trench.centre_line)[:, 2]
+        return found[:1] if np.abs(np.diff(heights, 2)).max() > 1e-6 else found
+
+    monkeypatch.setattr(_pipeline, "_relief_beside_pipes", spikes)
+    monkeypatch.setattr(_pipeline, "detect_pipes", loses_a_pipe_on_relief)
+    an = analyze(cloud, AnalysisConfig())
+    assert [u.diameter_mm for u in an.utilities] == pytest.approx([400.0, 400.0], abs=10.0)
 
 
 @pytest.mark.parametrize("floor_noise", [0.01, 0.015])
@@ -451,6 +485,24 @@ def test_scan_noise_correlated_in_space_is_no_debris_on_the_floor(
     assert not _warned(an, _ON_FLOOR)
 
 
+@pytest.mark.parametrize(
+    ("radius", "floor_noise", "noise", "seed"),
+    [(0.1, 0.04, 0.004, 3), (0.055, 0.04, 0.004, 4), (0.055, 0.03, 0.008, 4)],
+)
+def test_a_rough_floor_is_not_fitted_into_the_pipe_lying_on_it(
+    radius: float, floor_noise: float, noise: float, seed: int
+) -> None:
+    # Regression: the pipe search sized its inlier band from the spread of the floor layer, which
+    # on a rough floor (3-4 cm of scatter here, on 4-8 mm of scan noise) is mostly the floor's
+    # own roughness: the band took the floor beside the pipe into its surface, and a DN200 came
+    # out 258 mm, a DN110 143 mm or as four pieces of 88-100 mm
+    cloud, _ = shaped_trench(
+        width=1.0, pipes=((radius, 0.2),), floor_noise=floor_noise, noise=noise, seed=seed
+    )
+    an = analyze(cloud, AnalysisConfig())
+    assert [u.diameter_mm for u in an.utilities] == pytest.approx([2000.0 * radius], abs=6.0)
+
+
 @pytest.mark.parametrize("relief", [0.07, 0.1])
 def test_ground_relief_is_not_scan_noise(relief: float) -> None:
     # a narrow trench with a centred DN110 under a ground rising and falling by decimetres:
@@ -463,13 +515,13 @@ def test_ground_relief_is_not_scan_noise(relief: float) -> None:
     assert [round(u.diameter_mm, -1) for u in an.utilities] == [110.0]
     assert not _warned(an, "scan noise")
     assert not _warned(an, "floor between the walls is hidden")
-    # the ground plane is fitted through the relief, so depth carries a little of it
+    # the ground surface is a smoothed fit of the relief, so depth carries a little of it
     assert an.geometry.depth_mean == pytest.approx(truth["depth"], abs=0.015)
 
 
 def test_scan_noise_is_measured_about_local_planes_of_the_ground() -> None:
     cloud, _ = shaped_trench(width=0.6, ground_relief=0.1, noise=0.005, seed=8)
-    trench = detect_trench(LegacyCloud(points=cloud.xyz), seed=0)
+    trench = detect_trench(LegacyCloud(points=cloud.xyz))
     assert trench.ground_sigma > 0.012
     assert trench.scan_sigma == pytest.approx(0.005, rel=0.2)
 

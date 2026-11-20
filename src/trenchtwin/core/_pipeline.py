@@ -24,6 +24,7 @@ from trenchtwin.core._geometry import (
     local_wall_offsets,
     robust_line,
 )
+from trenchtwin.core._ground import GroundSurface
 from trenchtwin.core._legacy.models import Pipe as LegacyPipe
 from trenchtwin.core._legacy.models import PointCloud as LegacyCloud
 from trenchtwin.core._legacy.models import Trench as LegacyTrench
@@ -71,6 +72,9 @@ _RELIEF_STATIONS = 3
 _RELIEF_REDO = 1.0
 #: ... and again while it keeps changing, this many times at most.
 _RELIEF_REDOS = 2
+#: ... and its pipes stand unless those found over the floor line run this many times their
+#: length (the pipe search's own margin for following a relief, ``_FOLLOW_GAIN``).
+_RELIEF_LOSS = 1.1
 #: The trench is reported as curved when its walls bow more than this (m) off a straight line
 #: over its length (the sagitta): every measurement uses one straight axis.
 _MAX_BOW = 0.1
@@ -97,6 +101,10 @@ _CROSSING_MIN_SPAN = 0.8  # fraction of the wall-to-wall run a crossing pipe mus
 _HALO_M = 0.10  # m, the space above a crossing run beside its surface
 _CROSSING_MAX_HALO = 0.25  # points there, as a fraction of the surface count, that reject it
 _STEEP_ALONG_DEG = 30.0  # along-axis runs this steep or more are tested for crowding too
+#: A cylinder whose crown lies less than this below the ground (m) and whose surface lies less
+#: than _RIM_GAP from a side wall, or behind it, is the trench's rim (see :func:`_at_the_rim`)
+_RIM_COVER = 0.25
+_RIM_GAP = 0.08  # m
 #: Largest share of a fitted cylinder's surface count observed inside it (an earth bank or a
 #: floor-wall corner fitted as a large pipe encloses material; a pipe is hollow to the scanner)
 _MAX_ENCLOSED = 0.02
@@ -104,6 +112,14 @@ _MAX_ENCLOSED = 0.02
 #: straight model departs from a pipe that bends with the floor or enters a wall obliquely by
 #: a few centimetres, and those departures must not reach the core
 _MIN_ENCLOSED_CORE = 0.10
+#: ... counting only the points this close to the axis (fraction of the radius): material fills
+#: a cylinder fitted to a bank through its middle, while a pipe's own surface that bends away
+#: from the straight model stays near the model's surface
+_ENCLOSED_DEPTH = 0.5
+#: ... unless more than this share of the surface count lies within 30 deg of the top: a
+#: cylinder seen by its crown alone does not show its size, and a larger object it was fitted
+#: to crosses its core with its own flanks
+_MAX_CROWN_SHARE = 0.7
 # m, largest bow shared by both walls before the straight axis is flagged
 _STRAIGHT_AXIS_TOL_M = 0.10
 #: Largest share of the trench opening seen covered at ground level before the scan is taken
@@ -225,13 +241,86 @@ class _Detection:
     floor_z: float
     ground_z_centre: float
     ground: Plane
+    #: the ground itself: that plane, plus a smooth field where the ground departs from it
+    surface: GroundSurface
     ground_sigma: float
     floor_slope: float
     #: Scan noise (m): the spread of the ground about local planes, without its relief.
     noise: float
 
 
-def _detect_frame(xyz: np.ndarray, rng: np.random.Generator) -> _Detection:
+@dataclass(frozen=True, slots=True)
+class _Fit:
+    """Walls, first floor line and pipes of one trench axis."""
+
+    det: _Detection
+    gm: GroundModel
+    suv: np.ndarray
+    left: WallLine
+    right: WallLine
+    shape: _FloorShape
+    covered: float
+    utilities: list[Utility]
+
+
+def _stations(length: float, config: AnalysisConfig) -> tuple[np.ndarray, float]:
+    """Profile stations along the trench and the half window of each."""
+    n_st = max(2, round(length / config.profile_step) + 1)
+    stations_u = np.linspace(-length / 2, length / 2, n_st)
+    return stations_u, config.profile_step / 2 + config.section_half_width
+
+
+def _walls_and_pipes(
+    xyz: np.ndarray, det: _Detection, config: AnalysisConfig, *, along: bool
+) -> _Fit:
+    """Side and end walls, the first floor line and the pipes for the axis of ``det``: straight
+    runs when ``along``, else the pipes of a bent trench."""
+    det, gm, suv, left, right = _refine_frame(xyz, det)
+    stations_u, half_window = _stations(det.length, config)
+    # The pipe detector looks for pipes above the floor line: a first floor profile (lowest
+    # layer between the walls, checked against the wall foot) replaces the detector's line,
+    # which lands on a pipe crown when pipes cover most of a narrow floor.
+    det, shape = _refine_floor_line(suv, det, left, right, stations_u, half_window)
+    floor_h0 = det.floor_z - float(det.frame.origin[2])
+    # Utilities run BEFORE the floor: the pipe neighbourhoods are excluded from the floor
+    # points, so a pipe lying on the floor cannot lift the floor level (and depth/volume).
+    # Under a lid the scan is no open trench and no pipes are searched: an indoor scan passed
+    # for a 2.5 m deep trench, and two pipes were fitted to things on the room's floor.
+    covered = _covered_opening(suv, gm, left, right, det.length, floor_h0, det.noise)
+    if covered > _MAX_COVERED_OPENING:
+        utilities: list[Utility] = []
+    elif along:
+        utilities = _detect_utilities(xyz, suv, det, left, right, config, shape)
+    else:
+        utilities = _bend_utilities(xyz, det, config)
+    return _Fit(det, gm, suv, left, right, shape, covered, utilities)
+
+
+def _is_square(det: _Detection) -> bool:
+    """A pit about as wide as it is long, whose axis the footprint does not settle."""
+    return max(det.length, det.width) < _AMBIGUOUS_AXIS_RATIO * min(det.length, det.width)
+
+
+def _turned(det: _Detection) -> _Detection:
+    """``det`` with its axis turned a quarter turn (x component kept non-negative)."""
+    u = np.array([-float(det.frame.u[1]), float(det.frame.u[0])])
+    if u[0] < 0.0 or (u[0] == 0.0 and u[1] < 0.0):
+        u = -u
+    frame = TrenchFrame.from_axis(det.frame.origin, u)
+    return replace(det, frame=frame, length=det.width, width=det.length)
+
+
+def _pipe_points(utilities: list[Utility]) -> int:
+    """Points explained by the pipes found."""
+    return sum(u.inliers for u in utilities)
+
+
+def _pipe_length(utilities: list[Utility]) -> float:
+    """Length (m) along which the pipes found are seen."""
+    return sum(u.visible_length for u in utilities)
+
+
+def _detect_frame(xyz: np.ndarray) -> _Detection:
     """Run the trench detector and express its result as a horizontal trench frame.
 
     The detector fits the ground on a ring around the trench (so a large floor can never pass
@@ -243,10 +332,10 @@ def _detect_frame(xyz: np.ndarray, rng: np.random.Generator) -> _Detection:
     warnings, so a ground that rises and falls around the trench is not taken for a noisy scan.
     """
     try:
-        trench = detect_trench(LegacyCloud(points=xyz), seed=int(rng.integers(0, 2**31)))
+        trench = detect_trench(LegacyCloud(points=xyz))
     except ValueError as exc:
         raise AnalysisError(str(exc)) from exc
-    if trench.ground_plane is None:  # pragma: no cover - detector always sets it
+    if trench.ground_plane is None or trench.ground_surface is None:  # pragma: no cover
         raise AnalysisError("No ground plane found.")
     cl = np.asarray(trench.centre_line, dtype=np.float64)
     chord = cl[-1] - cl[0]
@@ -265,6 +354,7 @@ def _detect_frame(xyz: np.ndarray, rng: np.random.Generator) -> _Detection:
         floor_z=float(trench.floor_z),
         ground_z_centre=ground_z_centre,
         ground=ground,
+        surface=trench.ground_surface,
         ground_sigma=float(np.clip(trench.ground_sigma, 1e-3, 0.05)),
         floor_slope=float(trench.floor_slope),
         noise=float(np.clip(min(trench.scan_sigma, trench.ground_sigma), 1e-3, 0.05)),
@@ -285,7 +375,7 @@ def _refine_frame(
     frame coords, left, right)``.
     """
     frame = det.frame
-    gm = GroundModel.from_plane(det.ground, frame, det.ground_sigma)
+    gm = GroundModel.from_surface(det.surface, frame, det.ground_sigma)
     suv = frame.to_frame(xyz)
     floor_h0 = det.floor_z - float(frame.origin[2])
     left, right = fit_walls(suv, gm, floor_h0, det.floor_slope, det.width, det.length)
@@ -300,7 +390,7 @@ def _refine_frame(
             frame.origin, np.array([ux * cos_t - uy * sin_t, ux * sin_t + uy * cos_t])
         )
         det = replace(det, frame=frame)
-        gm = GroundModel.from_plane(det.ground, frame, det.ground_sigma)
+        gm = GroundModel.from_surface(det.surface, frame, det.ground_sigma)
         suv = frame.to_frame(xyz)
         left, right = fit_walls(suv, gm, floor_h0, det.floor_slope, det.width, det.length)
     if left.n == 0 or right.n == 0:
@@ -315,7 +405,7 @@ def _refine_frame(
     # side of a 2 m deep trench with a 12 % cross-fall).
     c_v = 0.5 * float(left.at(floor_h0) + right.at(floor_h0))
     xy = frame.origin[:2] + c_u * frame.u[:2] + c_v * frame.v[:2]
-    gz = float(det.ground.z_at(xy[0], xy[1]))
+    gz = float(det.surface.z_at(xy[0], xy[1]))
     dz = gz - float(frame.origin[2])
     frame = TrenchFrame.from_axis(np.array([xy[0], xy[1], gz]), frame.u[:2])
     det = replace(
@@ -326,7 +416,7 @@ def _refine_frame(
         ground_z_centre=gz,
         floor_z=det.floor_z + det.floor_slope * c_u,
     )
-    gm = GroundModel.from_plane(det.ground, frame, det.ground_sigma)
+    gm = GroundModel.from_surface(det.surface, frame, det.ground_sigma)
     suv = suv - np.array([c_u, c_v, dz])
     # v = a + b h in the old frame -> v' = (a + b dz - c_v) + b h' in the translated one
     left = replace(left, a=left.a + left.b * dz - c_v)
@@ -604,10 +694,17 @@ def _encloses_material(pipe: LegacyPipe, xyz: np.ndarray, noise: float) -> bool:
 
     Seen from outside, a pipe is a hollow shell. On OpenTrench3D scans, large cylinders fitted
     to earth banks enclosed 5-34 % of their shell count in points; every pipe of the synthetic
-    benchmark and every annotated pipe fit under 0.1 %. A pipe whose inner core is narrower
-    than :data:`_MIN_ENCLOSED_CORE` is not tested: a DN110-160 that bends with a wavy floor, or
+    benchmark fit under 0.1 %. A pipe whose inner core is narrower than
+    :data:`_MIN_ENCLOSED_CORE` is not tested: a DN110-160 that bends with a wavy floor, or
     crosses the trench at 17-30 deg into the walls, left 3-31 % of its count inside its
-    straight model.
+    straight model. Only points within :data:`_ENCLOSED_DEPTH` of the radius count, unless the
+    cylinder is seen by its crown alone (:data:`_MAX_CROWN_SHARE`): on 197 OpenTrench3D
+    development-area captures, counting the whole core dropped 18 fits on annotated utilities
+    (a district-heating pipe whose surface lay 6 cm inside its straight fit along half the run
+    held 8.6 % there) against 5 on other surfaces, four of which still hold 4-33 % in the
+    middle. One of the 18 was a 0.179 m cylinder on the crown of a utility about 0.8 m wide,
+    with 89 % of its surface count within 30 deg of its top; the 18 other fits tested in
+    eleven of those captures held 25-51 % there.
     """
     radius = float(pipe.radius)
     inner = radius - max(0.3 * radius, 3.0 * noise)
@@ -626,13 +723,20 @@ def _encloses_material(pipe: LegacyPipe, xyz: np.ndarray, noise: float) -> bool:
     along = rel @ direction
     radial = np.sqrt(np.maximum(np.einsum("ij,ij->i", rel, rel) - along * along, 0.0))
     run = (along >= 0.0) & (along <= length)
-    shell = int(np.count_nonzero(run & (np.abs(radial - radius) < band)))
-    inside = int(np.count_nonzero(run & (radial < inner)))
-    return inside > _MAX_ENCLOSED * max(shell, 1)
+    on_shell = run & (np.abs(radial - radius) < band)
+    shell = int(np.count_nonzero(on_shell))
+    limit = _MAX_ENCLOSED * max(shell, 1)
+    if np.count_nonzero(run & (radial < _ENCLOSED_DEPTH * radius)) > limit:
+        return True
+    if np.count_nonzero(run & (radial < inner)) <= limit:
+        return False
+    up = np.array([0.0, 0.0, 1.0]) - direction[2] * direction
+    top = rel[on_shell] @ (up / np.linalg.norm(up)) > radial[on_shell] * math.cos(math.radians(30))
+    return int(np.count_nonzero(top)) > _MAX_CROWN_SHARE * shell
 
 
 def _utilities_from_pipes(
-    pipes: list[LegacyPipe], frame: TrenchFrame, length: float, ground: Plane
+    pipes: list[LegacyPipe], frame: TrenchFrame, length: float, ground: GroundSurface
 ) -> list[Utility]:
     """Utilities from fitted cylinders; cover is measured to the ground above each pipe."""
     utilities = []
@@ -748,6 +852,7 @@ def _detect_utilities(
         seed=config.seed,
         # the centre line lies on the measured floor profile (see _refine_floor_line)
         floor_window=max(_PIPE_FLOOR_WINDOW, 5.0 * det.noise),
+        noise=det.noise,
     )
 
     pipes = [pipe for pipe in pipes if not _encloses_material(pipe, xyz, det.noise)]
@@ -773,7 +878,25 @@ def _detect_utilities(
         pipes += _crossing_pipes(
             xyz, suv, in_trench, pipes, det, left, right, config, shape, side * _DIAGONAL_DEG
         )
-    return _utilities_from_pipes(pipes, frame, length, det.ground)
+    pipes = [pipe for pipe in pipes if not _at_the_rim(pipe, frame, left, right, det.surface)]
+    return _utilities_from_pipes(pipes, frame, length, det.surface)
+
+
+def _at_the_rim(
+    pipe: LegacyPipe, frame: TrenchFrame, left: WallLine, right: WallLine, ground: GroundSurface
+) -> bool:
+    """True for a cylinder fitted to the rim of the trench rather than to a pipe: its crown less
+    than :data:`_RIM_COVER` below the ground and its surface less than :data:`_RIM_GAP` from a
+    side wall, or behind it. On the 197 OpenTrench3D development captures 8 runs lay there
+    (crowns 0.05-0.19 m down, one above the ground, surfaces within 5 cm of the wall), on bulges
+    of the wall just below the rim, and no pipe did; the shallowest pipe within 8 cm of a wall
+    has its crown 0.32 m down."""
+    mid = np.asarray(pipe.axis_point, dtype=np.float64)
+    radius = float(pipe.radius)
+    if float(ground.z_at(mid[0], mid[1])) - (float(mid[2]) + radius) >= _RIM_COVER:
+        return False
+    _, v, h = frame.to_frame(mid.reshape(1, 3))[0]
+    return min(float(left.at(h)) - v, v - float(right.at(h))) - radius < _RIM_GAP
 
 
 def _crossing_pipes(
@@ -875,6 +998,7 @@ def _crossing_pipes(
         radius_range=(config.utility_min_radius, config.utility_max_radius),
         seed=config.seed,
         floor_window=max(_PIPE_FLOOR_WINDOW, 5.0 * det.noise),
+        noise=det.noise,
         strict_support=True,
     )
     kept: list[LegacyPipe] = []
@@ -1117,7 +1241,7 @@ def _measure_geometry(
 
     # --- polylines -------------------------------------------------------------------------------
     cl_pts = frame.from_frame(np.column_stack([st_u, np.zeros(n_st), floor_h]))
-    outline = _make_outline(frame, length, rim_l_c, rim_r_c, left, right, ground)
+    outline = _make_outline(frame, length, rim_l_c, rim_r_c, left, right, det.surface)
 
     profile = LongProfile(
         stations=stations,
@@ -1165,7 +1289,7 @@ def _make_outline(
     rim_r: float,
     left: WallLine,
     right: WallLine,
-    ground: Plane,
+    ground: GroundSurface,
 ) -> np.ndarray:
     """Closed rim polygon: each side wall where it meets the ground, at both trench ends."""
     hl = length / 2
@@ -1212,6 +1336,29 @@ def _clearance(a: Utility, b: Utility) -> float:
     da, db = a.visible_length * a.direction, b.visible_length * b.direction
     gap = _segment_distance(a.axis_point - 0.5 * da, da, b.axis_point - 0.5 * db, db)
     return gap - a.radius - b.radius
+
+
+def _one_pipe(a: Utility, b: Utility) -> bool:
+    """Whether ``a`` and ``b`` are consecutive runs of one pipe, as a pipe that bends along a
+    long trench is reported (straight runs end to end): where they meet, halfway between their
+    nearest ends, their axes lie within the smaller radius of each other, and the radii agree
+    within a quarter of the larger one. Two pipes cannot share an axis, so a gap between such
+    runs is no clearance."""
+    ends = [
+        [u.axis_point + s * 0.5 * u.visible_length * u.direction for s in (-1.0, 1.0)]
+        for u in (a, b)
+    ]
+    ea, eb = min(
+        ((p, q) for p in ends[0] for q in ends[1]), key=lambda e: float(np.linalg.norm(e[0] - e[1]))
+    )
+    at = 0.5 * (ea + eb)
+    on_a, on_b = (
+        u.axis_point + float((at - u.axis_point) @ u.direction) * u.direction for u in (a, b)
+    )
+    return bool(
+        np.linalg.norm(on_a - on_b) < min(a.radius, b.radius)
+        and abs(a.radius - b.radius) < 0.25 * max(a.radius, b.radius)
+    )
 
 
 def _run_qa(
@@ -1426,8 +1573,15 @@ def _run_qa(
             "OK" if u.cover >= cfg.min_utility_cover else f"{u.id} cover {u.cover:.2f} m < min.",
         )
 
+    pipe = list(range(len(utilities)))  # runs of one pipe share the index of one of them
     for i, u1 in enumerate(utilities):
-        for u2 in utilities[i + 1 :]:
+        for j, u2 in enumerate(utilities[i + 1 :], start=i + 1):
+            if _one_pipe(u1, u2):
+                pipe = [pipe[i] if k == pipe[j] else k for k in pipe]
+    for i, u1 in enumerate(utilities):
+        for j, u2 in enumerate(utilities[i + 1 :], start=i + 1):
+            if pipe[i] == pipe[j]:
+                continue
             gap = _clearance(u1, u2)
             add(
                 f"utility.{u1.id}-{u2.id}.clearance",
@@ -1488,7 +1642,6 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
         timings[name] = (now - t_start) * 1000
         return now
 
-    rng = np.random.default_rng(config.seed)
     xyz_local = cloud.xyz
 
     if len(cloud) < config.qa.min_points:
@@ -1515,13 +1668,13 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
         raise AnalysisError("Too few points after pre-processing.")
 
     # Trench frame and the shared ground model
-    det = _detect_frame(xyz, rng)
+    det = _detect_frame(xyz)
     t1 = _tick("frame", t1)
 
     # Side walls, each fitted on its own; end walls give the length and re-centre the frame
     # Evidence against one straight trench, in the detector's own frame: a below-ground
     # footprint that leaves the fitted trench (an elbow), where straight pipes are not searched.
-    depth_below = -det.ground.signed_distance(xyz)
+    depth_below = det.surface.depth(xyz)
     footprint_conflict = _footprint_conflict(
         det.frame.to_frame(xyz),
         depth_below,
@@ -1530,7 +1683,15 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
         det.ground_z_centre - det.floor_z,
     )
 
-    det, gm, suv, left, right = _refine_frame(xyz, det)
+    # In a pit about as wide as it is long the detector's axis is a guess: the pipes are
+    # searched along both axes, and the one along which they explain more points is kept.
+    fit = _walls_and_pipes(xyz, det, config, along=footprint_conflict is None)
+    if footprint_conflict is None and _is_square(fit.det):
+        turned = _walls_and_pipes(xyz, _turned(det), config, along=True)
+        if _pipe_points(turned.utilities) > _pipe_points(fit.utilities):
+            fit = turned
+    det, gm, suv, left, right, shape = fit.det, fit.gm, fit.suv, fit.left, fit.right, fit.shape
+    covered, utilities = fit.covered, fit.utilities
     frame, length = det.frame, det.length
     for name, wall in (("left", left), ("right", right)):
         if wall.n == 0:
@@ -1553,29 +1714,8 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     mid_wall = (depth_below > 0.05) & (height >= 0.3 * depth_below) & (height <= 0.7 * depth_below)
     wall_scan = mid_wall & (np.abs(suv[:, 1]) < 1.5 * det.width)
     wall_bow = _wall_bow(suv[wall_scan, 0], suv[wall_scan, 1], length, det.width)
-    t1 = _tick("walls", t1)
-
-    n_st = max(2, round(length / config.profile_step) + 1)
-    stations_u = np.linspace(-length / 2, length / 2, n_st)
-    half_window = config.profile_step / 2 + config.section_half_width
-    # The pipe detector looks for pipes above the floor line: a first floor profile (lowest
-    # layer between the walls, checked against the wall foot) replaces the detector's line,
-    # which lands on a pipe crown when pipes cover most of a narrow floor.
-    det, shape = _refine_floor_line(suv, det, left, right, stations_u, half_window)
+    stations_u, half_window = _stations(length, config)
     floor_h0 = det.floor_z - float(frame.origin[2])
-    t1 = _tick("floor_line", t1)
-
-    # Utilities run BEFORE the floor: the pipe neighbourhoods are excluded from the floor
-    # points, so a pipe lying on the floor cannot lift the floor level (and depth/volume).
-    # Under a lid the scan is no open trench and no pipes are searched: an indoor scan passed
-    # for a 2.5 m deep trench, and two pipes were fitted to things on the room's floor.
-    covered = _covered_opening(suv, gm, left, right, length, floor_h0, det.noise)
-    if covered > _MAX_COVERED_OPENING:
-        utilities = []
-    elif footprint_conflict is None:
-        utilities = _detect_utilities(xyz, suv, det, left, right, config, shape)
-    else:
-        utilities = _bend_utilities(xyz, det, config)
     pipes_f = _pipes_in_frame(utilities, frame)
     floor = fit_floor(
         suv,
@@ -1597,8 +1737,15 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     # pipe resting on the crests of a wavy floor was otherwise fitted down to its mean level).
     # A duct bending with the floor hides it until the duct is fitted right, so the profile
     # measured beside it may tell more relief once more (a DN110 came out 83 and 88 mm after
-    # one search): the search runs again while the relief changes, twice at most.
+    # one search): the search runs again while the relief changes, twice at most. A relief
+    # measured at a few stations may be none the pipes can follow (OpenTrench3D Heating Area 1,
+    # Area_1_Site_3_part_2: departures of -37, -29 and +76 mm at three stations widened the
+    # floor layer the search measured from 10 to 27 mm and lost half of two DN400), so the
+    # pipes found on it stand only when they run about as far as those of the first search
+    # (_RELIEF_LOSS). Their length, not their points: a pipe fitted down to the mean level of
+    # a wavy floor is too large and explains more points than the right one.
     line0 = (floor_h0, det.floor_slope)
+    first_length = _pipe_length(utilities)
     for _ in range(_RELIEF_REDOS):
         relief = _relief_beside_pipes(
             _without_step(floor, shape), stations_u, length, line0, det.noise, shape.relief
@@ -1606,8 +1753,13 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
         redo = np.max(np.abs(relief - shape.relief)) > _RELIEF_REDO * det.noise
         if not (footprint_conflict is None and utilities and redo):
             break
+        redone = _detect_utilities(
+            xyz, suv, det, left, right, config, replace(shape, relief=relief)
+        )
+        if first_length > _RELIEF_LOSS * _pipe_length(redone):
+            break
         shape = replace(shape, relief=relief)
-        utilities = _detect_utilities(xyz, suv, det, left, right, config, shape)
+        utilities = redone
         pipes_f = _pipes_in_frame(utilities, frame)
         floor = fit_floor(
             suv,

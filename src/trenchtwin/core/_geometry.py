@@ -32,7 +32,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from trenchtwin.model import Label, Plane, TrenchFrame
+from trenchtwin.model import Label, TrenchFrame
+
+from ._ground import GroundSurface
 
 __all__ = [
     "FloorModel",
@@ -58,6 +60,13 @@ _MIN_WALL_POINTS = 20
 _MIN_WALL_SPAN = 0.05
 #: Steepest wall batter accepted as a wall (|dv/dh|; 1.5 is ~34 deg from horizontal).
 _MAX_WALL_BATTER = 1.5
+#: Distances (m) from an end wall's face over which the wall band and the floor are counted inside
+#: the trench and beyond the face, and the share of the inside count beyond which they go on past
+#: the face, so that it is no end wall. The floor is counted from farther out: a face's own foot
+#: can lie behind the face fitted to the band (see fit_end_walls).
+_END_WINDOW = (0.1, 0.5)
+_FLOOR_WINDOW = (0.3, 0.5)
+_MAX_BEYOND_END = 0.5
 #: Height bins of the wall band in which the outermost layer is located, and how many of them
 #: must see it for a wall fit.
 _WALL_BINS = 7
@@ -183,38 +192,58 @@ def robust_line(x: np.ndarray, y: np.ndarray, iters: int = 4) -> tuple[float, fl
     return a - b * x0, b, max(sigma, 1e-4)
 
 
+#: Fixed-point steps that move a rim height from the ground's plane onto its surface.
+_RIM_STEPS = 6
+
+
 @dataclass(frozen=True, slots=True)
 class GroundModel:
-    """Ground plane in the trench frame: ``h = h0 + gu * u + gv * v``; ``sigma`` its noise."""
+    """Ground in the trench frame: the plane ``h = h0 + gu * u + gv * v``, or the ground
+    ``surface`` (local xyz) when it departs from that plane; ``sigma`` its noise."""
 
     h0: float
     gu: float
     gv: float
     sigma: float
+    #: non-planar ground (local xyz) and the frame that maps ``(u, v)`` onto it
+    surface: GroundSurface | None = None
+    frame: TrenchFrame | None = None
 
     @classmethod
-    def from_plane(cls, plane: Plane, frame: TrenchFrame, sigma: float) -> GroundModel:
-        """Express ``plane`` (local xyz) in the horizontal trench ``frame``."""
-        n = plane.normal
-        gx, gy = -float(n[0] / n[2]), -float(n[1] / n[2])
-        z0 = float(plane.z_at(frame.origin[0], frame.origin[1]))
+    def from_surface(cls, surface: GroundSurface, frame: TrenchFrame, sigma: float) -> GroundModel:
+        """Express ``surface`` (local xyz) in the horizontal trench ``frame``; ``gu``/``gv`` are
+        the slopes of its plane."""
+        z0 = float(surface.z_at(frame.origin[0], frame.origin[1]))
         return cls(
             h0=z0 - float(frame.origin[2]),
-            gu=gx * float(frame.u[0]) + gy * float(frame.u[1]),
-            gv=gx * float(frame.v[0]) + gy * float(frame.v[1]),
+            gu=surface.a * float(frame.u[0]) + surface.b * float(frame.u[1]),
+            gv=surface.a * float(frame.v[0]) + surface.b * float(frame.v[1]),
             sigma=float(sigma),
+            surface=None if surface.is_plane else surface,
+            frame=None if surface.is_plane else frame,
         )
 
     def at(self, u: np.ndarray | float, v: np.ndarray | float) -> np.ndarray:
         """Ground height at frame position ``(u, v)``."""
-        return np.asarray(self.h0 + self.gu * np.asarray(u) + self.gv * np.asarray(v))
+        if self.surface is None or self.frame is None:
+            return np.asarray(self.h0 + self.gu * np.asarray(u) + self.gv * np.asarray(v))
+        f = self.frame
+        u, v = np.asarray(u, dtype=np.float64), np.asarray(v, dtype=np.float64)
+        x = float(f.origin[0]) + u * float(f.u[0]) + v * float(f.v[0])
+        y = float(f.origin[1]) + u * float(f.u[1]) + v * float(f.v[1])
+        return np.asarray(self.surface.z_at(x, y) - float(f.origin[2]))
 
     def rim_height(self, u: np.ndarray, a: np.ndarray, b: float) -> np.ndarray:
-        """Height where the wall ``v = a + b h`` meets the ground at station ``u`` (exact)."""
+        """Height where the wall ``v = a + b h`` meets the ground at station ``u`` (exact on a
+        plane; a few fixed-point steps on the surface from there)."""
         den = 1.0 - self.gv * b
         if abs(den) < 1e-9:
             den = 1e-9
-        return np.asarray((self.h0 + self.gu * u + self.gv * a) / den)
+        h = np.asarray((self.h0 + self.gu * u + self.gv * a) / den)
+        if self.surface is not None:
+            for _ in range(_RIM_STEPS):
+                h = self.at(u, np.asarray(a) + b * h)
+        return h
 
 
 @dataclass(frozen=True, slots=True)
@@ -733,6 +762,21 @@ def fit_end_walls(
     Uses the mid-height points strictly between the fitted side walls: in an open trench these
     are end-wall points (pipes and clutter spread along ``u`` and do not form a peak). Each end
     wall is a robust line ``u = a + b h`` evaluated halfway between floor and ground.
+
+    Large pipes can fill that band all along the trench, and then the densest stretch of their
+    surface is the peak: in OpenTrench3D Heating Area 1, pieces of a long trench open at both
+    ends, a 7.03 m trench came out 2.45 m long between two such faces, its pipes cut off with
+    it. Nothing is seen behind an end wall, so a face past which the band holds more than half
+    the points it holds as far inside the trench (:data:`_END_WINDOW`) and the floor (below the
+    band) does too is not one, and there are no end walls. The band alone does not tell: in
+    OpenTrench3D Water Area 3 an end wall was dug back around the pipe entering it, from low on
+    the wall up, and of the 123 end walls of 197 development-area captures whose band went on
+    past the face, the floor went on past 40 (21 of the 24 whose face was mostly pipe surface,
+    19 of the 99 whose face was soil). The floor is counted 0.3-0.5 m either side of the face
+    (:data:`_FLOOR_WINDOW`): in OpenTrench3D Water Area 1 the floor layer 0.1-0.5 m behind two
+    soil end walls (935 and 1,171 points) was their own foot, behind the face fitted to the
+    band, none of it farther than 0.3 m; dropping them let the pipe search run on over the
+    slope behind one of them (an upright stood in front of it), and its pipe was lost.
     """
     u, v, h = suv[:, 0], suv[:, 1], suv[:, 2]
     inset_l = max(0.03, 3.0 * left.sigma)
@@ -741,6 +785,8 @@ def fit_end_walls(
     band = _wall_band(suv, ground, floor_h0, floor_slope) & between
     clear = max(0.03, 4.0 * ground.sigma)
     full = _wall_band(suv, ground, floor_h0, floor_slope, (0.0, 1.0), clear) & between
+    rel, above, _ = _relative_height(suv, ground, floor_h0, floor_slope)
+    floor = between & (rel < _WALL_FRAC[0]) & (above > -clear)  # below the band
     bin_w = max(0.01, 2.0 * ground.sigma)
     reach = length / 2 + 0.5
     ends: list[float] = []
@@ -751,6 +797,9 @@ def fit_end_walls(
         line = _fit_plane_wall(u, h, band, full, peak, 0.15)
         if line is None or abs(line.b) > _MAX_WALL_BATTER:
             return None
+        past = side * (u - line.at(h))
+        if _goes_on(past[band], _END_WINDOW) and _goes_on(past[floor], _FLOOR_WINDOW):
+            return None
         h_mid = 0.5 * (
             float(_floor_ref(np.array(line.a), floor_h0, floor_slope))
             + float(ground.at(line.a, 0.0))
@@ -759,6 +808,15 @@ def fit_end_walls(
     if ends[1] - ends[0] < 0.15:
         return None
     return ends[0], ends[1]
+
+
+def _goes_on(past: np.ndarray, window: tuple[float, float]) -> bool:
+    """Whether points at distances ``past`` beyond an end wall's face (negative: in front of
+    it) go on past it: more than half as many lie beyond it as in front, within ``window``."""
+    lo, hi = window
+    beyond = int(np.count_nonzero((past > lo) & (past < hi)))
+    inside = int(np.count_nonzero((past < -lo) & (past > -hi)))
+    return beyond >= _MIN_WALL_POINTS and beyond > _MAX_BEYOND_END * inside
 
 
 def _fit_one_wall(v: np.ndarray, h: np.ndarray) -> WallLine | None:
@@ -1519,8 +1577,9 @@ def classify(
 
     Returns:
         (N,) uint8 :class:`~trenchtwin.model.Label` values. GROUND outside the opening,
-        FLOOR / WALL inside it (the end walls included), UTILITY around each detected pipe,
-        UNCLASSIFIED for anything else (debris, vegetation, points above the ground).
+        FLOOR / WALL inside it (the end walls included), UTILITY around each detected pipe
+        above the floor layer, UNCLASSIFIED for anything else (debris, vegetation, points
+        above the ground).
     """
     u, v, h = suv[:, 0], suv[:, 1], suv[:, 2]
     labels = np.full(len(suv), Label.UNCLASSIFIED, dtype=np.uint8)
@@ -1543,7 +1602,10 @@ def classify(
     )
     labels[in_trench & ~is_floor & near_wall] = Label.WALL
     if pipes:
-        idx = np.flatnonzero(in_plan & below)
+        # The floor layer stays floor where a pipe lies on it or sinks into it: on the
+        # OpenTrench3D development captures it held 27.5 % of the false utility points and
+        # 0.5 % of the true ones (the pipe's own surface that close to the floor).
+        idx = np.flatnonzero(in_plan & below & ~is_floor)
         labels[idx[near_pipes(suv[idx], pipes, floor.sigma, spans, bands)]] = Label.UTILITY
     return labels
 

@@ -6,20 +6,26 @@ to the input frame at the very end.
 
 Pipeline:
 
-1. **Ground plane**: RANSAC on the upper points (``ground_percentile``), preferring the highest of
-   the dominant near-horizontal planes (so a large floor can never be mistaken for the ground), then
-   iterated least squares on the inliers. The ground noise is estimated from the residual MAD.
-2. **Depressed region**: points deeper than a few noise sigmas below the plane are rasterised on a
-   density-adaptive 2-D grid; the largest connected blob (holes filled) is the trench candidate.
+1. **Ground**: the plane of the upper surface of the scan with the trench left out
+   (:func:`~trenchtwin.core._ground.envelope_ground`): cells far below it (a floor, however large)
+   are not ground. A smooth field is added only in step 5, on the ground around the trench: from
+   the start it followed walls battered 45 degrees or more into a shallow opening. Deterministic:
+   no random sampling. The ground noise is the robust spread of the points about it.
+2. **Depressed region**: points deeper than a few noise sigmas below the ground are rasterised on a
+   density-adaptive 2-D grid; the largest connected blob (holes filled) of those at least a
+   quarter of the trench depth below it (not the face of a bank beside it) is the trench candidate.
    Its PCA gives the in-plane trench axis for *any* yaw.
 3. **Floor level**: the lowest dense layer of the z histogram inside the blob, refined by a
    mean-shift to its mode.
 4. **Geometry refinement**: points on the walls (30-70 % of the local depth) are collected; the two
    side walls are fitted with robust lines (their mean slope corrects the axis angle, their
-   separation is the width) and the end walls give the length. A few passes shrink the search window.
-5. **Final ground / floor**: the ground plane is refitted on a ring around the trench and evaluated
-   at the trench centre (the spread about it is the ground sigma, relief included; the spread
-   about local planes on the ring is the scan noise); the floor is estimated in 0.5 m slices along the axis and a robust line is
+   separation is the width) and the end walls give the length. A few passes shrink the search window;
+   lines that would leave the footprint under 0.15 m (the flanks of a pipe across a small pit) are not
+   walls, and the depression's own footprint is kept.
+5. **Final ground / floor**: the ground is refitted on a ring around the trench
+   (:func:`~trenchtwin.core._ground.fit_ground`: a plane, plus the smooth field where the ground
+   departs from that plane) and evaluated at the trench centre (the spread about it is the ground
+   sigma; the spread about local planes on the ring is the scan noise); the floor is estimated in 0.5 m slices along the axis and a robust line is
    fitted through them (``floor_z`` and the centre line at floor level).
 6. **Mask**: points inside the footprint (inset by the wall noise so the walls are excluded), below
    the ground and not below the floor.
@@ -34,15 +40,12 @@ import math
 import numpy as np
 from scipy import ndimage
 
+from .._ground import GroundSurface, envelope_ground, fit_ground
 from .models import PointCloud, Trench
 
 __all__ = ["detect_trench"]
 
 _MIN_POINTS = 200
-_RANSAC_THR = 0.03  # m, inlier threshold of the first plane hypothesis search
-_RANSAC_ITERS = 300
-_RANSAC_EVAL = 8000  # points used to score the hypotheses
-_MAX_GROUND_TILT_DEG = 35.0
 _MIN_TRENCH_AREA_M2 = 0.25
 _MIN_TRENCH_DEPTH_M = 0.10
 _MIN_TRENCH_SIZE_M = 0.15
@@ -50,6 +53,9 @@ _MIN_WALL_POINTS = 30
 _MAX_GRID_CELLS = 4_000_000
 _FLOOR_SLICE_M = 0.5
 _CENTRE_LINE_STEP_M = 0.1
+#: points in the trench blob lie at least this fraction of the depth of the deepest points
+#: below the ground (or the noise threshold if more)
+_BLOB_DEPTH_FRACTION = 0.25
 _GROUND_RING_M = 4.0  # ground used for the final plane refit: this far from the trench rim
 _NOISE_CELL_POINTS = 30  # points per cell (on average) of the local planes of the noise estimate
 _NOISE_CELL_M = (0.15, 0.5)  # their side (m), clipped to this range
@@ -120,30 +126,9 @@ def _local_sigma(p: np.ndarray) -> float:
     return _mad_sigma(res[keep])
 
 
-def _fit_plane(p: np.ndarray) -> tuple[float, float, float]:
-    """Least-squares plane ``z = a x + b y + c`` through ``p`` (N, 3).
-
-    Solved via the 3x3 normal equations — mathematically the identical
-    least-squares solution as ``lstsq`` for this well-conditioned design
-    (coordinates are recentred), without the SVD overhead. The normal matrix is
-    accumulated with sums, so no (N, 3) design matrix is materialised.
-    """
-    x, y, z = p[:, 0], p[:, 1], p[:, 2]
-    sxx = float(x @ x)
-    sxy = float(x @ y)
-    sx = float(x.sum())
-    syy = float(y @ y)
-    sy = float(y.sum())
-    n = float(len(p))
-    normal = np.array([[sxx, sxy, sx], [sxy, syy, sy], [sx, sy, n]])
-    rhs = np.array([float(x @ z), float(y @ z), float(z.sum())])
-    sol = np.linalg.solve(normal, rhs)
-    return float(sol[0]), float(sol[1]), float(sol[2])
-
-
-def _plane_height(p: np.ndarray, plane: tuple[float, float, float]) -> np.ndarray:
-    """Height of ``plane`` above/below each point's (x, y)."""
-    return plane[0] * p[:, 0] + plane[1] * p[:, 1] + plane[2]
+def _ground_height(p: np.ndarray, ground: GroundSurface) -> np.ndarray:
+    """Height of the ground at each point's (x, y)."""
+    return ground.z_at(p[:, 0], p[:, 1])
 
 
 def _robust_line(x: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
@@ -202,68 +187,6 @@ def _floor_level(z: np.ndarray, win: float) -> float:
 
 
 # --------------------------------------------------------------------------------------
-# Ground plane
-# --------------------------------------------------------------------------------------
-def _ransac_plane(cand: np.ndarray, rng: np.random.Generator) -> tuple[float, float, float]:
-    """RANSAC near-horizontal plane; of the dominant hypotheses the highest one wins."""
-    if len(cand) < 3:
-        raise ValueError("not enough points to fit a ground plane")
-    if len(cand) > _RANSAC_EVAL:
-        sub = cand[rng.choice(len(cand), _RANSAC_EVAL, replace=False)]
-    else:
-        sub = cand
-    idx = rng.integers(0, len(sub), size=(_RANSAC_ITERS, 3))
-    p1, p2, p3 = sub[idx[:, 0]], sub[idx[:, 1]], sub[idx[:, 2]]
-    n = np.cross(p2 - p1, p3 - p1)
-    norm = np.linalg.norm(n, axis=1)
-    ok = (norm > 1e-12) & (np.abs(n[:, 2]) > math.cos(math.radians(_MAX_GROUND_TILT_DEG)) * norm)
-    nz = np.where(ok, n[:, 2], 1.0)
-    a = -n[:, 0] / nz
-    b = -n[:, 1] / nz
-    c = p1[:, 2] - a * p1[:, 0] - b * p1[:, 1]
-    counts = np.zeros(_RANSAC_ITERS, dtype=np.int64)
-    sx, sy, sz = (np.ascontiguousarray(sub[:, k]) for k in range(3))
-    for s in range(0, _RANSAC_ITERS, 200):  # chunked to bound memory
-        e = slice(s, s + 200)
-        # |z - (a x + b y + c)| for the block, in one buffer
-        res = a[e, None] * sx[None, :]
-        res += b[e, None] * sy[None, :]
-        res += c[e, None]
-        res -= sz[None, :]
-        np.abs(res, out=res)
-        counts[e] = np.count_nonzero(res < _RANSAC_THR, axis=1)
-    counts[~ok] = 0
-    best = int(counts.max())
-    if best < 3:
-        raise ValueError("no ground plane found")
-    good = np.flatnonzero(counts >= 0.5 * best)
-    mx, my = np.median(sub[:, 0]), np.median(sub[:, 1])
-    height = a[good] * mx + b[good] * my + c[good]
-    k = int(good[int(np.argmax(height))])
-    return float(a[k]), float(b[k]), float(c[k])
-
-
-def _refine_plane(
-    p: np.ndarray, plane: tuple[float, float, float]
-) -> tuple[tuple[float, float, float], float]:
-    """Iterated least squares on the inliers; returns ``(plane, noise sigma)``."""
-    sigma = 0.01
-    for _ in range(4):
-        res = p[:, 2] - _plane_height(p, plane)
-        near = np.abs(res) < 0.12
-        if near.sum() < _MIN_POINTS:
-            raise ValueError("no ground plane found (too few points near the plane)")
-        sigma = max(_mad_sigma(res[near]), 1e-4)
-        inl = np.abs(res) < float(np.clip(3.5 * sigma, 0.02, 0.12))
-        if inl.sum() < 50:
-            break
-        plane = _fit_plane(p[inl])
-    res = p[:, 2] - _plane_height(p, plane)
-    near = np.abs(res) < 0.12
-    return plane, max(_mad_sigma(res[near]), 1e-4)
-
-
-# --------------------------------------------------------------------------------------
 # Depressed region
 # --------------------------------------------------------------------------------------
 def _choose_cell_size(xy_ground: np.ndarray) -> float:
@@ -307,17 +230,17 @@ def _largest_depression(
 # --------------------------------------------------------------------------------------
 # Public API
 # --------------------------------------------------------------------------------------
-def detect_trench(cloud: PointCloud, ground_percentile: float = 40.0, seed: int = 0) -> Trench:
+def detect_trench(cloud: PointCloud) -> Trench:
     """Detect the open trench in ``cloud`` and measure it.
 
     The trench may have any yaw and the ground may be tilted or offset (UTM-like coordinates are
-    fine). Units are those of the cloud (metres).
+    fine). Units are those of the cloud (metres). The ground is a plane plus a smooth field where
+    the relief needs one; if no trench is found against that surface, the detection is repeated
+    against the plane alone, as before the field, so a trench is not lost to a surface that sank
+    into its opening.
 
     Args:
         cloud: points ``(N, 3)``; non-finite rows are ignored (and are never in the mask).
-        ground_percentile: points above this percentile of z form the candidate set of the
-            initial ground-plane RANSAC (the lower part, mostly trench interior, is skipped).
-        seed: seed of the RANSAC sampling (the result is deterministic).
 
     Returns:
         A :class:`Trench`: ``width``/``length`` of the footprint (parallel-wall mean), ``ground_z``
@@ -331,11 +254,20 @@ def detect_trench(cloud: PointCloud, ground_percentile: float = 40.0, seed: int 
     Raises:
         ValueError: bad input, or no trench found (e.g. a flat plane).
     """
+    try:
+        return _detect_trench(cloud, planar=False)
+    except ValueError as exc:
+        try:
+            return _detect_trench(cloud, planar=True)
+        except ValueError:
+            raise exc from None
+
+
+def _detect_trench(cloud: PointCloud, *, planar: bool) -> Trench:
+    """:func:`detect_trench` against the ground surface, or its plane alone (``planar``)."""
     pts = np.asarray(cloud.points, dtype=np.float64)
     if pts.ndim != 2 or pts.shape[1] != 3:
         raise ValueError(f"cloud.points must have shape (N, 3), got {pts.shape}")
-    if not 0.0 <= ground_percentile < 95.0:
-        raise ValueError("ground_percentile must be in [0, 95)")
     valid = np.flatnonzero(np.isfinite(pts).all(axis=1))
     if valid.size < _MIN_POINTS:
         raise ValueError(f"need at least {_MIN_POINTS} finite points, got {valid.size}")
@@ -344,21 +276,25 @@ def detect_trench(cloud: PointCloud, ground_percentile: float = 40.0, seed: int 
     # at UTM-like offsets, without partitioning the whole cloud three times
     origin = np.median(pts[valid[:: max(1, valid.size // 4096)]], axis=0)
     p = pts[valid] - origin
-    rng = np.random.default_rng(seed)
 
-    # ---- 1. ground plane ---------------------------------------------------------------
-    cut = np.percentile(p[:, 2], ground_percentile)
-    plane, sigma = _refine_plane(p, _ransac_plane(p[p[:, 2] >= cut], rng))
+    # ---- 1. ground ---------------------------------------------------------------------
+    ground, sigma = envelope_ground(p, planar=True)
     thr_g = float(np.clip(3.5 * sigma, 0.02, 0.12))
     thr_dep = float(np.clip(5.0 * sigma, 0.04, 0.15))
-    d = _plane_height(p, plane) - p[:, 2]  # depth below the ground plane
+    d = _ground_height(p, ground) - p[:, 2]  # depth below the ground
     dep = d > thr_dep
     if int(dep.sum()) < 50:
-        raise ValueError("no trench found: nothing lies below the ground plane")
+        raise ValueError("no trench found: nothing lies below the ground")
 
     # ---- 2. depressed region and its principal axis ---------------------------------------
     cs = _choose_cell_size(p[np.abs(d) < thr_g, :2])
-    in_blob, centres = _largest_depression(p[:, :2], dep, cs)
+    # the blob is what lies well below the ground for a trench this deep: the face of a bank or
+    # a bench beside it lies a few decimetres below the ground around it, and joined the trench
+    # to the edge of a scan that framed it closely
+    deep = float(np.percentile(d[dep], 90))
+    in_blob, centres = _largest_depression(
+        p[:, :2], d > max(thr_dep, _BLOB_DEPTH_FRACTION * deep), cs
+    )
     cand = dep & in_blob
     mean_c = centres.mean(axis=0)
     _evals, evecs = np.linalg.eigh(np.cov((centres - mean_c).T))
@@ -379,16 +315,17 @@ def detect_trench(cloud: PointCloud, ground_percentile: float = 40.0, seed: int 
     floor0 = _floor_level(p[cand, 2], win)
     if not np.isfinite(floor0):
         raise ValueError("no trench found: cannot determine the floor")
-    ground_c = float(_plane_height(np.array([[*origin_xy, 0.0]]), plane)[0])
+    ground_c = float(ground.z_at(origin_xy[0], origin_xy[1]))
     if ground_c - floor0 < _MIN_TRENCH_DEPTH_M:
         raise ValueError("no trench found: the depression is too shallow")
 
     # ---- 4. wall-based refinement of axis, width and length --------------------------------
     cp = p[cand]
-    local_depth = _plane_height(cp, plane) - floor0
+    local_depth = _ground_height(cp, ground) - floor0
     frac = (cp[:, 2] - floor0) / np.where(local_depth > 0.05, local_depth, np.inf)
     wall_xy = cp[(frac >= 0.3) & (frac <= 0.7), :2]
     sig_wall = sigma
+    footprint = (ang, width, length, origin_xy, sig_wall)
     for hw in (0.25, 0.12, 0.08, 0.08):
         ax = np.array([math.cos(ang), math.sin(ang)])
         lat = np.array([-ax[1], ax[0]])
@@ -414,6 +351,11 @@ def detect_trench(cloud: PointCloud, ground_percentile: float = 40.0, seed: int 
             )
         (a_p, b_p, s_p), (a_m, b_m, s_m) = lines
         d_ang = math.atan(0.5 * (b_p + b_m))
+        if min((a_p - a_m) * math.cos(d_ang), ends[0] - ends[1]) < _MIN_TRENCH_SIZE_M:
+            # the walls refine the depression's footprint: lines that collapse it are not its
+            # walls (the flanks of a pipe across a small pit), so the footprint stays as it was
+            ang, width, length, origin_xy, sig_wall = footprint
+            break
         sig_wall = max(s_p, s_m, 1e-4)
         width = (a_p - a_m) * math.cos(d_ang)
         length = ends[0] - ends[1]
@@ -426,22 +368,26 @@ def detect_trench(cloud: PointCloud, ground_percentile: float = 40.0, seed: int 
     rel_all = p[:, :2] - origin_xy
     u_all, v_all = rel_all @ ax, rel_all @ lat
 
-    # ---- 5a. ground plane refit on a ring around the trench ---------------------------------
+    # ---- 5a. ground refit on a ring around the trench ---------------------------------------
     dist = np.hypot(
         np.maximum(np.abs(u_all) - length / 2, 0.0), np.maximum(np.abs(v_all) - width / 2, 0.0)
     )
     ring = (dist > 0.15) & (dist < _GROUND_RING_M)
     for _ in range(2):
-        res = p[:, 2] - _plane_height(p, plane)
+        res = p[:, 2] - _ground_height(p, ground)
         sel = ring & (np.abs(res) < thr_g)
         if int(sel.sum()) < 200:
             break
-        plane = _fit_plane(p[sel])
-        sigma = max(_mad_sigma((p[:, 2] - _plane_height(p, plane))[sel]), 1e-4)
+        refit, refit_sigma = fit_ground(p, sel, planar=planar)
+        if planar and float(refit.z_at(*origin_xy)) - floor0 < _MIN_TRENCH_DEPTH_M:
+            # a plane through a ring beside one wall only can tilt under the depression it was
+            # fitted around; this is the last attempt, so the plane that found it is kept
+            break
+        ground, sigma = refit, refit_sigma
     thr_dep = float(np.clip(5.0 * sigma, 0.04, 0.15))
-    d = _plane_height(p, plane) - p[:, 2]
-    ground_z = float(_plane_height(np.array([[*origin_xy, 0.0]]), plane)[0])
-    res = p[:, 2] - _plane_height(p, plane)
+    d = _ground_height(p, ground) - p[:, 2]
+    ground_z = float(ground.z_at(origin_xy[0], origin_xy[1]))
+    res = p[:, 2] - _ground_height(p, ground)
     local = _local_sigma(p[ring & (np.abs(res) < thr_g)])
     scan_sigma = min(local, sigma) if math.isfinite(local) else sigma
 
@@ -500,9 +446,8 @@ def detect_trench(cloud: PointCloud, ground_percentile: float = 40.0, seed: int 
     mask = np.zeros(len(pts), dtype=bool)
     mask[valid[keep]] = True
 
-    # plane in the input coordinates: z - oz = a (x - ox) + b (y - oy) + c
-    a_g, b_g, c_g = plane
-    c_in = c_g + float(origin[2]) - a_g * float(origin[0]) - b_g * float(origin[1])
+    # ground in the input coordinates: z - oz = a (x - ox) + b (y - oy) + c + field
+    ground_in = ground.shifted(origin)
     return Trench(
         ground_z=ground_z + float(origin[2]),
         floor_z=floor_z + float(origin[2]),
@@ -511,7 +456,8 @@ def detect_trench(cloud: PointCloud, ground_percentile: float = 40.0, seed: int 
         centre_line=centre_line,
         mask=mask,
         depth=ground_z - floor_z,
-        ground_plane=(float(a_g), float(b_g), float(c_in)),
+        ground_plane=(ground_in.a, ground_in.b, ground_in.c),
+        ground_surface=ground_in,
         ground_sigma=float(sigma),
         scan_sigma=float(max(scan_sigma, 1e-4)),
         wall_sigma=float(sig_wall),

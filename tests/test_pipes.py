@@ -1,5 +1,6 @@
 """Utility (pipe) detection regressions on noisy scans."""
 
+import itertools
 import math
 
 import numpy as np
@@ -14,11 +15,12 @@ from trenchtwin.core._legacy.pipes import (
     _lm_cylinder,
     _local_floor,
     _polish,
+    _ransac_circles,
     _residuals,
     _share_out,
     detect_pipes,
 )
-from trenchtwin.core._pipeline import _clearance
+from trenchtwin.core._pipeline import _clearance, _one_pipe
 from trenchtwin.model import Status, Utility
 from trenchtwin.synthetic import generate_trench
 
@@ -65,6 +67,39 @@ def test_polishing_a_fit_keeps_it_within_the_radius_range():
     q, u, lim = _shallow_cap()
     x, _ = _polish(*_on_cap(q, u, lim, 0.0, 0.7), q, u, lim)
     assert x[2] <= 1.1 * lim.r_hi
+
+
+def _mound():
+    """Points on a mound of soil on the floor (``w = 0``): the part above it of a 0.2 m circle
+    centred 5 cm below it, and the limits of a search with that floor."""
+    rng = np.random.default_rng(0)
+    t = rng.uniform(math.pi / 2 - 1.2, math.pi / 2 + 1.2, 3000)
+    q = np.column_stack([0.2 * np.cos(t), 0.2 * np.sin(t) - 0.05]) + rng.normal(0, 0.003, (3000, 2))
+    u = rng.uniform(-1.0, 1.0, 3000)
+    lim = _Limits(
+        min_inliers=40, r_lo=0.02, r_hi=0.3, sigma=0.003, tol_score=0.005, tol=0.0075,
+        half_width=0.7, length=2.0,
+    )  # fmt: skip
+    return q, u, lim
+
+
+def _on_crest(q, u, lim, v):
+    """A 95 mm fit touching the mound's crest, its bottom 4 cm below the floor."""
+    x = np.array([v, 0.15 - 0.095, 0.095, 0.0, 0.0])
+    return x, np.flatnonzero(np.abs(_residuals(x, q, u)) < lim.tol)
+
+
+def test_refits_do_not_sink_a_fit_into_the_floor():
+    """Regression: in OpenTrench3D Heating Area 1 (Area_1_Site_6_part_2) the refit of two fits
+    that shared points turned a 40 mm fit 3 cm above the floor into a 216 mm cylinder with its
+    bottom 27 cm below the floor, and it was kept (45,022 false utility points). The search
+    rejects a fit whose bottom lies more than 5 cm (4 noise sigmas if that is more) below the
+    floor; neither refit may put a fit there. Here the mound pulls fits on its crest towards
+    its own circle, whose bottom lies 25 cm into the floor."""
+    q, u, lim = _mound()
+    fits = _share_out([_on_crest(q, u, lim, v) for v in (-0.02, 0.02)], q, u, lim)
+    polished, _ = _polish(*_on_crest(q, u, lim, 0.0), q, u, lim)
+    assert min(x[1] - x[2] for x in [polished, *(x for x, _ in fits)]) >= -0.05
 
 
 @pytest.mark.parametrize(
@@ -549,6 +584,57 @@ def test_a_cylinder_that_encloses_observed_material_is_not_a_pipe(
     assert _encloses_material(pipe, np.vstack([shell, core]), 0.006) is expected
 
 
+def test_a_pipe_surface_just_inside_its_fit_is_not_material_inside_it() -> None:
+    # An OpenTrench3D district-heating pipe (r 0.181 m over a 2 m run) was dropped: along the
+    # second half of the run its surface lay about 6 cm inside the straight fit (a gentle bend),
+    # 8.6 % of the shell count, all of it annotated pipe. Material fills a cylinder fitted to an
+    # earth bank through its middle; a pipe's own surface stays near its fitted surface.
+    from trenchtwin.core._legacy.models import Pipe
+    from trenchtwin.core._pipeline import _encloses_material
+
+    radius, n = 0.181, 6000
+    rng = np.random.default_rng(2)
+    shell = _shell(radius, n, 0) + rng.normal(0.0, 0.006, (n, 3))
+    bent = _shell(0.12, int(0.086 * n), 1) + rng.normal(0.0, 0.006, (int(0.086 * n), 3))
+    bent[:, 0] = 1.0 + 0.5 * bent[:, 0]  # the second half of the run
+    pipe = Pipe(
+        axis_point=np.array([1.0, 0.0, 0.0]),
+        direction=np.array([1.0, 0.0, 0.0]),
+        radius=radius,
+        start=np.zeros(3),
+        end=np.array([2.0, 0.0, 0.0]),
+    )
+    assert not _encloses_material(pipe, np.vstack([shell, bent]), 0.006)
+
+
+def test_a_cylinder_fitted_to_the_crown_of_a_larger_object_is_not_a_pipe() -> None:
+    # On an OpenTrench3D utility about 0.8 m wide the search fitted a 0.179 m cylinder to its
+    # crown: 89 % of the cylinder's surface count lay within 30 deg of its top, and the object's
+    # flanks crossed its core (7.2 % of that count, nearly all between the core edge and half the
+    # radius). Seen by its crown alone, the cylinder does not show its size.
+    from trenchtwin.core._legacy.models import Pipe
+    from trenchtwin.core._pipeline import _encloses_material
+
+    radius, n, inside = 0.179, 1400, 100
+    rng = np.random.default_rng(3)
+    angle = rng.uniform(-math.pi / 6, math.pi / 6, n)
+    crown = np.column_stack(
+        [rng.uniform(0.0, 2.0, n), radius * np.sin(angle), radius * np.cos(angle)]
+    )
+    angle = rng.choice([-1.0, 1.0], inside) * rng.uniform(math.pi / 6, math.pi / 3, inside)
+    flanks = 0.65 * radius * np.column_stack([np.zeros(inside), np.sin(angle), np.cos(angle)])
+    flanks[:, 0] = rng.uniform(0.0, 2.0, inside)
+    points = np.vstack([crown, flanks]) + rng.normal(0.0, 0.006, (n + inside, 3))
+    pipe = Pipe(
+        axis_point=np.array([1.0, 0.0, 0.0]),
+        direction=np.array([1.0, 0.0, 0.0]),
+        radius=radius,
+        start=np.zeros(3),
+        end=np.array([2.0, 0.0, 0.0]),
+    )
+    assert _encloses_material(pipe, points, 0.006)
+
+
 def test_utility_labels_cover_the_pipe_surface_not_material_inside_or_against_it() -> None:
     # Labels were a disk of radius + 2 cm or more around the axis: soil against a pipe and
     # stray points inside it counted as the pipe (OpenTrench3D: 91-94 % label precision,
@@ -669,6 +755,43 @@ def test_clearance_is_the_gap_where_two_pipes_come_closest():
     # runs that do not overlap along their axes: the gap between their ends
     ahead = _utility((5.0, -0.30, 0.08), (1.0, 0.0, 0.0), DN160, 2.0)
     assert _clearance(along, ahead) == pytest.approx(1.0 - 2 * DN160, abs=1e-9)
+
+
+def test_runs_of_one_bending_pipe_are_one_pipe_and_pipes_beside_or_across_are_not():
+    bend = math.radians(3.0)
+    first = _utility((-0.85, 0.0, 0.1), (1.0, 0.0, 0.0), DN110, 1.7)
+    second = _utility(
+        (0.85 * math.cos(bend), 0.01 + 0.85 * math.sin(bend), 0.1),
+        (math.cos(bend), math.sin(bend), 0.0),
+        DN110 + 0.002,
+        1.7,
+    )
+    assert _one_pipe(first, second)
+    along = _utility((0.0, -0.30, 0.08), (1.0, 0.0, 0.0), DN160, 6.0)
+    for other in (
+        _utility((0.0, 0.0, 0.335), (0.0, 1.0, 0.0), DN110, 1.1),  # crossing above
+        _utility((0.5, -0.30 + 2 * DN160 + 0.05, 0.08), (1.0, 0.0, 0.0), DN160, 2.0),  # beside
+        _utility((0.0, -0.30, 0.08 + 2 * DN160), (1.0, 0.0, 0.0), DN160, 6.0),  # on top
+    ):
+        assert not _one_pipe(along, other)
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+def test_a_pipe_along_a_trench_curving_in_plan_is_found_as_runs_end_to_end(seed):
+    """A DN200 following a 10 m trench that curves to a 30 m radius in plan strays 0.42 m from
+    the chord; a straight cylinder took 7.2 m of it. Searched in stretches, it comes out as
+    straight runs of its size along the whole trench, and the clearance check does not read
+    the runs as pipes that touch."""
+    cloud, _ = shaped_trench(
+        length=10.0, width=1.2, depth=1.2, curve_radius=30.0, pipes=((0.1, 0.0),), seed=seed
+    )
+    result = analyze(cloud)
+    runs = sorted(result.utilities, key=lambda u: u.station)
+    assert [u.radius for u in runs] == pytest.approx([0.1] * len(runs), abs=0.005)
+    assert sum(u.visible_length for u in runs) > 8.5
+    for a, b in itertools.pairwise(runs):
+        assert b.station - b.visible_length / 2 > a.station + a.visible_length / 2 - 0.05
+    assert [c.id for c in result.qa if c.id.endswith(".clearance")] == []
 
 
 def test_pipe_crossing_above_one_along_the_floor_gives_both_and_their_true_clearance():
@@ -821,3 +944,45 @@ def test_pipe_crossing_at_60_deg_is_not_taken_for_pieces_along_the_trench(scene,
     assert len(pipes) == 1
     assert pipes[0].diameter_mm == pytest.approx(diameter, abs=10.0)
     assert pipes[0].crossing_angle_deg == pytest.approx(60.0, abs=3.0)
+
+
+def test_a_circle_around_material_is_not_proposed():
+    # Seen from outside, a pipe is a hollow shell. A circle whose core holds more points than its
+    # rim (a bank whose profile changes along the trench fills its cross-section) is dropped as
+    # enclosing material later on, so it must not take one of the few hypotheses refined: such
+    # circles crowded out the pipes of OpenTrench3D Heating Area 1 and Water Area 1.
+    rng = np.random.default_rng(0)
+    t = math.pi * rng.random(1500)
+    rim = np.column_stack([0.3 * np.cos(t), 0.4 + 0.3 * np.sin(t)])
+    rad, ang = 0.2 * np.sqrt(rng.random(3000)), 2.0 * math.pi * rng.random(3000)
+    core = np.column_stack([rad * np.cos(ang), 0.4 + rad * np.sin(ang)])
+
+    def proposes_it(q):
+        out = _ransac_circles(q, np.random.default_rng(1), 0.02, 0.8, 0.005)
+        return any(math.hypot(c[0], c[1] - 0.4) < 0.02 and abs(c[2] - 0.3) < 0.02 for c in out)
+
+    assert proposes_it(rim)
+    assert not proposes_it(np.vstack([rim, core]))
+
+
+@pytest.mark.parametrize(("crown_depth", "found"), [(0.12, 0), (0.55, 1)])
+def test_a_run_along_the_rim_against_a_side_wall_is_not_a_pipe(crown_depth, found):
+    """Regression: on the OpenTrench3D development captures 8 runs lay along the trench with
+    their crown 0.05-0.19 m below the ground (one above it) and their surface within 5 cm of a
+    side wall: bulges of the wall just below the rim, 143,451 false utility points and none
+    true. No pipe of the 197 captures lies there: the shallowest within 8 cm of a wall has its
+    crown 0.32 m down. A pipe as shallow against the wall is taken for the rim's edge too."""
+    radius = 0.05
+    cloud, _ = generate_trench(
+        length=6.0,
+        width=1.2,
+        depth=1.4,
+        pipes=[{"radius": radius, "offset": 0.6 - radius - 0.03, "z": -crown_depth - radius}],
+        density=1500.0,
+        yaw_deg=25.0,
+        seed=3,
+    )
+    utilities = analyze(cloud).utilities
+    assert len(utilities) == found
+    if found:
+        assert utilities[0].cover == pytest.approx(crown_depth, abs=0.02)

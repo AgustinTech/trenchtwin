@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -218,3 +219,74 @@ def test_opentrench_scores_external_predictions_on_the_same_points(tmp_path, cap
         bench.main(args)
     assert exc.value.code == 2
     assert "same vertex coordinates in the same order" in capsys.readouterr().err
+
+
+def test_the_combined_research_labels_cover_the_pipe_search_above_the_floor() -> None:
+    # scripts/opentrench_baseline.py --combine adds classifier points only inside TrenchTwin's
+    # pipe search along the trench, above its floor line: never the ground or the floor
+    import importlib.util
+    from pathlib import Path
+
+    from trenchtwin.core import analyze
+    from trenchtwin.model import Label
+    from trenchtwin.synthetic import LABEL_FLOOR, LABEL_GROUND
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "opentrench_baseline.py"
+    spec = importlib.util.spec_from_file_location("opentrench_baseline", path)
+    assert spec is not None
+    assert spec.loader is not None
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    cloud, labels, _ = generate_trench_labeled(length=4.0, seed=3)  # a DN110 on the floor
+    pipes, region = script._pipes_and_search_region(cloud)
+    assert np.array_equal(pipes, analyze(cloud).labels == Label.UTILITY)
+    assert not region[labels == LABEL_GROUND].any()
+    assert region[labels == LABEL_FLOOR].mean() < 0.01
+    assert region[labels >= LABEL_PIPE_BASE].mean() > 0.5
+
+
+def test_the_area_script_pools_cached_captures_and_combines_inside_the_search(
+    tmp_path: Path,
+) -> None:
+    # scripts/opentrench_areas.py caches a capture's voxel features, classes, TrenchTwin's pipes
+    # and its pipe-search region, and pools TP, FP and reference counts over an area's captures
+    import importlib.util
+
+    from trenchtwin.core import analyze
+    from trenchtwin.model import Label
+
+    path = Path(__file__).resolve().parents[1] / "scripts" / "opentrench_areas.py"
+    spec = importlib.util.spec_from_file_location("opentrench_areas", path)
+    assert spec is not None
+    assert spec.loader is not None
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    cloud, labels, _ = generate_trench_labeled(length=4.0, seed=3)
+    classes = np.where(labels >= LABEL_PIPE_BASE, 0, 2).astype(np.uint8)
+    scan = tmp_path / "scan.ply"
+    write_cloud(cloud, scan, labels=classes)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    key, data = script._cached(cache, "A", scan)
+    assert key == "A__scan"
+    assert np.array_equal(data["cls"], classes)
+    assert np.array_equal(data["pipes"], analyze(cloud).labels == Label.UTILITY)
+    _, region = script.baseline._pipes_and_search_region(cloud)
+    assert np.array_equal(data["region"], region)
+    features = np.load(cache / "A__scan_X.npy")
+    assert features.shape == (int(data["inv"].max()) + 1, 23)
+
+    class Everywhere:
+        def predict_proba(self, x: np.ndarray) -> np.ndarray:
+            return np.tile([0.0, 1.0], (len(x), 1))
+
+    utility, excavation = classes == 0, classes == 2
+    combined = data["pipes"] | region
+    scores = script._scores(cache, Everywhere(), [(key, data), (key, data)], 0.5)
+    expected = [
+        [(data["pipes"] & utility).sum(), (data["pipes"] & excavation).sum()],
+        [utility.sum(), excavation.sum()],
+        [(combined & utility).sum(), (combined & excavation).sum()],
+    ]
+    assert np.array_equal(scores[:, :2], 2 * np.array(expected))
+    assert (scores[:, 2] == 2 * utility.sum()).all()

@@ -197,7 +197,7 @@ def recover_guided_pipe(
         return None
     sample = xyz[sample_idx]
     try:
-        below = _upper_ground(sample, seed).signed_distance(sample) < -0.06
+        below = _upper_ground(sample).depth(sample) > 0.06
     except (ValueError, np.linalg.LinAlgError):
         return None
     sample_hints = below & hints[sample_idx]

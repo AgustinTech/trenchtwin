@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import numpy as np
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from .._ground import GroundSurface
 
 
 @dataclass
@@ -45,6 +49,9 @@ class Trench:
     depth: float = 0.0  # ground_z - floor_z
     #: ground plane ``z = a x + b y + c`` in the input coordinates (``None`` if unknown)
     ground_plane: tuple[float, float, float] | None = None
+    #: the ground itself in the input coordinates: that plane plus a smooth field where the
+    #: ground departs from it (``None`` if unknown)
+    ground_surface: GroundSurface | None = None
     ground_sigma: float = 0.0  # robust spread of the ground about its plane, relief included (m)
     scan_sigma: float = 0.0  # robust scan noise: spread about local planes of that ground (m)
     wall_sigma: float = 0.0  # robust noise sigma of the side-wall fits (m)

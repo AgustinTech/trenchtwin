@@ -152,19 +152,39 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   DN110 diameters are reported as uncertain; at 13 mm no warning says so.
 - A floor falling 14% across the trench next to a wall battered 17° read 2 cm too deep
   (one scene; cross-falls up to 12% next to vertical walls stay within about 6 mm).
-- Depth is measured from a plane fitted to the ground around the opening. Where the ground
-  rises and falls by decimetres, the depth to the rim at the centre line differs from it by
-  up to 3 cm (±10 cm relief).
+- Depth is measured from a surface fitted to the ground around the opening: a plane, plus a
+  smooth height field on cells of 0.2 m or more where the ground rises and falls beyond what
+  a plane fits. On synthetic tilted, curved and stepped ground beside a 1 m trench it keeps
+  within 3 cm of the ground beside the rims; a vertical step is smoothed over a few decimetres.
 - Every measurement uses one straight axis. A trench that curves in plan is reported when
   its walls bow more than 10 cm off a straight line; its width can then be several
-  centimetres off (9 cm for a 0.37 m trench bowing 57 cm over 9 m).
+  centimetres off (9 cm for a 0.37 m trench bowing 57 cm over 9 m). A pipe that bends along a
+  trench longer than 2 m is reported as straight runs of up to 2 m end to end, one utility each;
+  the clearance check skips runs of one pipe.
 - In a pit about as wide as it is long, the axis is ambiguous, so length and width may be
-  swapped. The analysis warns about it.
-- On the OpenTrench3D photogrammetry captures, which frame the trench closely, the ground around
-  the opening is small and uneven and the plane fitted to it changes with the random seed, and
-  so do the pipes found: in one test capture a pipe was found at four of eight seeds (see
-  [docs/OPENTRENCH3D.md](docs/OPENTRENCH3D.md)). No warning says so. Steadying that plane
-  found more pipes, but it also fitted pipes to the trench banks, so it was not adopted.
+  swapped. The analysis warns about it, and searches the pipes along both axes, keeping the
+  one along which they hold more points.
+- On most OpenTrench3D photogrammetry captures the pipes found barely change with the random
+  seed: the ground is fitted without random sampling, and the pipe search keeps the best of four
+  random runs, counting only the cylinders that two runs agree on. Over seeds 0–7, five of the
+  seven captures of the first comparison find the same runs at every seed (matched points vary
+  by under 1%, false positives by at most 1,006 points). Since the pipe search sizes its bands
+  from the scan noise, two development captures do not: `Water_Area_1/Area_1_Site_01` finds 2–3
+  runs (41,400–62,872 matched points) and `Water_Area_3/Area_3_Site_02` 2–5 (240–19,103 false
+  positives). Recall on the three test
+  captures rose from 12% to 26% at 98.6% precision, and the analysis takes three to six times as
+  long on them (see [docs/OPENTRENCH3D.md](docs/OPENTRENCH3D.md)). Since the search in stretches
+  for pipes that bend and the end-wall rule, the Heating Area 2 capture finds nothing (a test
+  capture, not inspected): recall on the three was then 12% at 97.1% precision; it is now 28% at
+  76.3% (Water Area 5 finds four runs, one of them false). Over all 113 captures of the three
+  test areas, TrenchTwin's utility IoU is 26.0% at 85.2% precision since the pipe search sizes its bands
+  from the scan noise where the floor is rough (16.3% at 85.5% before that; 14.6% at 87.7% before the end-wall rule;
+  keeping the floor beside a pipe as floor, dropping cylinders fitted to the trench's rim and
+  keeping end walls whose foot lies behind their face raised precision from 83.0%). A
+  research script that adds a trained point classifier's utility points inside TrenchTwin's pipe
+  search reaches 50.6% there (74.0% precision, with the pipe search before that change), trained on
+  197 captures of other areas; it needs RGB,
+  labels no pipe geometry, and is not part of the analysis.
 
 ## Documentation
 
