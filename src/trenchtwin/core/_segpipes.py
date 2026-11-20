@@ -35,10 +35,10 @@ from trenchtwin.core._legacy.pipes import _GATE_SCHEDULE, _make_pipe, _refine_cy
 #: Marked voxels this close belong to one group (2 cm voxels: a gap of one missing voxel).
 _LINK_M = 0.045
 #: Fits per group: pipes side by side form one group and are fitted one after the other.
-_MAX_FITS = 64
-#: A group is left after this many fits in a row that are no pipe. With the annotated utility
-#: points of the held-out development captures, 3 left 7,000 voxels of one capture unfitted.
-_MAX_MISSES = 10
+_MAX_FITS = 16
+#: A group is left after this many fits in a row that are no pipe (10, with 64 fits, covered
+#: 0.14 points less of the held-out development captures' annotated pipe points).
+_MAX_MISSES = 3
 #: Arc a pipe's points must span around its axis (12 sectors of 30°).
 _MIN_SECTORS = 3
 #: Inlier distance to a cylinder's surface. The voxel centroids average the scan's noise away: on

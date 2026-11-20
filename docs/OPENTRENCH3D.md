@@ -155,14 +155,14 @@ The network labels points, but the reported pipes (diameter, cover and run in th
 came from the pipe search alone, whose cylinders lay within 3 cm of 27% of the annotated
 utility points of the held-out captures. With the segmentation on, the analysis also fits
 cylinders to the network's utility points (2 cm voxels) that no found pipe explains
-(`core/_segpipes.py`). Each connected group (4.5 cm links) gets up to 64 cylinders, one after the
+(`core/_segpipes.py`). Each connected group (4.5 cm links) gets up to 16 cylinders, one after the
 other, each the better of two fits: one from the principal axis of the voxels left (starting
 from the circle of all of them and of each half across it), and one from 300 two-point
 hypotheses with their surface normals (RANSAC, as in Schnabel et al. 2007), which separates pipes
 lying side by side. A fit is kept with at least 100 voxels within 1 cm of its surface (in their
 largest run, gaps under 0.3 m) that cover a quarter of the surface over their arc and run, a run
 longer than its diameter and 0.25 m, voxels on at least three 30° sectors and, for a run under
-0.4 m, at least 150 voxels; a group is left after ten fits in a row that are no pipe. A
+0.4 m, at least 150 voxels; a group is left after three fits in a row that are no pipe. A
 cylinder whose axis passes inside another pipe within that pipe's run (closer than 0.8 of the two
 radii) replaces it, a pipe of the search included, when 1.5 times as many marked voxels lie
 within 1 cm of its surface, and is dropped otherwise; then only the voxels within 3 cm of the
@@ -247,7 +247,11 @@ captures it then became (network points unless marked "annotated"):
 | **and not into another pipe** (kept; through them pipes were reported twice) | **80.70%** | **86.70%** |
 | annotated: the kept rule | 83.43% | 87.80% |
 | the kept rule with the 18,000-step `--lidar` network (labels: 89.21% IoU instead of 87.24%) | 80.44% | 86.27% |
-| **same, with the rim check on each fit before it is cut into pieces** (kept) | **80.98%** | **86.46%** |
+| same, with the rim check on each fit before it is cut into pieces | 80.98% | 86.46% |
+| each step left out of that rule: three misses and 16 fits instead of ten and 64 (**kept**) | **81.12%** | **86.46%** |
+| every inlier of a dropped fit leaving the group | 80.53% | 86.30% |
+| no pieces | 77.04% | 85.75% |
+| not followed past the ends | 79.15% | 86.30% |
 
 The analysis took 842 s of CPU time over the 40 held-out captures instead of 765 s. Of their
 annotated utility points, 80.7% lie on a reported pipe's surface, 5.2% are marked by the network
