@@ -169,7 +169,9 @@ within 1 cm of its surface, and is dropped otherwise; then only the voxels withi
 pipes that beat it leave the group, and the rest (a pipe that runs on past them) are fitted
 again. Then each pipe is fitted again to the marked voxels within 10 cm of its surface along its
 run, and replaced by that fit when it overlaps the pipe and 1.1 times as many marked voxels lie
-on its surface. Each pipe is then cut into pieces of at most 0.5 m and replaced by them when a
+on its surface. The marked voxels no pipe explains yet (within 3 cm of its surface) are then
+grouped and fitted the same way, up to three times. Each pipe is then cut into pieces of at
+most 0.5 m and replaced by them when a
 piece fitted again to the marked voxels near it has 1.15 times as many on its surface (a
 sagging or bending pipe or cable is no straight cylinder over its run); it is followed past
 each end, 0.5 m at a time, while the marked voxels there form a pipe that passes inside that
@@ -252,6 +254,8 @@ captures it then became (network points unless marked "annotated"):
 | every inlier of a dropped fit leaving the group | 80.53% | 86.30% |
 | no pieces | 77.04% | 85.75% |
 | not followed past the ends | 79.15% | 86.30% |
+| plus the voxels no pipe explains (within 3 cm of its surface) grouped and fitted again once | 84.04% | 86.37% |
+| **up to three times** (kept) | **84.68%** | **86.26%** |
 
 The analysis took 842 s of CPU time over the 40 held-out captures instead of 765 s. Of their
 annotated utility points, 80.7% lie on a reported pipe's surface, 5.2% are marked by the network

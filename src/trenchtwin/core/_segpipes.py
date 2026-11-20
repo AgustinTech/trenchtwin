@@ -11,7 +11,8 @@ from two-point hypotheses with their surface normals (RANSAC, as in Schnabel et 
 finds the pipes of a group that holds several side by side. A cylinder that passes inside other
 pipes replaces them when the marked points support it better, and is dropped otherwise; then
 only its points on those pipes are explained, and the rest (a pipe that runs on past them) are
-fitted again. Each pipe is then fitted again to the marked points near its surface, which
+fitted again. The marked points no pipe explains yet are then grouped and fitted again, up
+to three times. Each pipe is then fitted again to the marked points near its surface, which
 corrects the pipes the search fitted to all points. Last, each pipe is cut into pieces of at
 most half a metre and replaced by them when a piece fitted again to the marked points near it
 fits them better: a sagging or bending pipe or cable is no straight cylinder over its run.
@@ -39,6 +40,11 @@ _MAX_FITS = 16
 #: A group is left after this many fits in a row that are no pipe (10, with 64 fits, covered
 #: 0.14 points less of the held-out development captures' annotated pipe points).
 _MAX_MISSES = 3
+#: Passes over the marked voxels no pipe explains yet (within 3 cm of its surface), regrouped,
+#: after the first: a group of a pipe and of what no pipe explains is fitted badly as a whole. On
+#: the held-out development captures 1 pass covered 2.92 points more of the annotated pipe points
+#: (precision -0.09), 3 passes 3.56 (precision -0.20).
+_PASSES = 3
 #: Arc a pipe's points must span around its axis (12 sectors of 30°).
 _MIN_SECTORS = 3
 #: Inlier distance to a cylinder's surface. The voxel centroids average the scan's noise away: on
@@ -339,6 +345,18 @@ def segmented_pipes(
                 pool.append(refit)
                 alive.append(True)
                 support.append(max(mine))
+        for _ in range(_PASSES):
+            left = np.ones(len(points), dtype=bool)
+            for pipe, kept in zip(pool, alive, strict=True):
+                if kept:
+                    left &= ~_near(pipe, points, _EXPLAINED_M)
+            n = len(pool)
+            if left.sum() >= min_points:
+                _fit_groups(
+                    points[left], points, min_points, r_bounds, rng, pool, alive, support, keep
+                )
+            if len(pool) == n:
+                break
         _fit_pieces(points, normals, r_bounds, min_points, rng, pool, alive)
         _grow(points, normals, r_bounds, min_points, rng, pool, alive)
         _extend(points, pool, alive)

@@ -159,3 +159,17 @@ def test_a_pipe_runs_on_over_its_marked_surface_but_not_over_a_flat_patch() -> N
     )
     pts = np.vstack([_arc(0.0, 0.08, 2.0, seed=13), flat])
     assert segmented_pipes(pts, [found], 0.005, 40, (0.02, 0.8)) == ([], [])
+
+
+def test_a_pipe_inside_a_found_fat_cylinder_is_fitted_from_the_points_left() -> None:
+    pts = _arc(0.0, 0.05, 2.0, seed=15)
+    fat = LegacyPipe(  # around the marked pipe, its surface far from every marked point
+        axis_point=np.array([1.0, 0.0, 0.5]),
+        direction=np.array([1.0, 0.0, 0.0]),
+        radius=0.2,
+        start=np.array([0.0, 0.0, 0.5]),
+        end=np.array([2.0, 0.0, 0.5]),
+    )
+    (pipe,), replaced = segmented_pipes(pts, [fat], 0.005, 40, (0.02, 0.8))
+    assert replaced == [0]
+    assert abs(pipe.radius - 0.05) < 0.006
