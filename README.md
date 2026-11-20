@@ -72,8 +72,8 @@ python -m trenchtwin.bench --markdown docs/BENCHMARK.md
 See [docs/BENCHMARK.md](docs/BENCHMARK.md) for current numbers on synthetic scenes.
 The [OpenTrench3D comparison](docs/OPENTRENCH3D.md) evaluates utility labels on annotated
 photogrammetry scans, includes a reproducible CPU segmentation baseline, and the optional learned
-utility segmentation (81.8% utility IoU on 113 held-out test captures, against 26.1% for the pipe
-search alone).
+utility segmentation (83.5% utility IoU on 113 held-out test captures, against 26.1% for the pipe
+search alone; the reported pipes' surfaces then cover 71.9% of the annotated utility points).
 
 The geometry uses a straight trench axis. A QA warning flags bends when both walls provide enough
 evidence. For a supported elbow, the engine can fit visible pipes on individual straight runs and
@@ -193,12 +193,13 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   (`AnalysisConfig.segmentation_weights`: a point network trained on the 197 development-area
   captures, which needs RGB and labels the utility points while the pipes stay fitted
   cylinders), the utility IoU over the 113 test captures is 81.8% at 92.7% precision and 87.4%
-  recall, scored once. Trained also on simulated phone-LiDAR degradations (`--lidar`), it
-  gives 79.8% there and 75.0% on the same captures degraded by 10 mm depth noise, smoothing,
-  holes and misregistered colour (42.0% for the model trained without them). The analysis then also fits pipes to the segmented points: the
-  reported pipes' surfaces cover 68.7% of the annotated utility points of the test captures
-  instead of 28.7%, at 81.3% precision instead of 80.9%, and every one of the 113 captures
-  reports a pipe instead of 86.
+  recall, scored once. Trained also on simulated phone-LiDAR degradations (`--lidar`) for
+  9,000 steps, it gives 83.5% there (94.5% precision) and 76.1% on the same captures degraded by
+  10 mm depth noise, smoothing, holes and misregistered colour (42.0% for the first model; 52.0%
+  under the most severe degradation, against 67.5% for a shorter `--lidar` training). The
+  analysis then also fits pipes to the segmented points: the reported pipes' surfaces cover
+  71.9% of the annotated utility points of the test captures instead of 28.7%, at 83.9%
+  precision instead of 80.9%, and every one of the 113 captures reports a pipe instead of 86.
 
 ## Documentation
 

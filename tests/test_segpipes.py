@@ -61,15 +61,45 @@ def test_three_pipes_side_by_side_are_all_fitted() -> None:
     assert all(abs(p.radius - 0.08) < 0.01 for p in pipes)
 
 
-def test_a_found_pipe_that_explains_few_marked_points_is_replaced() -> None:
+def test_a_found_pipe_whose_surface_misses_the_marked_points_is_replaced() -> None:
     pts = _arc(0.0, 0.08, 2.0, seed=6)
-    stub = LegacyPipe(  # the right axis, but only the first 0.3 m of the run
-        axis_point=np.array([0.15, 0.0, 0.5]),
+    thin = LegacyPipe(  # the right axis and run, but too thin
+        axis_point=np.array([1.0, 0.0, 0.5]),
+        direction=np.array([1.0, 0.0, 0.0]),
+        radius=0.05,
+        start=np.array([0.0, 0.0, 0.5]),
+        end=np.array([2.0, 0.0, 0.5]),
+    )
+    (pipe,), replaced = segmented_pipes(pts, [thin], 0.005, 40, (0.02, 0.8))
+    assert replaced == [0]
+    assert abs(pipe.radius - 0.08) < 0.006
+
+
+def test_a_pipe_that_continues_where_a_found_one_ends_is_kept_beside_it() -> None:
+    pts = _arc(0.0, 0.08, 2.0, seed=7)
+    stub = LegacyPipe(  # the first 0.5 m of the run
+        axis_point=np.array([0.25, 0.0, 0.5]),
         direction=np.array([1.0, 0.0, 0.0]),
         radius=0.08,
         start=np.array([0.0, 0.0, 0.5]),
-        end=np.array([0.3, 0.0, 0.5]),
+        end=np.array([0.5, 0.0, 0.5]),
     )
     (pipe,), replaced = segmented_pipes(pts, [stub], 0.005, 40, (0.02, 0.8))
+    assert replaced == []
+    assert min(pipe.start[0], pipe.end[0]) > 0.45
+    assert max(pipe.start[0], pipe.end[0]) > 1.9
+
+
+def test_a_found_pipe_off_the_marked_surface_is_fitted_again() -> None:
+    pts = _arc(0.0, 0.08, 2.0, seed=8)
+    shifted = LegacyPipe(  # the right radius and run, 4 cm to the side
+        axis_point=np.array([1.0, 0.04, 0.5]),
+        direction=np.array([1.0, 0.0, 0.0]),
+        radius=0.08,
+        start=np.array([0.0, 0.04, 0.5]),
+        end=np.array([2.0, 0.04, 0.5]),
+    )
+    (pipe,), replaced = segmented_pipes(pts, [shifted], 0.005, 40, (0.02, 0.8))
     assert replaced == [0]
-    assert np.linalg.norm(pipe.end - pipe.start) > 1.5
+    assert abs(pipe.axis_point[1]) < 0.01
+    assert abs(pipe.radius - 0.08) < 0.006

@@ -4,11 +4,14 @@ The pipe search fits cylinders among all trench points and finds about a quarter
 annotated utility points of the OpenTrench3D captures; the segmentation network marks most of
 them. Here each connected group of marked points (2 cm voxels) left after the search's pipes is
 fitted with cylinders, one after the other, and a fit is kept only when it looks like a pipe:
-100 voxels within 1 cm of its surface, a run longer than its diameter and an arc of at least 90°.
+100 voxels within 1 cm of its surface that cover a quarter of it over their arc and run, a run
+longer than its diameter and an arc of at least 90°.
 Each cylinder is the better of two fits: one from the principal axis of the points left, and one
 from two-point hypotheses with their surface normals (RANSAC, as in Schnabel et al. 2007), which
 finds the pipes of a group that holds several side by side. A cylinder that passes inside other
-pipes replaces them when the marked points support it better, and is dropped otherwise."""
+pipes replaces them when the marked points support it better, and is dropped otherwise. Last,
+each pipe is fitted again to the marked points near its surface, which corrects the pipes the
+search fitted to all points."""
 
 from __future__ import annotations
 
@@ -45,11 +48,20 @@ _NORMAL_COS = math.cos(math.radians(35.0))
 #: utility throughout, every fit with fewer lay on the rough walls; 3 of the 234 pipes of the
 #: held-out development captures had fewer.
 _MIN_VOXELS = 100
+#: Share of the surface over its arc and run a pipe's inlier voxels must cover: a cylinder fitted
+#: through several thin pipes has a few dense strips on a large surface.
+_VOXEL_M = 0.02
+_MIN_FILL = 0.25
 #: Inliers further apart than this along the axis are separate runs; the largest is kept.
 _RUN_GAP_M = 0.3
 #: A cylinder that passes inside other pipes replaces them when this many times as many marked
 #: voxels lie on its surface as on each of theirs, and is dropped otherwise.
 _REPLACE_GAIN = 1.5
+#: Each pipe, the search's included, is fitted again to the marked voxels within this distance of
+#: its surface along its run, and replaced by that fit when it overlaps the pipe and this many
+#: times as many marked voxels lie on its surface.
+_REFIT_BAND_M = 0.10
+_REFIT_GAIN = 1.1
 #: A run this short needs this many points: on the OpenTrench3D development captures used to
 #: train the network, short runs on few points were most of the fits away from annotated pipes.
 _SHORT_RUN_M = 0.4
@@ -124,7 +136,10 @@ def _gate(
         return None, inl
     angle = np.arctan2(q[inl, 1] - x[1] - x[4] * u[inl], q[inl, 0] - x[0] - x[3] * u[inl])
     sectors = np.bincount(((angle + np.pi) / (np.pi / 6)).astype(int) % 12, minlength=12)
-    if (sectors >= max(3, 0.02 * inl.sum())).sum() < _MIN_SECTORS:
+    occupied = int((sectors >= max(3, 0.02 * inl.sum())).sum())
+    if occupied < _MIN_SECTORS:
+        return None, inl
+    if inl.sum() * _VOXEL_M**2 < _MIN_FILL * occupied * (np.pi / 6) * radius * run:
         return None, inl
     _, pipe = _make_pipe(x, q[inl], u[inl], frame, (float(u.min()), float(u.max())))
     pipe.n_inliers = int(inl.sum())
@@ -222,26 +237,33 @@ def _ransac_fit(
 
 
 def _overlaps(pipe: LegacyPipe, others: list[LegacyPipe]) -> bool:
-    """True when ``pipe``'s axis passes inside another pipe (closer than the two radii)."""
+    """True when ``pipe``'s axis passes inside another pipe (closer than the two radii, within
+    the other's run: a pipe that continues where another ends does not overlap it)."""
     start, end = np.asarray(pipe.start), np.asarray(pipe.end)
     samples = start + np.linspace(0.0, 1.0, 21)[:, None] * (end - start)
     for other in others:
         a, b = np.asarray(other.start), np.asarray(other.end)
         run = b - a
-        t = np.clip((samples - a) @ run / max(float(run @ run), 1e-12), 0.0, 1.0)
+        t = (samples - a) @ run / max(float(run @ run), 1e-12)
         gap = np.linalg.norm(samples - (a + t[:, None] * run), axis=1)
-        if np.any(gap < 0.8 * (pipe.radius + other.radius)):
+        if np.any((t >= 0.0) & (t <= 1.0) & (gap < 0.8 * (pipe.radius + other.radius))):
             return True
     return False
 
 
-def _support(pipe: LegacyPipe, points: np.ndarray, tol: float) -> int:
-    """Points within ``tol`` of ``pipe``'s surface, along its run."""
+def _near(pipe: LegacyPipe, points: np.ndarray, tol: float) -> np.ndarray:
+    """Mask of the points within ``tol`` of ``pipe``'s surface, along its run."""
     start, end = np.asarray(pipe.start), np.asarray(pipe.end)
     run = end - start
     t = (points - start) @ run / max(float(run @ run), 1e-12)
     radial = np.linalg.norm(points - (start + t[:, None] * run), axis=1)
-    return int(((t >= 0.0) & (t <= 1.0) & (np.abs(radial - pipe.radius) < tol)).sum())
+    near: np.ndarray = (t >= 0.0) & (t <= 1.0) & (np.abs(radial - pipe.radius) < tol)
+    return near
+
+
+def _support(pipe: LegacyPipe, points: np.ndarray, tol: float) -> int:
+    """Points within ``tol`` of ``pipe``'s surface, along its run."""
+    return int(_near(pipe, points, tol).sum())
 
 
 def segmented_pipes(
@@ -262,15 +284,54 @@ def segmented_pipes(
         t = np.clip((points - start) @ run / max(float(run @ run), 1e-12), 0.0, 1.0)
         free &= np.linalg.norm(points - (start + t[:, None] * run), axis=1) > pipe.radius + band
     pts = points[free]
-    if len(pts) < min_points:
-        return [], []
+    rng = np.random.default_rng(0)
+    pool, alive, support = list(found), [True] * len(found), [-1] * len(found)
+    if len(pts) >= min_points:
+        _fit_groups(pts, points, min_points, r_bounds, rng, pool, alive, support)
+    if len(points) >= _NORMAL_K:
+        normals = _normals(points)
+        for i in range(len(pool)):
+            near = _near(pool[i], points, _REFIT_BAND_M)
+            if not alive[i] or near.sum() < _MIN_VOXELS:
+                continue
+            fits = [_fit(points[near], tol, r_bounds, min_points)]
+            hypothesis = _ransac_fit(points[near], normals[near], tol, r_bounds, min_points, rng)
+            if hypothesis is not None:
+                fits.append(hypothesis)
+            refits = [f[0] for f in fits if f[0] is not None and _overlaps(f[0], [pool[i]])]
+            if not refits:
+                continue
+            if support[i] < 0:
+                support[i] = _support(pool[i], points, tol)
+            mine = [_support(f, points, tol) for f in refits]
+            if max(mine) > _REFIT_GAIN * support[i]:
+                alive[i] = False
+                pool.append(refits[int(np.argmax(mine))])
+                alive.append(True)
+                support.append(max(mine))
+    added = [p for p, a in zip(pool[len(found) :], alive[len(found) :], strict=True) if a]
+    return added, [i for i in range(len(found)) if not alive[i]]
+
+
+def _fit_groups(
+    pts: np.ndarray,
+    points: np.ndarray,
+    min_points: int,
+    r_bounds: tuple[float, float],
+    rng: np.random.Generator,
+    pool: list[LegacyPipe],
+    alive: list[bool],
+    support: list[int],
+) -> None:
+    """Fit the connected groups of ``pts`` one cylinder after the other, adding each to ``pool``
+    unless it overlaps a better supported pipe there (whose ``alive`` flag it clears otherwise).
+    ``support`` caches each pipe's marked voxels (``points``) on its surface, -1 until needed."""
+    tol = _TOL_M
     pairs = cKDTree(pts).query_pairs(_LINK_M, output_type="ndarray")
     graph = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(len(pts),) * 2)
     _, group = connected_components(graph, directed=False)
     sizes = np.bincount(group)
     normals = _normals(pts)
-    rng = np.random.default_rng(0)
-    pool, alive, support = list(found), [True] * len(found), [-1] * len(found)
     for g in np.argsort(-sizes):
         if sizes[g] < min_points:
             break
@@ -305,5 +366,3 @@ def segmented_pipes(
                 pool.append(fitted)
                 alive.append(True)
                 support.append(mine if hits else -1)
-    added = [p for p, a in zip(pool[len(found) :], alive[len(found) :], strict=True) if a]
-    return added, [i for i in range(len(found)) if not alive[i]]

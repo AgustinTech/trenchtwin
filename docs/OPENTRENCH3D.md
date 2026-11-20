@@ -94,9 +94,11 @@ the analysis on the 113 test-area captures:
 |---|---:|---:|---:|---:|---:|---:|---:|
 | TrenchTwin pipe search | 26.11% | 85.23% | 27.35% | 26.35% | 28.70% | 17.81% | 32.53% |
 | With the learned segmentation | 81.76% | 92.66% | 87.42% | 81.82% | 81.04% | 80.99% | 83.43% |
+| With the 9,000-step `--lidar` model (below) | 83.47% | 94.47% | 87.76% | 83.49% | 78.87% | 84.73% | 86.88% |
 
 The analysis then took 646 s of CPU time over the 113 captures instead of 243 s (inference on the
-CPU, one thread per capture). The paper's figures are per class on another split (fine-tuned on
+CPU, one thread per capture), and 690 s with the 9,000-step model and the pipes fitted to its
+points (below). The paper's figures are per class on another split (fine-tuned on
 Heating Area 1, tested on Heating Area 2: PointVector 86.7% Main Utility IoU), so they are not
 directly comparable. One training seed was measured. The training data is CC BY-NC 4.0, so are
 the weights; they are not in the repository (28 MB) and are reproduced with the script. The
@@ -118,20 +120,27 @@ misregistered colour, exposure and depth noise each with its own probability and
 strength up to about the severe level, the repeated layer not; the threshold stayed 0.6,
 its best within 0.1 points on the held-out captures).
 
-| Captures, utility IoU | Model above | Trained with `--lidar` |
-|---|---:|---:|
-| 40 held-out development captures, full resolution | 84.48% | 81.79% |
-| same, degraded: none (voxelised again) | 79.95% | 82.09% |
-| same, 10 mm depth noise | 62.90% | 80.84% |
-| same, colour 2 cm off and ±20 % exposure | 65.61% | 81.39% |
-| same, moderate | 52.87% | 78.25% |
-| same, severe | 44.83% | 73.65% |
-| 113 test captures, through the analysis | 81.76% | 79.76% |
-| same, degraded: none (voxelised again) | 74.82% | 80.06% |
-| same, 10 mm depth noise | 46.43% | 77.75% |
-| same, colour 2 cm off and ±20 % exposure | 63.39% | 79.57% |
-| same, moderate | 42.01% | 75.02% |
-| same, severe | 23.00% | 67.50% |
+| Captures, utility IoU | Model above | Trained with `--lidar` | `--lidar`, 9,000 steps |
+|---|---:|---:|---:|
+| 40 held-out development captures, full resolution | 84.48% | 81.79% | 87.29% |
+| same, degraded: none (voxelised again) | 79.95% | 82.09% | 87.40% |
+| same, 10 mm depth noise | 62.90% | 80.84% | 85.90% |
+| same, colour 2 cm off and ±20 % exposure | 65.61% | 81.39% | 86.10% |
+| same, moderate | 52.87% | 78.25% | 80.37% |
+| same, severe | 44.83% | 73.65% | 79.19% |
+| 113 test captures, through the analysis | 81.76% | 79.76% | 83.47% |
+| same, degraded: none (voxelised again) | 74.82% | 80.06% | 83.10% |
+| same, 10 mm depth noise | 46.43% | 77.75% | 81.28% |
+| same, colour 2 cm off and ±20 % exposure | 63.39% | 79.57% | 79.56% |
+| same, moderate | 42.01% | 75.02% | 76.07% |
+| same, severe | 23.00% | 67.50% | 52.04% |
+
+Training three times as long (9,000 steps, about an hour; last column) raised the held-out
+captures' utility IoU by 5.5 points and the test captures' by 3.7, and kept most of it under the
+simulated degradations, except on the severe level of the test captures: 52.04% (61.95%
+precision) against 67.50%, while the held-out captures gave 79.19% there. One run of each model
+was trained, so whether the longer training or that run loses there is not known. It is the
+model the pipe-surface figures below use.
 
 Each test row was scored once, with both models trained on all 197 development captures; the
 `--lidar` model reaches 93.1% precision and 84.8% recall through the analysis. Smoothing, holes
@@ -151,29 +160,35 @@ other, each the better of two fits: one from the principal axis of the voxels le
 from the circle of all of them and of each half across it), and one from 300 two-point
 hypotheses with their surface normals (RANSAC, as in Schnabel et al. 2007), which separates pipes
 lying side by side. A fit is kept with at least 100 voxels within 1 cm of its surface (in their
-largest run, gaps under 0.3 m), a run longer than its diameter and 0.25 m, voxels on at least
-three 30° sectors and, for a run under 0.4 m, at least 150 voxels; a group is left after three
-fits in a row that are no pipe. A cylinder whose axis passes inside another pipe (closer than
-0.8 of the two radii) replaces it, a pipe of the search included, when 1.5 times as many marked
-voxels lie within 1 cm of its surface, and is dropped otherwise. Fits at the trench rim are
-dropped as for the search. The pipe-surface figures count annotated points within 3 cm of a
-reported pipe's surface, along its run:
+largest run, gaps under 0.3 m) that cover a quarter of the surface over their arc and run, a run
+longer than its diameter and 0.25 m, voxels on at least three 30° sectors and, for a run under
+0.4 m, at least 150 voxels; a group is left after three fits in a row that are no pipe. A
+cylinder whose axis passes inside another pipe within that pipe's run (closer than 0.8 of the two
+radii) replaces it, a pipe of the search included, when 1.5 times as many marked voxels lie
+within 1 cm of its surface, and is dropped otherwise. Then each pipe is fitted again to the
+marked voxels within 10 cm of its surface along its run, and replaced by that fit when it
+overlaps the pipe and 1.1 times as many marked voxels lie on its surface. Fits at the trench rim
+(as for the search) are dropped only on fewer than 500 voxels. The pipe-surface figures count
+annotated points within 3 cm of a reported pipe's surface, along its run:
 
 | Captures | Pipe-surface recall | Pipe-surface precision | Pipes | Captures without a pipe |
 |---|---:|---:|---:|---:|
 | 40 held-out development captures, pipe search | 27.10% | 84.79% | 81 | 5 |
-| same, plus pipes fitted to the `--lidar` network's points | 67.06% | 84.40% | 253 | 0 |
+| same, plus pipes fitted to the 9,000-step `--lidar` network's points | 73.81% | 87.08% | 266 | 0 |
 | 113 test captures, pipe search | 28.67% | 80.86% | 204 | 27 |
-| same, plus pipes fitted to the segmented points (scored once) | 68.70% | 81.32% | 641 | 0 |
+| same, plus pipes fitted to the segmented points (scored once) | 71.91% | 83.89% | 660 | 0 |
 
-The held-out rows use the `--lidar` model trained without those captures, the test row the one
-trained on all 197. Utility labels are unchanged by these pipes (79.76% IoU on the test
-captures). More pipes are reported per capture: a pipe the network marks in pieces becomes
-several runs. The rule was chosen on the held-out captures (pipe-surface recall / precision):
+The held-out rows use the model trained without those captures, the test row the one trained on
+all 197. Utility labels are unchanged by these pipes. More pipes are reported per capture: a
+pipe the network marks in pieces becomes several runs. Earlier rules, each scored once on the
+test captures with the 3,000-step `--lidar` model: 49.70% at 78.56% precision (principal-axis fits
+only, 4 captures without a pipe) and 68.70% at 81.32% (the RANSAC fits, the first block of the
+table below). The rule was chosen on the held-out captures (pipe-surface recall / precision),
+first with the 3,000-step `--lidar` network:
 
 | Variant | Recall | Precision |
 |---|---:|---:|
-| principal-axis fits only, a group left when its first cylinder explains under 40% of it (the previous rule; test, scored once: 49.70% / 78.56%, 4 captures without a pipe) | 47.63% | 80.71% |
+| principal-axis fits only, a group left when its first cylinder explains under 40% of it | 47.63% | 80.71% |
 | plus the RANSAC fits, without that share | 59.76% | 81.59% |
 | plus replacing the less supported of two overlapping pipes (they were dropped before) | 61.53% | 81.62% |
 | plus the 100-voxel minimum (on a synthetic trench marked as utility throughout, every fit with fewer lay on the rough walls) | 61.39% | 81.72% |
@@ -187,10 +202,27 @@ several runs. The rule was chosen on the held-out captures (pipe-surface recall 
 | 1 cm, and six fits in a row that are no pipe | 66.95% | 84.38% |
 | 1 cm, and the segmented fits alone (the pipe search's pipes dropped) | 64.86% | 86.33% |
 
-Of the annotated utility points of the held-out captures, 67.1% lie on a reported pipe's surface,
-11.9% are marked by the network but far from every pipe, 10.7% lie 3–10 cm off a pipe's surface
-along its run (7.0% outside, 3.7% inside), 5.9% are not marked and 4.4% lie up to 0.5 m beyond a
-pipe's end.
+then with the 9,000-step one:
+
+| Variant | Recall | Precision |
+|---|---:|---:|
+| the rule above | 66.19% | 85.11% |
+| plus overlaps counted only within the other pipe's run (a pipe that continued where another ended was dropped) | 67.86% | 85.17% |
+| plus no rim check | 72.60% | 84.36% |
+| the rim check on fewer than 500 voxels instead (kept: in the captures where the rim check dropped fits on more, 70-93% of the points it took off their surfaces were utility, on fewer 0-30%) | 72.34% | 85.54% |
+| plus fitting each pipe again | 72.66% | 86.12% |
+| **plus the quarter of the surface covered** (kept) | **73.81%** | **87.08%** |
+| 15% covered | 74.12% | 86.81% |
+| 40% covered | 71.42% | 87.35% |
+| 25%, and 32 fits per group | 73.70% | 87.07% |
+| 25%, and at most 10% of the inliers' count further than 3 cm inside the surface | 67.35% | 87.59% |
+
+Of the annotated utility points of the held-out captures, 73.8% lie on a reported pipe's surface,
+8.8% are marked by the network but far from every pipe, 10.8% lie 3–10 cm off a pipe's surface
+along its run (8.4% outside, 2.4% inside), 3.2% lie up to 0.5 m beyond a pipe's end and 3.4% are
+neither marked nor near a pipe. A known failure: six synthetic pipes of 4 cm radius 10 cm apart
+were reported as fat cylinders through their tops (radii 0.13-0.23 m); the inside-point check
+(last row above) rejected them but lost real pipes on the held-out captures.
 
 ### Classifier inside the pipe search (research)
 
@@ -844,6 +876,7 @@ uv pip install --python .venv/bin/python -e ".[learned]"
 .venv/bin/python scripts/opentrench_segment.py eval out/seg/val.pt --split val
 .venv/bin/python scripts/opentrench_segment.py train out/seg/model.pt --iters 3000
 .venv/bin/python scripts/opentrench_segment.py train out/seg/lidar.pt --lidar --iters 3000
+.venv/bin/python scripts/opentrench_segment.py train out/seg/lidar9k.pt --lidar --iters 9000
 .venv/bin/python scripts/opentrench_segment.py eval out/seg/model.pt --split test
 ```
 

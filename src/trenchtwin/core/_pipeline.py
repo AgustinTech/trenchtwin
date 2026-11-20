@@ -106,6 +106,8 @@ _STEEP_ALONG_DEG = 30.0  # along-axis runs this steep or more are tested for cro
 #: than _RIM_GAP from a side wall, or behind it, is the trench's rim (see :func:`_at_the_rim`)
 _RIM_COVER = 0.25
 _RIM_GAP = 0.08  # m
+#: Voxels a pipe fitted to the segmented points needs to be kept at the rim.
+_RIM_SEGMENTED_VOXELS = 500
 #: Largest share of a fitted cylinder's surface count observed inside it (an earth bank or a
 #: floor-wall corner fitted as a large pipe encloses material; a pipe is hollow to the scanner)
 _MAX_ENCLOSED = 0.02
@@ -1675,7 +1677,10 @@ def _segmented_utilities(
     config: AnalysisConfig,
 ) -> list[Utility]:
     """``utilities`` and those fitted to the network's utility points (2 cm voxels) that they do
-    not explain, without the ones a better supported fit replaces, numbered anew."""
+    not explain, without the ones a better supported fit replaces, numbered anew. A fit at the
+    trench rim (see :func:`_at_the_rim`) is kept only on :data:`_RIM_SEGMENTED_VOXELS` voxels:
+    in the held-out development captures where the rim check dropped fits on more, 70-93% of
+    the annotated points on their surfaces were utility, on fewer 0-30%."""
     from trenchtwin.core._segpipes import segmented_pipes
 
     found = [
@@ -1695,7 +1700,12 @@ def _segmented_utilities(
         config.utility_min_points,
         (config.utility_min_radius, config.utility_max_radius),
     )
-    pipes = [p for p in pipes if not _at_the_rim(p, det.frame, left, right, det.surface)]
+    pipes = [
+        p
+        for p in pipes
+        if p.n_inliers >= _RIM_SEGMENTED_VOXELS
+        or not _at_the_rim(p, det.frame, left, right, det.surface)
+    ]
     kept = [u for i, u in enumerate(utilities) if i not in replaced]
     added = _utilities_from_pipes(pipes, det.frame, det.length, det.surface)
     return [replace(u, id=f"U{i}") for i, u in enumerate(kept + added, start=1)]
