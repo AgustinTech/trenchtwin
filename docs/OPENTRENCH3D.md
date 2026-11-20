@@ -178,7 +178,9 @@ each end, 0.5 m at a time, while the marked voxels there form a pipe that passes
 carried-on piece and overlaps no other pipe; and its run is carried on in 0.1 m steps, at most
 0.5 m past each end and not into another pipe, while the marked voxels within 1 cm of its
 surface fill 4 of 12 sectors of 30° with 2 voxels each. Fits at the trench rim (as for the
-search) are dropped only on fewer than 500 voxels, judged before they are cut into pieces. The pipe-surface figures count
+search) are dropped only on fewer than 500 voxels, judged before they are cut into pieces. A pipe
+of the search is kept only where the network marks at least half of the points within 3 cm of
+its surface along its run. The pipe-surface figures count
 annotated points within 3 cm of a reported pipe's surface, along its run:
 
 | Captures | Pipe-surface recall | Pipe-surface precision | Pipes | Captures without a pipe |
@@ -186,6 +188,7 @@ annotated points within 3 cm of a reported pipe's surface, along its run:
 | 40 held-out development captures, pipe search | 27.10% | 84.79% | 81 | 5 |
 | same, plus pipes fitted to the 9,000-step `--lidar` network's points | 73.81% | 87.08% | 266 | 0 |
 | same, fitted in pieces, followed and carried on past their ends | 80.70% | 86.70% | 708 | 0 |
+| same, with the 18,000-step network, the voxels no pipe explains fitted again and the search's pipes the network does not mark dropped | 84.67% | 88.63% | 778 | 0 |
 | 113 test captures, pipe search | 28.67% | 80.86% | 204 | 27 |
 | same, plus pipes fitted to the segmented points (scored once) | 71.91% | 83.89% | 660 | 0 |
 
@@ -255,7 +258,8 @@ captures it then became (network points unless marked "annotated"):
 | no pieces | 77.04% | 85.75% |
 | not followed past the ends | 79.15% | 86.30% |
 | plus the voxels no pipe explains (within 3 cm of its surface) grouped and fitted again once | 84.04% | 86.37% |
-| **up to three times** (kept) | **84.68%** | **86.26%** |
+| up to three times (kept) | 84.68% | 86.26% |
+| **and the search's pipes dropped where the network marks fewer than half of the points within 3 cm of their surface** (kept) | **84.67%** | **88.63%** |
 
 The analysis took 842 s of CPU time over the 40 held-out captures instead of 765 s. Of their
 annotated utility points, 80.7% lie on a reported pipe's surface, 5.2% are marked by the network

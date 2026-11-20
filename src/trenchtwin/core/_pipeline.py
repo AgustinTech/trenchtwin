@@ -108,6 +108,10 @@ _RIM_COVER = 0.25
 _RIM_GAP = 0.08  # m
 #: Voxels a pipe fitted to the segmented points needs to be kept at the rim.
 _RIM_SEGMENTED_VOXELS = 500
+#: With the network's labels, a pipe found by the search is kept only if this share of the points
+#: within 3 cm of its surface is marked as utility. Over the 40 held-out development captures
+#: this cost 0.01 points of the pipe surfaces' coverage and gave 2.37 points more precision.
+_MIN_MARKED_SHARE = 0.5
 #: Largest share of a fitted cylinder's surface count observed inside it (an earth bank or a
 #: floor-wall corner fitted as a large pipe encloses material; a pipe is hollow to the scanner)
 _MAX_ENCLOSED = 0.02
@@ -1675,9 +1679,12 @@ def _segmented_utilities(
     left: WallLine,
     right: WallLine,
     config: AnalysisConfig,
+    xyz: np.ndarray,
+    marked: np.ndarray,
 ) -> list[Utility]:
     """``utilities`` and those fitted to the network's utility points (2 cm voxels) that they do
-    not explain, without the ones a better supported fit replaces, numbered anew. A fit at the
+    not explain, without the ones a better supported fit replaces or whose surface points
+    (``xyz``) are mostly not ``marked`` (:data:`_MIN_MARKED_SHARE`), numbered anew. A fit at the
     trench rim (see :func:`_at_the_rim`) is kept only on :data:`_RIM_SEGMENTED_VOXELS` voxels:
     in the held-out development captures where the rim check dropped fits on more, 70-93% of
     the annotated points on their surfaces were utility, on fewer 0-30%."""
@@ -1706,9 +1713,24 @@ def _segmented_utilities(
             or not _at_the_rim(p, det.frame, left, right, det.surface)
         ),
     )
-    kept = [u for i, u in enumerate(utilities) if i not in replaced]
+    kept = [
+        u
+        for i, u in enumerate(utilities)
+        if i not in replaced and _marked_share(u, xyz, marked) >= _MIN_MARKED_SHARE
+    ]
     added = _utilities_from_pipes(pipes, det.frame, det.length, det.surface)
     return [replace(u, id=f"U{i}") for i, u in enumerate(kept + added, start=1)]
+
+
+def _marked_share(u: Utility, xyz: np.ndarray, marked: np.ndarray) -> float:
+    """Share of the points within 3 cm of ``u``'s surface, along its run, that are ``marked``."""
+    d = u.direction / np.linalg.norm(u.direction)
+    rel = xyz - u.axis_point
+    along = rel @ d
+    near = np.abs(along) <= u.visible_length / 2
+    radial = np.linalg.norm(rel[near] - np.outer(along[near], d), axis=1)
+    on = np.abs(radial - u.radius) <= 0.03
+    return float(marked[near][on].mean()) if on.any() else 0.0
 
 
 def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
@@ -1930,12 +1952,15 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
         )
         if marked is not None and marked.any():
             # pipes the search missed, fitted to the marked points' 2 cm voxels
-            pts = np.asarray(xyz_local, dtype=np.float64)[marked]
+            local = np.asarray(xyz_local, dtype=np.float64)
+            pts = local[marked]
             key = np.floor((pts - pts.min(axis=0)) / 0.02).astype(np.int64)
             _, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
             inv = inv.ravel()
             vox = np.stack([np.bincount(inv, pts[:, i]) for i in range(3)], axis=1) / cnt[:, None]
-            utilities = _segmented_utilities(vox, utilities, det, left, right, config)
+            utilities = _segmented_utilities(
+                vox, utilities, det, left, right, config, local, marked
+            )
         t1 = _tick("segmentation", t1)
 
     cloud_summary = _cloud_summary(cloud, n_used)

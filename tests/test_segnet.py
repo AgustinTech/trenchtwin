@@ -15,7 +15,12 @@ from trenchtwin.core import _segnet as sn  # noqa: E402
 from trenchtwin.core import analyze  # noqa: E402
 from trenchtwin.export import analysis_to_dict  # noqa: E402
 from trenchtwin.model import Label  # noqa: E402
-from trenchtwin.synthetic import generate_trench  # noqa: E402
+from trenchtwin.synthetic import (  # noqa: E402
+    LABEL_FLOOR,
+    LABEL_PIPE_BASE,
+    generate_trench,
+    generate_trench_labeled,
+)
 
 
 def _weights(tmp_path: Path, utility_bias: float) -> str:
@@ -93,6 +98,17 @@ def test_pipeline_takes_utility_labels_from_the_network_not_the_geometry(tmp_pat
     for result in (everything, nothing):
         for key in ("frame", "geometry", "utilities", "qa"):
             assert analysis_to_dict(result)[key] == analysis_to_dict(base)[key]
+
+
+def test_pipeline_drops_a_found_pipe_whose_surface_the_network_does_not_mark(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cloud, lab = generate_trench_labeled(length=4.0, density=600.0, seed=3)[:2]  # one DN110 pipe
+    assert analyze(cloud, AnalysisConfig()).utilities
+    config = replace(AnalysisConfig(), segmentation_weights=_weights(tmp_path, 0.0))
+    for marked, kept in ((lab >= LABEL_PIPE_BASE, True), (lab == LABEL_FLOOR, False)):
+        monkeypatch.setattr(sn, "utility_mask", lambda *a, m=marked, **k: m)
+        assert bool(analyze(cloud, config).utilities) == kept
 
 
 def test_pipeline_warns_and_skips_the_network_without_colour(tmp_path: Path) -> None:
