@@ -35,11 +35,11 @@ struct SectionExplorer: View {
                             "Depth \(Fmt.metresSpoken(current.depth)), top width \(Fmt.metresSpoken(current.topWidth)), bottom width \(Fmt.metresSpoken(current.bottomWidth))"
                         ))
                 AdaptiveStack(spacing: Space.l) {
-                    InlineMetric(title: "Depth", value: Fmt.metresText(current.depth))
-                    InlineMetric(title: "Top", value: Fmt.metresText(current.topWidth))
-                    InlineMetric(title: "Bottom", value: Fmt.metresText(current.bottomWidth))
+                    InlineMetric(title: "Depth", metres: current.depth)
+                    InlineMetric(title: "Top", metres: current.topWidth)
+                    InlineMetric(title: "Bottom", metres: current.bottomWidth)
                     Spacer(minLength: 0)
-                    InlineMetric(title: "Station", value: Fmt.metresText(current.station))
+                    InlineMetric(title: "Station", metres: current.station)
                 }
             }
             ProfileScrubber(analysis: analysis, station: $station, snapStations: sections.map(\.station))

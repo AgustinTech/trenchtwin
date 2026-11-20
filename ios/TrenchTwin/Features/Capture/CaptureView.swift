@@ -44,37 +44,17 @@ private struct LiDARCaptureView: View {
 
             StartMarkerLayer(model: model)
 
-            if model.phase == .ready || model.phase == .recording {
-                // Centred on the whole screen, as the camera image is.
-                Reticle(hint: model.status.hint, distance: model.status.distance)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .ignoresSafeArea()
-                    .transition(.opacity)
-            }
-
-            VStack(spacing: Space.m) {
-                topBar
-                if case .failed(let failure) = model.phase {
-                    FailureCard(failure: failure, onSettings: openSettings, onRetry: retry, onClose: { dismiss() })
-                        .riseTransition()
-                } else {
-                    HintPill(hint: model.status.hint)
-                }
-                Spacer()
-                if model.phase == .recording || model.status.pointCount > 0 {
-                    TelemetryPanel(status: model.status, isRecording: model.phase == .recording)
-                        .riseTransition()
-                }
-                bottomBar
-            }
-            .padding(.horizontal, Space.l)
-            .padding(.bottom, Space.s)
-            .motion(Motion.smooth, value: model.phase)
-            .motion(Motion.snappy, value: model.status.hint)
+            CaptureHUD(
+                phase: model.phase, status: model.status,
+                onClose: { if model.status.pointCount > 0 { confirmClose = true } else { dismiss() } },
+                onShutter: { if model.phase == .recording { model.stopRecording() } else { model.startRecording() } },
+                onStartOver: { confirmDiscard = true },
+                onSettings: openSettings, onRetry: retry, onDismiss: { dismiss() })
         }
         // Over the camera, like the Camera app: dark glass and light text whatever the appearance.
         .environment(\.colorScheme, .dark)
         .persistentSystemOverlays(.hidden)
+        .statusBarHidden()
         .sheet(isPresented: isReviewing) {
             CaptureReviewSheet(
                 name: $name, pointCount: model.status.pointCount, isExporting: model.phase == .exporting,
@@ -109,51 +89,6 @@ private struct LiDARCaptureView: View {
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
             model.pause()
-        }
-    }
-
-    private var topBar: some View {
-        HStack {
-            Button {
-                if model.status.pointCount > 0 { confirmClose = true } else { dismiss() }
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.body.weight(.semibold))
-                    .frame(width: 44, height: 44)
-            }
-            .buttonStyle(.glass)
-            .buttonBorderShape(.circle)
-            .accessibilityLabel("Close")
-
-            Spacer()
-        }
-    }
-
-    private var bottomBar: some View {
-        HStack {
-            Group {
-                if model.phase == .recording, model.status.pointCount > 0 {
-                    Button {
-                        confirmDiscard = true
-                    } label: {
-                        Image(systemName: "arrow.counterclockwise")
-                            .font(.title3.weight(.semibold))
-                            .frame(width: 52, height: 52)
-                    }
-                    .buttonStyle(.glass)
-                    .buttonBorderShape(.circle)
-                    .accessibilityLabel("Start over")
-                    .transition(.opacity)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            ShutterButton(isRecording: model.phase == .recording) {
-                if model.phase == .recording { model.stopRecording() } else { model.startRecording() }
-            }
-            .disabled(model.phase != .ready && model.phase != .recording)
-
-            Color.clear.frame(maxWidth: .infinity, maxHeight: 1)
         }
     }
 
@@ -198,29 +133,171 @@ private struct ARViewContainer: UIViewRepresentable {
     func updateUIView(_ view: ARView, context: Context) {}
 }
 
+/// Everything drawn over the camera image, in the Camera app's grammar: close and the recording
+/// time at the top, guidance under them, the reticle in the middle, and the shutter with what
+/// the capture holds at the bottom. While recording, only what recording needs stays.
+struct CaptureHUD: View {
+    let phase: CaptureModel.Phase
+    let status: CaptureStatus
+    var onClose: () -> Void
+    var onShutter: () -> Void
+    var onStartOver: () -> Void
+    var onSettings: () -> Void
+    var onRetry: () -> Void
+    var onDismiss: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var chrome: CaptureChrome { CaptureChrome(phase: phase, pointCount: status.pointCount) }
+
+    /// Controls that come and go: they grow out of their place rather than slide in.
+    private var pop: AnyTransition {
+        reduceMotion ? .opacity : .scale(scale: 0.8).combined(with: .opacity)
+    }
+
+    var body: some View {
+        ZStack {
+            if phase == .ready || phase == .recording {
+                // Centred on the whole screen, as the camera image is.
+                Reticle(hint: status.hint, distance: status.distance)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .ignoresSafeArea()
+                    .transition(.opacity)
+            }
+
+            VStack(spacing: Space.m) {
+                topBar
+                if case .failed(let failure) = phase {
+                    FailureCard(failure: failure, onSettings: onSettings, onRetry: onRetry, onClose: onDismiss)
+                        .riseTransition()
+                } else {
+                    HintPill(hint: status.hint)
+                }
+                Spacer()
+                bottomControls
+            }
+            .padding(.horizontal, Space.l)
+            .padding(.bottom, Space.s)
+        }
+        .motion(Motion.smooth, value: phase)
+        .motion(Motion.snappy, value: status.hint)
+        .motion(Motion.snappy, value: chrome)
+    }
+
+    private var topBar: some View {
+        ZStack {
+            if chrome.showsTimer {
+                RecordingTimer(seconds: status.recordedSeconds)
+                    .transition(pop)
+            }
+            HStack {
+                if chrome.showsClose {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
+                    .accessibilityLabel("Close")
+                    .transition(pop)
+                }
+                Spacer()
+            }
+        }
+        .frame(minHeight: 44)
+    }
+
+    private var bottomControls: some View {
+        VStack(spacing: Space.l) {
+            if chrome.showsReadouts {
+                CaptureReadouts(status: status)
+                    .transition(pop)
+            }
+            // The shutter stays centred, whatever comes and goes beside it.
+            ShutterButton(isRecording: phase == .recording, fill: status.fill, action: onShutter)
+                .disabled(phase != .ready && phase != .recording)
+                .frame(maxWidth: .infinity)
+                .overlay(alignment: .leading) {
+                    if chrome.showsStartOver {
+                        Button(action: onStartOver) {
+                            Image(systemName: "arrow.counterclockwise")
+                                .font(.title3.weight(.semibold))
+                                .frame(width: 52, height: 52)
+                        }
+                        .buttonStyle(.glass)
+                        .buttonBorderShape(.circle)
+                        .accessibilityLabel("Start over")
+                        .transition(pop)
+                    }
+                }
+        }
+    }
+}
+
+/// Which controls the capture screen shows. As in the Camera app, recording steps everything
+/// back but the shutter, the time and a way to start over.
+/// Equal when the same controls show, so a growing point count doesn't count as a change.
+struct CaptureChrome: Equatable {
+    let showsClose: Bool
+    let showsTimer: Bool
+    let showsStartOver: Bool
+    let showsReadouts: Bool
+
+    init(phase: CaptureModel.Phase, pointCount: Int) {
+        let isRecording = phase == .recording
+        showsClose = !isRecording
+        showsTimer = isRecording
+        showsStartOver = isRecording && pointCount > 0
+        showsReadouts = isRecording && pointCount > 0
+    }
+}
+
 // MARK: - Controls
 
-/// Record and stop, in the shape people know from the Camera app.
-private struct ShutterButton: View {
+/// Record and stop, in the shape people know from the Camera app. While recording, the ring
+/// around it fills with the room the capture has used.
+struct ShutterButton: View {
     var isRecording: Bool
+    var fill: Double
     var action: () -> Void
+
+    /// Share of the ring drawn bright: all of it before recording, then the room used.
+    nonisolated static func ringProgress(fill: Double, isRecording: Bool) -> Double {
+        guard isRecording else { return 1 }
+        guard fill.isFinite else { return 0 }
+        return min(max(fill, 0), 1)
+    }
 
     var body: some View {
         Button(action: action) {
             ZStack {
                 Circle()
-                    .strokeBorder(.white, lineWidth: 4)
-                    .frame(width: 78, height: 78)
-                RoundedRectangle(cornerRadius: isRecording ? 8 : 31, style: .continuous)
+                    .stroke(.white.opacity(0.3), lineWidth: 4)
+                Circle()
+                    .trim(from: 0, to: Self.ringProgress(fill: fill, isRecording: isRecording))
+                    .stroke(.white, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    // Recording starts a fresh ring rather than unwinding the full one.
+                    .id(isRecording)
+                    .transition(.opacity)
+                // Scaled rather than resized, so it shrinks about its centre; the corner is
+                // 8 pt once scaled down to 30 pt.
+                RoundedRectangle(cornerRadius: isRecording ? 8 * 62 / 30 : 31, style: .continuous)
                     .fill(.red)
-                    .frame(width: isRecording ? 30 : 62, height: isRecording ? 30 : 62)
+                    .frame(width: 62, height: 62)
+                    .scaleEffect(isRecording ? 30 / 62 : 1)
             }
+            .padding(2)
+            .frame(width: 78, height: 78)
             .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
             .contentShape(.circle)
         }
         .buttonStyle(PressableCardStyle())
         .motion(Motion.snappy, value: isRecording)
+        .motion(Motion.smooth, value: fill)
         .accessibilityLabel(isRecording ? "Stop recording" : "Start recording")
+        .accessibilityValue(
+            isRecording ? Text("Capture \(min(max(fill, 0), 1).formatted(.percent.precision(.fractionLength(0)))) full") : Text(""))
     }
 }
 
@@ -229,19 +306,22 @@ private struct HintPill: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        // One pill that reshapes around the new words rather than a new pill each time: the
+        // words blur from one to the next inside it, and nothing spills past its edge.
         Label {
             Text(hint.title)
         } icon: {
             Image(systemName: hint.symbol)
                 .foregroundStyle(hint.isWarning ? Ink.orange : Color.primary)
         }
+        .id(hint)
+        .transition(reduceMotion ? AnyTransition.opacity : AnyTransition(.blurReplace))
         .font(.subheadline.weight(.semibold))
         .multilineTextAlignment(.leading)
         .padding(.horizontal, Space.l)
         .padding(.vertical, Space.m)
+        .clipShape(.capsule)
         .glassEffect(.regular, in: .capsule)
-        .id(hint)
-        .transition(reduceMotion ? AnyTransition.opacity : AnyTransition(.blurReplace))
         .accessibilityAddTraits(.updatesFrequently)
     }
 }
@@ -293,7 +373,7 @@ private struct Reticle: View {
                 .opacity(mode == .searching ? 0 : 1)
             if let distance, mode != .searching {
                 Text(Fmt.metresText(Double(distance)))
-                    .font(.caption.weight(.semibold))
+                    .font(.system(.caption, design: .rounded, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(tint)
                     .contentTransition(.numericText(value: Double(distance)))
@@ -380,103 +460,68 @@ private struct StartMarker: View {
     }
 }
 
-/// What the capture holds so far: recording time, length along the trench, points, and how
-/// much room is left.
-private struct TelemetryPanel: View {
+/// What the capture holds so far, compact over the camera like the Camera app's zoom control:
+/// the length along the trench and the points recorded. The room left is the shutter's ring.
+/// Figures in the result's style at HUD size, so the numbers read the same before and after.
+private struct CaptureReadouts: View {
     let status: CaptureStatus
-    let isRecording: Bool
+    private static let figure = Font.system(.subheadline, design: .rounded, weight: .semibold).monospacedDigit()
+    private static let unit = Font.caption.weight(.semibold)
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.m) {
-            HStack(alignment: .top, spacing: Space.l) {
-                Readout(title: "Time", value: Duration.seconds(status.recordedSeconds).formatted(.time(pattern: .minuteSecond))) {
-                    RecordingDot(isActive: isRecording)
-                }
-                Readout(title: "Length", value: Fmt.metresText(Double(status.length)))
-                Readout(title: "Points", value: status.pointCount.formatted(.number.notation(.compactName)))
+        HStack(spacing: Space.m) {
+            Label {
+                MetricValue(value: Fmt.metres(Double(status.length)), unit: "m", font: Self.figure, unitFont: Self.unit)
+            } icon: {
+                Image(systemName: "ruler")
             }
-            CapacityBar(fill: status.fill)
-        }
-        .padding(Space.l)
-        .glassEffect(.regular, in: .rect(cornerRadius: Radius.card))
-        // A HUD over the camera: it stays one row, so it never covers the view; at accessibility
-        // sizes a long press shows each reading enlarged.
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-    }
-}
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Length")
+            .accessibilityValue(Fmt.metresSpoken(Double(status.length)))
 
-private struct Readout<Badge: View>: View {
-    let title: LocalizedStringResource
-    let value: String
-    @ViewBuilder var badge: Badge
-
-    init(title: LocalizedStringResource, value: String, @ViewBuilder badge: () -> Badge = { EmptyView() }) {
-        self.title = title
-        self.value = value
-        self.badge = badge()
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: Space.xs) {
-                badge
-                Text(title)
-                    .font(.caption2.weight(.semibold))
-                    .textCase(.uppercase)
-                    .tracking(0.6)
-                    .foregroundStyle(.secondary)
-            }
-            Text(value)
-                .font(.title3.weight(.semibold))
-                .monospacedDigit()
+            Text("\(Text(status.pointCount.formatted(.number.notation(.compactName))).font(Self.figure).foregroundStyle(.primary)) points")
+                .font(Self.unit)
+                .foregroundStyle(.secondary)
                 .contentTransition(.numericText())
-                // The numeric transition only plays inside an animation.
-                .motion(Motion.snappy, value: value)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .font(.subheadline.weight(.semibold))
+        .monospacedDigit()
+        // The numeric transition only plays inside an animation.
+        .motion(Motion.snappy, value: status.pointCount)
+        .lineLimit(1)
+        .padding(.horizontal, Space.l)
+        .padding(.vertical, Space.s + 2)
+        .glassEffect(.regular, in: .capsule)
+        // A HUD over the camera: one line at any size; a long press shows it enlarged.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .accessibilityElement(children: .combine)
-        .accessibilityShowsLargeContentViewer { Text("\(Text(title)) \(value)") }
+        .accessibilityShowsLargeContentViewer()
     }
 }
 
-private struct RecordingDot: View {
-    let isActive: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var dimmed = false
+/// The recording time at the top of the screen, white on red as in the Camera app.
+struct RecordingTimer: View {
+    let seconds: Int
 
-    var body: some View {
-        Circle()
-            .fill(isActive ? Color.red : Color.secondary)
-            .frame(width: 7, height: 7)
-            .opacity(dimmed ? 0.35 : 1)
-            .onChange(of: isActive && !reduceMotion, initial: true) { _, pulses in
-                withAnimation(pulses ? Motion.pulse : Motion.fade) { dimmed = pulses }
-            }
-            .accessibilityHidden(true)
+    nonisolated static func text(seconds: Int) -> String {
+        Duration.seconds(seconds).formatted(.time(pattern: .minuteSecond(padMinuteToLength: 2)))
     }
-}
-
-/// How much of the cloud's capacity is used; at the end, the capture is full.
-private struct CapacityBar: View {
-    let fill: Double
 
     var body: some View {
-        Capsule()
-            .fill(.white.opacity(0.18))
-            .frame(height: 3)
-            .overlay(alignment: .leading) {
-                GeometryReader { geo in
-                    Capsule()
-                        .fill(.cyan)
-                        .frame(width: max(geo.size.width * min(fill, 1), fill > 0 ? 3 : 0))
-                }
-            }
-            .motion(Motion.smooth, value: fill)
+        Text(Self.text(seconds: seconds))
+            .font(.body.weight(.semibold))
+            .monospacedDigit()
+            .foregroundStyle(.white)
+            .contentTransition(.numericText())
+            .motion(Motion.snappy, value: seconds)
+            .padding(.horizontal, Space.s + 2)
+            .padding(.vertical, Space.xs)
+            .background(.red, in: .rect(cornerRadius: 6, style: .continuous))
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .accessibilityElement()
-            .accessibilityLabel("Capacity used")
-            .accessibilityValue(Text(min(fill, 1), format: .percent.precision(.fractionLength(0))))
+            .accessibilityLabel("Recording time")
+            .accessibilityValue(Duration.seconds(seconds).formatted(.units(allowed: [.minutes, .seconds], width: .wide)))
+            .accessibilityAddTraits(.updatesFrequently)
     }
 }
 
