@@ -115,7 +115,7 @@ def test_a_fit_that_loses_to_a_found_pipe_leaves_the_pipe_past_it_to_be_fitted()
         end=np.array([2.4, 0.0, 0.5]),
     )
     pool, alive, support = [found], [True], [-1]
-    _fit_groups(pts, pts, 40, (0.02, 0.8), np.random.default_rng(0), pool, alive, support)
+    _fit_groups(pts, pts, 40, (0.02, 0.8), np.random.default_rng(0), pool, alive, support, None)
     kept = [p for p, a in zip(pool, alive, strict=True) if a]
     assert kept[0] is found
     (pipe,) = kept[1:]

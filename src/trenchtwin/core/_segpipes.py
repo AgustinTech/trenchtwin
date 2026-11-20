@@ -22,6 +22,7 @@ the marked points on its surface that still see it around."""
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 
 import numpy as np
 from scipy.sparse import coo_matrix
@@ -298,9 +299,11 @@ def segmented_pipes(
     noise: float,
     min_points: int,
     r_bounds: tuple[float, float],
+    keep: Callable[[LegacyPipe], bool] | None = None,
 ) -> tuple[list[LegacyPipe], list[int]]:
     """Cylinders fitted to marked utility points (2 cm voxels) away from the ``found`` pipes, and
-    the indices of the ``found`` pipes they replace."""
+    the indices of the ``found`` pipes they replace. A fit (before it is cut into pieces) is
+    dropped when ``keep`` rejects it."""
     tol = _TOL_M
     band = max(0.02, 3.0 * noise)
     free = np.ones(len(points), dtype=bool)
@@ -313,7 +316,7 @@ def segmented_pipes(
     rng = np.random.default_rng(0)
     pool, alive, support = list(found), [True] * len(found), [-1] * len(found)
     if len(pts) >= min_points:
-        _fit_groups(pts, points, min_points, r_bounds, rng, pool, alive, support)
+        _fit_groups(pts, points, min_points, r_bounds, rng, pool, alive, support, keep)
     if len(points) >= _NORMAL_K:
         normals = _normals(points)
         for i in range(len(pool)):
@@ -330,9 +333,10 @@ def segmented_pipes(
             if support[i] < 0:
                 support[i] = _support(pool[i], points, tol)
             mine = [_support(f, points, tol) for f in refits]
-            if max(mine) > _REFIT_GAIN * support[i]:
+            refit = refits[int(np.argmax(mine))]
+            if max(mine) > _REFIT_GAIN * support[i] and (keep is None or keep(refit)):
                 alive[i] = False
-                pool.append(refits[int(np.argmax(mine))])
+                pool.append(refit)
                 alive.append(True)
                 support.append(max(mine))
         _fit_pieces(points, normals, r_bounds, min_points, rng, pool, alive)
@@ -351,6 +355,7 @@ def _fit_groups(
     pool: list[LegacyPipe],
     alive: list[bool],
     support: list[int],
+    keep: Callable[[LegacyPipe], bool] | None,
 ) -> None:
     """Fit the connected groups of ``pts`` one cylinder after the other, adding each to ``pool``
     unless it overlaps a better supported pipe there (whose ``alive`` flag it clears otherwise).
@@ -390,11 +395,12 @@ def _fit_groups(
                     support[i] = _support(pool[i], points, tol)
             better = [i for i in hits if not mine > _REPLACE_GAIN * support[i]]
             if not better:
-                for i in hits:
-                    alive[i] = False
-                pool.append(fitted)
-                alive.append(True)
-                support.append(mine if hits else -1)
+                if keep is None or keep(fitted):
+                    for i in hits:
+                        alive[i] = False
+                    pool.append(fitted)
+                    alive.append(True)
+                    support.append(mine if hits else -1)
             else:
                 explained = np.zeros(len(left), dtype=bool)
                 for i in better:

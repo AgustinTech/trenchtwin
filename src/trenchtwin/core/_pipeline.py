@@ -1701,13 +1701,11 @@ def _segmented_utilities(
         det.noise,
         config.utility_min_points,
         (config.utility_min_radius, config.utility_max_radius),
+        lambda p: (
+            p.n_inliers >= _RIM_SEGMENTED_VOXELS
+            or not _at_the_rim(p, det.frame, left, right, det.surface)
+        ),
     )
-    pipes = [
-        p
-        for p in pipes
-        if p.n_inliers >= _RIM_SEGMENTED_VOXELS
-        or not _at_the_rim(p, det.frame, left, right, det.surface)
-    ]
     kept = [u for i, u in enumerate(utilities) if i not in replaced]
     added = _utilities_from_pipes(pipes, det.frame, det.length, det.surface)
     return [replace(u, id=f"U{i}") for i, u in enumerate(kept + added, start=1)]
