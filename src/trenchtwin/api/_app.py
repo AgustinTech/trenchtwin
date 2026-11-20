@@ -344,6 +344,13 @@ def _build_point_buffer(
 # ---------------------------------------------------------------------------
 
 
+def _client_config(data: Any) -> AnalysisConfig:
+    """Analysis settings from a request. A model file on the server is not the client's to pick."""
+    if isinstance(data, dict) and "segmentation_weights" in data:
+        raise ValueError("segmentation_weights is a server setting, not a request option")
+    return AnalysisConfig.from_dict(data)
+
+
 def create_app() -> FastAPI:
     app = FastAPI(
         title="TrenchTwin API",
@@ -402,9 +409,7 @@ def create_app() -> FastAPI:
                         raise _err("bad_request", "Field 'file' is required.", 400)
                     config_str = str(form.get("config") or "")
                     try:
-                        config = AnalysisConfig.from_dict(
-                            json.loads(config_str) if config_str else None
-                        )
+                        config = _client_config(json.loads(config_str) if config_str else None)
                     except (ValueError, TypeError) as exc:
                         raise _err("invalid_config", str(exc), 400) from exc
                     # Case and blanks are ignored; +x, +y and +z are accepted for x, y and z.
@@ -559,7 +564,7 @@ def create_app() -> FastAPI:
             if scan_id in _RUNNING_IDS:
                 raise _err("scan_busy", "This scan is already being analyzed.", 409)
             try:
-                config = AnalysisConfig.from_dict(body or None)
+                config = _client_config(body or None)
             except (ValueError, TypeError) as exc:
                 raise _err("invalid_config", str(exc), 400) from exc
             with _analysis_slot() as slots:

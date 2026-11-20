@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import math
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -1630,6 +1631,40 @@ def _cloud_summary(cloud: PointCloud, n_used: int) -> CloudSummary:
 # ---------------------------------------------------------------------------
 
 
+def _learned_utility(
+    cloud: PointCloud,
+    weights: str,
+    labels: np.ndarray,
+    without_pipes: Callable[[], np.ndarray],
+    warnings: list[str],
+) -> None:
+    """Utility labels from the trained segmentation network instead of the fitted pipes.
+
+    In place. Points of a fitted pipe the network does not mark take the label they would have
+    without that pipe: on the OpenTrench3D development captures the fitted pipes' points added
+    more false utility points than they recovered (``docs/OPENTRENCH3D.md``).
+    """
+    if cloud.rgb is None:
+        warnings.append(
+            "The learned utility segmentation needs a coloured scan and this one has no RGB: "
+            "the utility points are those of the fitted pipes."
+        )
+        return
+    try:
+        from trenchtwin.core import _segnet
+    except ModuleNotFoundError as exc:
+        if exc.name != "torch":
+            raise
+        raise AnalysisError(
+            "The learned utility segmentation needs PyTorch: pip install 'trenchtwin[learned]'."
+        ) from exc
+    mask = _segnet.utility_mask(np.asarray(cloud.xyz, dtype=np.float64), cloud.rgb, weights)
+    dropped = (labels == Label.UTILITY) & ~mask
+    if dropped.any():
+        labels[dropped] = without_pipes()[dropped]
+    labels[mask] = Label.UTILITY
+
+
 def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
     from trenchtwin import __version__
 
@@ -1836,6 +1871,18 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
             "and the pipe crossing angles may refer to the other direction."
         )
     t1 = _tick("geometry", t1)
+
+    if config.segmentation_weights is not None:
+        # after the geometry, which the network's labels must not change
+        def without_pipes() -> np.ndarray:
+            out = classify(frame.to_frame(xyz_local), gm, left, right, floor, length, [])
+            out[~rep_keep[inverse] & (out == Label.UNCLASSIFIED)] = Label.NOISE
+            return out
+
+        _learned_utility(
+            cloud, config.segmentation_weights, labels_full, without_pipes, warnings_list
+        )
+        t1 = _tick("segmentation", t1)
 
     cloud_summary = _cloud_summary(cloud, n_used)
     t1 = _tick("cloud_summary", t1)

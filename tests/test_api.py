@@ -327,6 +327,23 @@ def test_upload_duplicate_names_create_distinct_scans(client: TestClient) -> Non
     assert names.count("Dup") == 2
 
 
+def test_clients_cannot_choose_a_server_file_as_segmentation_weights(
+    client: TestClient, done_scan: str, tmp_path
+) -> None:
+    for path in ("/etc/passwd", str(tmp_path / "weights.pt")):
+        r = client.post(f"/api/scans/{done_scan}/analyze", json={"segmentation_weights": path})
+        assert r.status_code == 400
+        assert r.json()["detail"]["error"]["code"] == "invalid_config"
+        assert path not in r.text
+        r = client.post(
+            "/api/scans",
+            files={"file": ("a.xyz", _xyz_bytes(10), "text/plain")},
+            data={"config": json.dumps({"segmentation_weights": path})},
+        )
+        assert r.status_code == 400
+        assert r.json()["detail"]["error"]["code"] == "invalid_config"
+
+
 def test_upload_invalid_config_rejected_400(client: TestClient, tmp_path) -> None:
     r = client.post(
         "/api/scans",

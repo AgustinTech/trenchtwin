@@ -27,7 +27,7 @@ The audience is a technical hiring manager: quality and honesty matter more than
 | `src/trenchtwin/truth.py` | Measured-vs-truth table printed by `trenchtwin demo` (scores synthetic scenes only) |
 | `src/trenchtwin/georef.py` | Control-point georeferencing of local scans into a projected CRS |
 | `src/trenchtwin/surface.py` | Optional colourised presentation mesh for a completed RGB scan |
-| `scripts/` | `make_demo.sh` (fresh checkout to a verified demo), `opentrench_baseline.py` (CPU baseline in `docs/OPENTRENCH3D.md`), `opentrench_areas.py` (its scores over every capture of each area), `georef_outlier_rates.py` (tables in `docs/GEOREFERENCING.md`) |
+| `scripts/` | `make_demo.sh` (fresh checkout to a verified demo), `opentrench_baseline.py` (CPU baseline in `docs/OPENTRENCH3D.md`), `opentrench_areas.py` (its scores over every capture of each area), `opentrench_segment.py` (trains and scores the optional learned utility segmentation, `core/_segnet.py`), `georef_outlier_rates.py` (tables in `docs/GEOREFERENCING.md`) |
 | `src/trenchtwin/synthetic.py`, `bench.py` | Synthetic scenes with exact ground truth; accuracy benchmark (`python -m trenchtwin.bench`) |
 | `src/trenchtwin/api/`, `cli.py`, `viewer/` | REST API + scan store, command line, 3D web viewer (three.js vendored, works offline) |
 

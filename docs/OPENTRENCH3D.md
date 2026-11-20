@@ -57,6 +57,51 @@ baseline matched 305,206 utility points with 793,308 false positives. The CPU ba
 the research script. It produces candidate points and has no cylinder fitting or
 geometry export.
 
+### Learned utility segmentation (optional)
+
+TrenchTwin's pipe search finds about a quarter of the annotated utility points (the sections
+below). The dataset paper's point networks label most of them, so the analysis can take its
+utility labels from a point network instead: `trenchtwin.core._segnet`, a PointMetaBase-style
+encoder-decoder in plain PyTorch (2 cm voxels, then grids of 4, 8, 16 and 32 cm, 16 neighbours,
+widths 32 to 512). Neighbourhoods are computed on the CPU, so it needs no compiled operators.
+`scripts/opentrench_segment.py` trains it: 3,000 steps of four 40,000-voxel tiles (half of them
+centred on a utility voxel; rotated, scaled and colour-jittered), five classes, AdamW with a
+one-cycle schedule, about 15 minutes on the GPU of an Apple M5 Pro (MPS). It is enabled by
+`AnalysisConfig.segmentation_weights` (`pip install -e ".[learned]"`) and needs RGB. The points
+the network marks are labelled utility; points of a fitted pipe that it does not mark take the
+label they would have without that pipe. Pipe geometry still comes from the fitted cylinders.
+The HTTP API does not let a client choose the weights file.
+
+Development: trained on 157 of the 197 development-area captures, with every fifth capture of
+each area held out (40 captures: other sites of the same areas, so not independent of them).
+Pooled over the 40:
+
+| Utility labels | IoU | Precision | Recall |
+|---|---:|---:|---:|
+| TrenchTwin pipe search | 23.50% | 86.90% | 24.36% |
+| Network, probability ≥ 0.5 | 83.68% | 89.61% | 92.67% |
+| Network or a fitted pipe, ≥ 0.5 | 81.86% | 86.96% | 93.30% |
+| Network, ≥ 0.6, through the analysis | 84.37% | 92.71% | 90.36% |
+
+The fitted pipes added more false utility points than they recovered, hence the network alone.
+The threshold was chosen on these captures: 0.55 to 0.65 give 84.1–84.5% (0.6: 84.48% for the
+network alone).
+
+Test: a model trained the same way on all 197 development-area captures, scored once through
+the analysis on the 113 test-area captures:
+
+| Analysis | IoU | Precision | Recall | Mean over areas | Heating Area 2 | Water Area 4 | Water Area 5 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| TrenchTwin pipe search | 26.11% | 85.23% | 27.35% | 26.35% | 28.70% | 17.81% | 32.53% |
+| With the learned segmentation | 81.76% | 92.66% | 87.42% | 81.82% | 81.04% | 80.99% | 83.43% |
+
+The analysis then took 646 s of CPU time over the 113 captures instead of 243 s (inference on the
+CPU, one thread per capture). The paper's figures are per class on another split (fine-tuned on
+Heating Area 1, tested on Heating Area 2: PointVector 86.7% Main Utility IoU), so they are not
+directly comparable. One training seed was measured. The training data is CC BY-NC 4.0, so are
+the weights; they are not in the repository (28 MB) and are reproduced with the script. The
+network was trained on photogrammetry with colour; phone LiDAR scans are not validated.
+
 ### Classifier inside the pipe search (research)
 
 Most annotated utility points in Water Areas 1–3 lie where TrenchTwin searches for pipes (77–91%),
@@ -697,6 +742,22 @@ pipe-search streams; Water Area 1 also runs the search along both axes of its pi
 The timings exclude reading and writing PLY files.
 
 ## Reproduce
+
+The learned segmentation, from a list with one `AREA PATH` line per capture (`dev.txt`: the 197
+development-area captures, `test.txt`: the 113 test-area captures):
+
+```bash
+uv pip install --python .venv/bin/python -e ".[learned]"
+.venv/bin/python scripts/opentrench_segment.py prep dev.txt out/seg/dev
+.venv/bin/python scripts/opentrench_segment.py prep test.txt out/seg/test
+.venv/bin/python scripts/opentrench_segment.py train out/seg/val.pt --holdout --iters 3000
+.venv/bin/python scripts/opentrench_segment.py eval out/seg/val.pt --split val
+.venv/bin/python scripts/opentrench_segment.py train out/seg/model.pt --iters 3000
+.venv/bin/python scripts/opentrench_segment.py eval out/seg/model.pt --split test
+```
+
+`eval` scores the network alone; the analysis uses it with
+`AnalysisConfig(segmentation_weights="out/seg/model.pt")`.
 
 Place the five PLYs in a local `out/opentrench/` directory with the filenames used below. Preserve
 separation by area for future experiments. The CPU baseline uses RGB, two neighbourhood sizes and

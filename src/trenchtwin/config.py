@@ -69,6 +69,10 @@ class AnalysisConfig:
     ransac_iterations: int = 400
     #: Seed for every random choice. Same input + config -> same output.
     seed: int = 0
+    #: Trained utility segmentation network (``scripts/opentrench_segment.py``; needs
+    #: ``trenchtwin[learned]`` and a coloured scan). Utility labels then come from the network
+    #: instead of the fitted pipes; pipe geometry still comes from the fitted cylinders. None: off.
+    segmentation_weights: str | None = None
     qa: QAConfig = field(default_factory=QAConfig)
 
     def __post_init__(self) -> None:

@@ -25,6 +25,7 @@ dependencies = [
 las = ["laspy[lazrs]>=2.5"]
 geo = ["pyproj>=3.6"]
 surface = ["open3d>=0.20,<0.21"]
+learned = ["torch>=2.4"]
 all = ["trenchtwin[las,geo]"]
 dev = [
   "trenchtwin[all]",
@@ -84,7 +85,7 @@ no_implicit_optional = true
 strict_equality = true
 
 [[tool.mypy.overrides]]
-module = ["laspy.*", "pyproj.*", "scipy.*", "lazrs.*", "reportlab.*"]
+module = ["laspy.*", "pyproj.*", "scipy.*", "lazrs.*", "reportlab.*", "torch.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

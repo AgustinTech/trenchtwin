@@ -70,7 +70,9 @@ python -m trenchtwin.bench --markdown docs/BENCHMARK.md
 
 See [docs/BENCHMARK.md](docs/BENCHMARK.md) for current numbers on synthetic scenes.
 The [OpenTrench3D comparison](docs/OPENTRENCH3D.md) evaluates utility labels on annotated
-photogrammetry scans and includes a reproducible CPU segmentation baseline.
+photogrammetry scans, includes a reproducible CPU segmentation baseline, and the optional learned
+utility segmentation (81.8% utility IoU on 113 held-out test captures, against 26.1% for the pipe
+search alone).
 
 The geometry uses a straight trench axis. A QA warning flags bends when both walls provide enough
 evidence. For a supported elbow, the engine can fit visible pipes on individual straight runs and
@@ -186,7 +188,11 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   research script that adds a trained point classifier's utility points inside TrenchTwin's pipe
   search reaches 50.6% there (74.0% precision, with the pipe search before that change), trained on
   197 captures of other areas; it needs RGB,
-  labels no pipe geometry, and is not part of the analysis.
+  labels no pipe geometry, and is not part of the analysis. With the optional learned segmentation
+  (`AnalysisConfig.segmentation_weights`: a point network trained on the 197 development-area
+  captures, which needs RGB and labels the utility points while the pipes stay fitted
+  cylinders), the utility IoU over the 113 test captures is 81.8% at 92.7% precision and 87.4%
+  recall, scored once.
 
 ## Documentation
 
@@ -206,6 +212,7 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
 - `pip install -e .` (core, no LAS or CRS transform)
 - `pip install -e ".[las]"` adds LAS/LAZ read/write (`laspy[lazrs]`)
 - `pip install -e ".[geo]"` adds WGS84 GeoJSON export (`pyproj`)
+- `pip install -e ".[learned]"` adds the optional learned utility segmentation (`torch`)
 - `pip install -e ".[dev]"` adds all optional + test/lint tools
 
 ## File formats read
