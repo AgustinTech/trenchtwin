@@ -1,0 +1,52 @@
+"""Pipes fitted to the learned segmentation's utility points."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from trenchtwin.core._legacy.models import Pipe as LegacyPipe
+from trenchtwin.core._segpipes import segmented_pipes
+
+
+def _arc(centre_y: float, radius: float, length: float, seed: int) -> np.ndarray:
+    """2 cm-spaced points on the upper 200° of a pipe along +x, 5 mm noise."""
+    rng = np.random.default_rng(seed)
+    n = int(length / 0.02) * int(np.radians(200) * radius / 0.02)
+    x = rng.uniform(0, length, n)
+    a = rng.uniform(np.radians(-10), np.radians(190), n)
+    pts = np.column_stack([x, centre_y + radius * np.cos(a), 0.5 + radius * np.sin(a)])
+    return pts + rng.normal(0, 0.005, pts.shape)
+
+
+def test_a_marked_pipe_is_fitted_with_its_radius_and_run() -> None:
+    pts = _arc(0.0, 0.08, 2.0, seed=1)
+    (pipe,) = segmented_pipes(pts, [], 0.005, 40, (0.02, 0.8))
+    assert abs(pipe.radius - 0.08) < 0.006
+    assert abs(abs(pipe.direction[0]) - 1.0) < 1e-3
+    assert np.linalg.norm(pipe.end - pipe.start) > 1.8
+
+
+def test_marked_points_of_a_found_pipe_or_a_flat_patch_give_no_pipe() -> None:
+    pts = _arc(0.0, 0.08, 2.0, seed=2)
+    found = LegacyPipe(
+        axis_point=np.array([1.0, 0.0, 0.5]),
+        direction=np.array([1.0, 0.0, 0.0]),
+        radius=0.08,
+        start=np.array([0.0, 0.0, 0.5]),
+        end=np.array([2.0, 0.0, 0.5]),
+    )
+    assert segmented_pipes(pts, [found], 0.005, 40, (0.02, 0.8)) == []
+    rng = np.random.default_rng(3)
+    flat = np.column_stack(
+        [rng.uniform(0, 2, 6000), rng.uniform(0, 1, 6000), rng.normal(0, 0.005, 6000)]
+    )
+    assert segmented_pipes(flat, [], 0.005, 40, (0.02, 0.8)) == []
+
+
+def test_two_touching_pipes_are_both_fitted() -> None:
+    pts = np.vstack([_arc(0.0, 0.08, 2.0, seed=4), _arc(0.17, 0.08, 2.0, seed=5)])
+    pipes = segmented_pipes(pts, [], 0.005, 40, (0.02, 0.8))
+    assert len(pipes) == 2
+    centres = sorted(float(p.axis_point[1]) for p in pipes)
+    assert abs(centres[0]) < 0.02
+    assert abs(centres[1] - 0.17) < 0.02

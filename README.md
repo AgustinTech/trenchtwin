@@ -195,7 +195,10 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   cylinders), the utility IoU over the 113 test captures is 81.8% at 92.7% precision and 87.4%
   recall, scored once. Trained also on simulated phone-LiDAR degradations (`--lidar`), it
   gives 79.8% there and 75.0% on the same captures degraded by 10 mm depth noise, smoothing,
-  holes and misregistered colour (42.0% for the model trained without them).
+  holes and misregistered colour (42.0% for the model trained without them). The analysis then also fits pipes to the segmented points: the
+  reported pipes' surfaces cover 49.7% of the annotated utility points of the test captures
+  instead of 28.7%, at 78.6% precision instead of 80.9%, and 5 of the 113 captures report no
+  pipe instead of 28.
 
 ## Documentation
 

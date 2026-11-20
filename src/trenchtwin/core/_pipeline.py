@@ -1637,7 +1637,7 @@ def _learned_utility(
     labels: np.ndarray,
     without_pipes: Callable[[], np.ndarray],
     warnings: list[str],
-) -> None:
+) -> np.ndarray | None:
     """Utility labels from the trained segmentation network instead of the fitted pipes.
 
     In place. Points of a fitted pipe the network does not mark take the label they would have
@@ -1649,7 +1649,7 @@ def _learned_utility(
             "The learned utility segmentation needs a coloured scan and this one has no RGB: "
             "the utility points are those of the fitted pipes."
         )
-        return
+        return None
     try:
         from trenchtwin.core import _segnet
     except ModuleNotFoundError as exc:
@@ -1663,6 +1663,41 @@ def _learned_utility(
     if dropped.any():
         labels[dropped] = without_pipes()[dropped]
     labels[mask] = Label.UTILITY
+    return mask
+
+
+def _segmented_utilities(
+    points: np.ndarray,
+    utilities: list[Utility],
+    det: _Detection,
+    left: WallLine,
+    right: WallLine,
+    config: AnalysisConfig,
+) -> list[Utility]:
+    """Utilities fitted to the network's utility points (2 cm voxels) that no fitted pipe explains,
+    numbered after ``utilities``."""
+    from trenchtwin.core._segpipes import segmented_pipes
+
+    found = [
+        LegacyPipe(
+            axis_point=u.axis_point,
+            direction=u.direction,
+            radius=u.radius,
+            start=u.axis_point - u.direction * u.visible_length / 2,
+            end=u.axis_point + u.direction * u.visible_length / 2,
+        )
+        for u in utilities
+    ]
+    pipes = segmented_pipes(
+        points,
+        found,
+        det.noise,
+        config.utility_min_points,
+        (config.utility_min_radius, config.utility_max_radius),
+    )
+    pipes = [p for p in pipes if not _at_the_rim(p, det.frame, left, right, det.surface)]
+    added = _utilities_from_pipes(pipes, det.frame, det.length, det.surface)
+    return [replace(u, id=f"U{len(utilities) + i}") for i, u in enumerate(added, start=1)]
 
 
 def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
@@ -1879,9 +1914,17 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
             out[~rep_keep[inverse] & (out == Label.UNCLASSIFIED)] = Label.NOISE
             return out
 
-        _learned_utility(
+        marked = _learned_utility(
             cloud, config.segmentation_weights, labels_full, without_pipes, warnings_list
         )
+        if marked is not None and marked.any():
+            # pipes the search missed, fitted to the marked points' 2 cm voxels
+            pts = np.asarray(xyz_local, dtype=np.float64)[marked]
+            key = np.floor((pts - pts.min(axis=0)) / 0.02).astype(np.int64)
+            _, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
+            inv = inv.ravel()
+            vox = np.stack([np.bincount(inv, pts[:, i]) for i in range(3)], axis=1) / cnt[:, None]
+            utilities = utilities + _segmented_utilities(vox, utilities, det, left, right, config)
         t1 = _tick("segmentation", t1)
 
     cloud_summary = _cloud_summary(cloud, n_used)

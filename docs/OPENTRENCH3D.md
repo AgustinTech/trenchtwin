@@ -140,6 +140,34 @@ degradations are a simulation written for this comparison, not measured phone sc
 captures may differ in ways it does not model (occlusion by the operator, reflective or wet
 pipes, ARKit's own depth filtering).
 
+#### Pipes fitted to the segmented points
+
+The network labels points, but the reported pipes (diameter, cover and run in the PDF and DXF)
+came from the pipe search alone, whose cylinders lay within 3 cm of 27% of the annotated
+utility points of the held-out captures. With the segmentation on, the analysis also fits
+cylinders to the network's utility points (2 cm voxels) that no found pipe explains
+(`core/_segpipes.py`): each connected group (4.5 cm links) is fitted from its principal axis,
+starting from the circle of the whole group and of each half across it (touching pipes form one
+group), up to four cylinders one after the other. A fit is kept with at least 40 points within
+the tolerance (2.5 noise sigmas, at least 1 cm), an rms under 20 mm, a run longer than its
+diameter and 0.25 m, points on at least three 30° sectors, and, for a run under 0.4 m, at least
+150 points (on the development captures used for training, short runs on few points were most
+of the fits away from annotated pipes). Fits at the trench rim are dropped as for the search.
+The pipe-surface figures count annotated points within 3 cm of a reported pipe's surface, along
+its run:
+
+| Captures | Pipe-surface recall | Pipe-surface precision | Pipes | Captures without a pipe |
+|---|---:|---:|---:|---:|
+| 40 held-out development captures, pipe search | 27.10% | 84.79% | 81 | 5 |
+| same, plus pipes fitted to the `--lidar` network's points | 47.63% | 80.71% | 193 | 1 |
+| 113 test captures, pipe search | 28.67% | 80.86% | 204 | 28 |
+| same, plus pipes fitted to the segmented points (scored once) | 49.70% | 78.56% | 458 | 5 |
+
+The held-out rows use the `--lidar` model trained without those captures, the test row the one
+trained on all 197. Utility labels are unchanged by these pipes (79.76% IoU on the test
+captures). More pipes are reported per capture: a pipe the network marks in pieces becomes
+several runs.
+
 ### Classifier inside the pipe search (research)
 
 Most annotated utility points in Water Areas 1–3 lie where TrenchTwin searches for pipes (77–91%),

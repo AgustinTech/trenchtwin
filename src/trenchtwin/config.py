@@ -71,7 +71,8 @@ class AnalysisConfig:
     seed: int = 0
     #: Trained utility segmentation network (``scripts/opentrench_segment.py``; needs
     #: ``trenchtwin[learned]`` and a coloured scan). Utility labels then come from the network
-    #: instead of the fitted pipes; pipe geometry still comes from the fitted cylinders. None: off.
+    #: instead of the fitted pipes, and cylinders are also fitted to the utility points it marks
+    #: that no found pipe explains. None: off.
     segmentation_weights: str | None = None
     qa: QAConfig = field(default_factory=QAConfig)
 
