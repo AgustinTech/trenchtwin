@@ -1674,8 +1674,8 @@ def _segmented_utilities(
     right: WallLine,
     config: AnalysisConfig,
 ) -> list[Utility]:
-    """Utilities fitted to the network's utility points (2 cm voxels) that no fitted pipe explains,
-    numbered after ``utilities``."""
+    """``utilities`` and those fitted to the network's utility points (2 cm voxels) that they do
+    not explain, without the ones a better supported fit replaces, numbered anew."""
     from trenchtwin.core._segpipes import segmented_pipes
 
     found = [
@@ -1688,7 +1688,7 @@ def _segmented_utilities(
         )
         for u in utilities
     ]
-    pipes = segmented_pipes(
+    pipes, replaced = segmented_pipes(
         points,
         found,
         det.noise,
@@ -1696,8 +1696,9 @@ def _segmented_utilities(
         (config.utility_min_radius, config.utility_max_radius),
     )
     pipes = [p for p in pipes if not _at_the_rim(p, det.frame, left, right, det.surface)]
+    kept = [u for i, u in enumerate(utilities) if i not in replaced]
     added = _utilities_from_pipes(pipes, det.frame, det.length, det.surface)
-    return [replace(u, id=f"U{len(utilities) + i}") for i, u in enumerate(added, start=1)]
+    return [replace(u, id=f"U{i}") for i, u in enumerate(kept + added, start=1)]
 
 
 def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
@@ -1924,7 +1925,7 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
             _, inv, cnt = np.unique(key, axis=0, return_inverse=True, return_counts=True)
             inv = inv.ravel()
             vox = np.stack([np.bincount(inv, pts[:, i]) for i in range(3)], axis=1) / cnt[:, None]
-            utilities = utilities + _segmented_utilities(vox, utilities, det, left, right, config)
+            utilities = _segmented_utilities(vox, utilities, det, left, right, config)
         t1 = _tick("segmentation", t1)
 
     cloud_summary = _cloud_summary(cloud, n_used)

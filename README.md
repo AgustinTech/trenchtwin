@@ -196,9 +196,9 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   recall, scored once. Trained also on simulated phone-LiDAR degradations (`--lidar`), it
   gives 79.8% there and 75.0% on the same captures degraded by 10 mm depth noise, smoothing,
   holes and misregistered colour (42.0% for the model trained without them). The analysis then also fits pipes to the segmented points: the
-  reported pipes' surfaces cover 49.7% of the annotated utility points of the test captures
-  instead of 28.7%, at 78.6% precision instead of 80.9%, and 5 of the 113 captures report no
-  pipe instead of 28.
+  reported pipes' surfaces cover 68.7% of the annotated utility points of the test captures
+  instead of 28.7%, at 81.3% precision instead of 80.9%, and every one of the 113 captures
+  reports a pipe instead of 86.
 
 ## Documentation
 

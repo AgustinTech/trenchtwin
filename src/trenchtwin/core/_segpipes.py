@@ -4,10 +4,15 @@ The pipe search fits cylinders among all trench points and finds about a quarter
 annotated utility points of the OpenTrench3D captures; the segmentation network marks most of
 them. Here each connected group of marked points (2 cm voxels) left after the search's pipes is
 fitted with cylinders, one after the other, and a fit is kept only when it looks like a pipe:
-enough points on a tight surface, a run longer than its diameter and an arc of at least 90°.
-"""
+100 voxels within 1 cm of its surface, a run longer than its diameter and an arc of at least 90°.
+Each cylinder is the better of two fits: one from the principal axis of the points left, and one
+from two-point hypotheses with their surface normals (RANSAC, as in Schnabel et al. 2007), which
+finds the pipes of a group that holds several side by side. A cylinder that passes inside other
+pipes replaces them when the marked points support it better, and is dropped otherwise."""
 
 from __future__ import annotations
+
+import math
 
 import numpy as np
 from scipy.sparse import coo_matrix
@@ -19,13 +24,32 @@ from trenchtwin.core._legacy.pipes import _GATE_SCHEDULE, _make_pipe, _refine_cy
 
 #: Marked voxels this close belong to one group (2 cm voxels: a gap of one missing voxel).
 _LINK_M = 0.045
-#: Fits per group: touching pipes form one group and are fitted one after the other.
-_MAX_FITS = 4
+#: Fits per group: pipes side by side form one group and are fitted one after the other.
+_MAX_FITS = 16
+#: A group is left after this many fits in a row that are no pipe.
+_MAX_MISSES = 3
 #: Arc a pipe's points must span around its axis (12 sectors of 30°).
 _MIN_SECTORS = 3
-#: Share of a group's points the first cylinder must explain to be kept.
-_MIN_SHARE = 0.4
-_MAX_RMS_M = 0.020
+#: Inlier distance to a cylinder's surface. The voxel centroids average the scan's noise away: on
+#: the held-out development captures 1 cm beat 0.75, 1.5 and 2 cm and 2.5 noise sigmas (3.4 cm).
+_TOL_M = 0.01
+#: Neighbours of a voxel its surface normal is estimated from.
+_NORMAL_K = 12
+#: RANSAC: hypotheses per fit, partner voxels within this distance, the points each is scored on,
+#: and how close a supporting voxel's normal is to the hypothesis' radial direction.
+_HYPOTHESES = 300
+_PARTNER_M = 0.25
+_SCORE_POINTS = 3000
+_NORMAL_COS = math.cos(math.radians(35.0))
+#: Inliers a pipe needs: 0.04 m² of its surface in 2 cm voxels. On a synthetic trench marked as
+#: utility throughout, every fit with fewer lay on the rough walls; 3 of the 234 pipes of the
+#: held-out development captures had fewer.
+_MIN_VOXELS = 100
+#: Inliers further apart than this along the axis are separate runs; the largest is kept.
+_RUN_GAP_M = 0.3
+#: A cylinder that passes inside other pipes replaces them when this many times as many marked
+#: voxels lie on its surface as on each of theirs, and is dropped otherwise.
+_REPLACE_GAIN = 1.5
 #: A run this short needs this many points: on the OpenTrench3D development captures used to
 #: train the network, short runs on few points were most of the fits away from annotated pipes.
 _SHORT_RUN_M = 0.4
@@ -36,7 +60,13 @@ def _frame(points: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.n
     """Centroid, principal axis, and the horizontal and upward directions across it."""
     centre = points.mean(axis=0)
     _, vecs = np.linalg.eigh(np.cov((points - centre).T))
-    axis = vecs[:, -1]
+    return _across(centre, vecs[:, -1])
+
+
+def _across(
+    centre: np.ndarray, axis: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """``centre``, ``axis``, and the horizontal and upward directions across ``axis``."""
     lateral = np.cross([0.0, 0.0, 1.0], axis)
     if np.linalg.norm(lateral) < 0.3:  # a steep run: any horizontal direction across it
         lateral = np.cross([1.0, 0.0, 0.0], axis)
@@ -55,11 +85,59 @@ def _circle(q: np.ndarray) -> tuple[float, float, float]:
     return float(cx), float(cy), float(np.sqrt(max(cx**2 + cy**2 - sol[2], 1e-6)))
 
 
+def _normals(points: np.ndarray) -> np.ndarray:
+    """Unit surface normal of every point, from the covariance of its nearest neighbours."""
+    k = min(_NORMAL_K, len(points))
+    nb = points[cKDTree(points).query(points, k=k)[1]]
+    nb = nb - nb.mean(axis=1, keepdims=True)
+    normals: np.ndarray = np.linalg.eigh(np.einsum("nki,nkj->nij", nb, nb))[1][:, :, 0]
+    return normals
+
+
+def _gate(
+    x: np.ndarray,
+    points: np.ndarray,
+    frame: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    tol: float,
+    min_points: int,
+) -> tuple[LegacyPipe | None, np.ndarray]:
+    """The pipe of cylinder ``x`` in ``frame`` if it looks like one, and its inliers (the largest
+    run of them along the axis)."""
+    centre, axis, lateral, up = frame
+    rel = points - centre
+    u = rel @ axis
+    q = np.column_stack([rel @ lateral, rel @ up])
+    res = _residuals(x, q, u)
+    inl = np.abs(res) < tol
+    min_points = max(min_points, _MIN_VOXELS)
+    if inl.sum() < min_points:
+        return None, inl
+    order = np.flatnonzero(inl)[np.argsort(u[inl])]
+    runs = np.split(order, np.flatnonzero(np.diff(u[order]) > _RUN_GAP_M) + 1)
+    inl = np.zeros(len(points), dtype=bool)
+    inl[max(runs, key=len)] = True
+    if inl.sum() < min_points:
+        return None, inl
+    radius = float(x[2])
+    run = float(np.ptp(u[inl]))
+    if run < max(0.25, 2.0 * radius) or (run < _SHORT_RUN_M and inl.sum() < _SHORT_RUN_MIN_POINTS):
+        return None, inl
+    angle = np.arctan2(q[inl, 1] - x[1] - x[4] * u[inl], q[inl, 0] - x[0] - x[3] * u[inl])
+    sectors = np.bincount(((angle + np.pi) / (np.pi / 6)).astype(int) % 12, minlength=12)
+    if (sectors >= max(3, 0.02 * inl.sum())).sum() < _MIN_SECTORS:
+        return None, inl
+    _, pipe = _make_pipe(x, q[inl], u[inl], frame, (float(u.min()), float(u.max())))
+    pipe.n_inliers = int(inl.sum())
+    return pipe, inl
+
+
 def _fit(
     points: np.ndarray, tol: float, r_bounds: tuple[float, float], min_points: int
-) -> tuple[LegacyPipe, np.ndarray] | None:
-    """The cylinder of a group of points and its inlier mask, or None if it is no pipe."""
-    centre, axis, lateral, up = _frame(points)
+) -> tuple[LegacyPipe | None, np.ndarray]:
+    """The cylinder along the principal axis of ``points``: its pipe (None if it is no pipe) and
+    inlier mask."""
+    frame = _frame(points)
+    centre, axis, lateral, up = frame
     rel = points - centre
     u = rel @ axis
     q = np.column_stack([rel @ lateral, rel @ up])
@@ -81,25 +159,66 @@ def _fit(
             if best is None or n > best[0]:
                 best = (n, x_try)
     if best is None:
-        return None
-    x = best[1]
-    res = _residuals(x, q, u)
-    inl = np.abs(res) < tol
-    if inl.sum() < min_points or float(np.sqrt(np.mean(res[inl] ** 2))) > _MAX_RMS_M:
-        return None
-    radius = float(x[2])
-    run = float(np.ptp(u[inl]))
-    if run < max(0.25, 2.0 * radius) or (run < _SHORT_RUN_M and inl.sum() < _SHORT_RUN_MIN_POINTS):
-        return None
-    angle = np.arctan2(q[inl, 1] - x[1] - x[4] * u[inl], q[inl, 0] - x[0] - x[3] * u[inl])
-    sectors = np.bincount(((angle + np.pi) / (np.pi / 6)).astype(int) % 12, minlength=12)
-    if (sectors >= max(3, 0.02 * inl.sum())).sum() < _MIN_SECTORS:
-        return None
-    _, pipe = _make_pipe(
-        x, q[inl], u[inl], (centre, axis, lateral, up), (float(u.min()), float(u.max()))
+        return None, np.zeros(len(points), dtype=bool)
+    return _gate(best[1], points, frame, tol, min_points)
+
+
+def _ransac_fit(
+    points: np.ndarray,
+    normals: np.ndarray,
+    tol: float,
+    r_bounds: tuple[float, float],
+    min_points: int,
+    rng: np.random.Generator,
+) -> tuple[LegacyPipe | None, np.ndarray] | None:
+    """The best supported two-point cylinder hypothesis, refined: its pipe (None if it is no
+    pipe) and inlier mask; None when no hypothesis has ``min_points`` supporting points."""
+    n = len(points)
+    first = rng.integers(n, size=_HYPOTHESES)
+    near = cKDTree(points).query_ball_point(points[first], _PARTNER_M)
+    second = np.array([nb[rng.integers(len(nb))] for nb in near])
+    ni, nj = normals[first], normals[second]
+    d = np.cross(ni, nj)
+    sin = np.linalg.norm(d, axis=1)
+    ok = sin > 0.25  # normals 15° apart or more: the axis is well defined
+    d = d[ok] / sin[ok, None]
+    pi, ni, nj = points[first[ok]], ni[ok], nj[ok]
+    delta = points[second[ok]] - pi
+    delta -= np.einsum("ij,ij->i", delta, d)[:, None] * d
+    c = np.einsum("ij,ij->i", ni, nj)
+    a, b = np.einsum("ij,ij->i", ni, delta), np.einsum("ij,ij->i", nj, delta)
+    t = (a - c * b) / (1.0 - c**2)
+    s = c * t - b
+    r1, r2 = np.abs(t), np.abs(s)
+    radius = 0.5 * (r1 + r2)
+    ok = (
+        (np.abs(r1 - r2) < np.maximum(tol, 0.15 * radius))
+        & (radius >= r_bounds[0])
+        & (radius <= r_bounds[1])
     )
-    pipe.n_inliers = int(inl.sum())
-    return pipe, inl
+    if not ok.any():
+        return None
+    axes, centres, radius = d[ok], pi[ok] + t[ok, None] * ni[ok], radius[ok]
+    sample = rng.choice(n, size=min(n, _SCORE_POINTS), replace=False)
+    sp, sn = points[sample], normals[sample]
+    rel = sp[None] - centres[:, None]
+    radial = rel - np.einsum("hpi,hi->hp", rel, axes)[..., None] * axes[:, None]
+    dist = np.linalg.norm(radial, axis=2)
+    facing = np.abs(np.einsum("hpi,pi->hp", radial, sn)) > _NORMAL_COS * np.maximum(dist, 1e-9)
+    support = ((np.abs(dist - radius[:, None]) < tol) & facing).sum(axis=1)
+    best = int(np.argmax(support))
+    if support[best] * n / len(sample) < min_points:
+        return None
+    frame = _across(centres[best], axes[best])
+    rel = points - frame[0]
+    u = rel @ frame[1]
+    q = np.column_stack([rel @ frame[2], rel @ frame[3]])
+    x = _refine_cylinder(q, u, (0.0, 0.0, float(radius[best])), tol, r_bounds, 0.0, _GATE_SCHEDULE)
+    if x is None:
+        return None, np.abs(
+            np.linalg.norm(rel - np.outer(u, frame[1]), axis=1) - radius[best]
+        ) < tol
+    return _gate(x, points, frame, tol, min_points)
 
 
 def _overlaps(pipe: LegacyPipe, others: list[LegacyPipe]) -> bool:
@@ -116,15 +235,25 @@ def _overlaps(pipe: LegacyPipe, others: list[LegacyPipe]) -> bool:
     return False
 
 
+def _support(pipe: LegacyPipe, points: np.ndarray, tol: float) -> int:
+    """Points within ``tol`` of ``pipe``'s surface, along its run."""
+    start, end = np.asarray(pipe.start), np.asarray(pipe.end)
+    run = end - start
+    t = (points - start) @ run / max(float(run @ run), 1e-12)
+    radial = np.linalg.norm(points - (start + t[:, None] * run), axis=1)
+    return int(((t >= 0.0) & (t <= 1.0) & (np.abs(radial - pipe.radius) < tol)).sum())
+
+
 def segmented_pipes(
     points: np.ndarray,
     found: list[LegacyPipe],
     noise: float,
     min_points: int,
     r_bounds: tuple[float, float],
-) -> list[LegacyPipe]:
-    """Cylinders fitted to marked utility points (2 cm voxels) away from the ``found`` pipes."""
-    tol = max(0.01, 2.5 * noise)
+) -> tuple[list[LegacyPipe], list[int]]:
+    """Cylinders fitted to marked utility points (2 cm voxels) away from the ``found`` pipes, and
+    the indices of the ``found`` pipes they replace."""
+    tol = _TOL_M
     band = max(0.02, 3.0 * noise)
     free = np.ones(len(points), dtype=bool)
     for pipe in found:
@@ -134,26 +263,47 @@ def segmented_pipes(
         free &= np.linalg.norm(points - (start + t[:, None] * run), axis=1) > pipe.radius + band
     pts = points[free]
     if len(pts) < min_points:
-        return []
+        return [], []
     pairs = cKDTree(pts).query_pairs(_LINK_M, output_type="ndarray")
     graph = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(len(pts),) * 2)
     _, group = connected_components(graph, directed=False)
     sizes = np.bincount(group)
-    out: list[LegacyPipe] = []
+    normals = _normals(pts)
+    rng = np.random.default_rng(0)
+    pool, alive, support = list(found), [True] * len(found), [-1] * len(found)
     for g in np.argsort(-sizes):
         if sizes[g] < min_points:
             break
-        members = pts[group == g]
-        for k in range(_MAX_FITS):
-            if len(members) < min_points:
+        left = np.flatnonzero(group == g)
+        misses = 0
+        for _ in range(_MAX_FITS):
+            if len(left) < min_points or misses >= _MAX_MISSES:
                 break
-            fit = _fit(members, tol, r_bounds, min_points)
-            if fit is None:
-                break
-            pipe, inl = fit
-            if k == 0 and inl.mean() < _MIN_SHARE:
-                break
-            if not _overlaps(pipe, found + out):
-                out.append(pipe)
-            members = members[~inl]
-    return out
+            fits = [_fit(pts[left], tol, r_bounds, min_points)]
+            hypothesis = _ransac_fit(pts[left], normals[left], tol, r_bounds, min_points, rng)
+            if hypothesis is not None:
+                fits.append(hypothesis)
+            pipes = [f for f in fits if f[0] is not None]
+            if not pipes:
+                if hypothesis is None or not hypothesis[1].any():
+                    break
+                misses += 1
+                left = left[~hypothesis[1]]  # explained by something that is no pipe
+                continue
+            fitted, inl = max(pipes, key=lambda f: int(f[1].sum()))
+            assert fitted is not None
+            misses = 0
+            left = left[~inl]
+            hits = [i for i, other in enumerate(pool) if alive[i] and _overlaps(fitted, [other])]
+            mine = _support(fitted, points, tol) if hits else 0
+            for i in hits:
+                if support[i] < 0:
+                    support[i] = _support(pool[i], points, tol)
+            if all(mine > _REPLACE_GAIN * support[i] for i in hits):
+                for i in hits:
+                    alive[i] = False
+                pool.append(fitted)
+                alive.append(True)
+                support.append(mine if hits else -1)
+    added = [p for p, a in zip(pool[len(found) :], alive[len(found) :], strict=True) if a]
+    return added, [i for i in range(len(found)) if not alive[i]]

@@ -20,7 +20,7 @@ def _arc(centre_y: float, radius: float, length: float, seed: int) -> np.ndarray
 
 def test_a_marked_pipe_is_fitted_with_its_radius_and_run() -> None:
     pts = _arc(0.0, 0.08, 2.0, seed=1)
-    (pipe,) = segmented_pipes(pts, [], 0.005, 40, (0.02, 0.8))
+    (pipe,), _ = segmented_pipes(pts, [], 0.005, 40, (0.02, 0.8))
     assert abs(pipe.radius - 0.08) < 0.006
     assert abs(abs(pipe.direction[0]) - 1.0) < 1e-3
     assert np.linalg.norm(pipe.end - pipe.start) > 1.8
@@ -35,18 +35,41 @@ def test_marked_points_of_a_found_pipe_or_a_flat_patch_give_no_pipe() -> None:
         start=np.array([0.0, 0.0, 0.5]),
         end=np.array([2.0, 0.0, 0.5]),
     )
-    assert segmented_pipes(pts, [found], 0.005, 40, (0.02, 0.8)) == []
+    assert segmented_pipes(pts, [found], 0.005, 40, (0.02, 0.8)) == ([], [])
     rng = np.random.default_rng(3)
     flat = np.column_stack(
         [rng.uniform(0, 2, 6000), rng.uniform(0, 1, 6000), rng.normal(0, 0.005, 6000)]
     )
-    assert segmented_pipes(flat, [], 0.005, 40, (0.02, 0.8)) == []
+    assert segmented_pipes(flat, [], 0.005, 40, (0.02, 0.8)) == ([], [])
 
 
 def test_two_touching_pipes_are_both_fitted() -> None:
     pts = np.vstack([_arc(0.0, 0.08, 2.0, seed=4), _arc(0.17, 0.08, 2.0, seed=5)])
-    pipes = segmented_pipes(pts, [], 0.005, 40, (0.02, 0.8))
+    pipes, _ = segmented_pipes(pts, [], 0.005, 40, (0.02, 0.8))
     assert len(pipes) == 2
     centres = sorted(float(p.axis_point[1]) for p in pipes)
     assert abs(centres[0]) < 0.02
     assert abs(centres[1] - 0.17) < 0.02
+
+
+def test_three_pipes_side_by_side_are_all_fitted() -> None:
+    pts = np.vstack([_arc(0.17 * i, 0.08, 2.0, seed=10 + i) for i in range(3)])
+    pipes, _ = segmented_pipes(pts, [], 0.005, 40, (0.02, 0.8))
+    centres = sorted(float(p.axis_point[1]) for p in pipes)
+    assert len(centres) == 3
+    np.testing.assert_allclose(centres, [0.0, 0.17, 0.34], atol=0.02)
+    assert all(abs(p.radius - 0.08) < 0.01 for p in pipes)
+
+
+def test_a_found_pipe_that_explains_few_marked_points_is_replaced() -> None:
+    pts = _arc(0.0, 0.08, 2.0, seed=6)
+    stub = LegacyPipe(  # the right axis, but only the first 0.3 m of the run
+        axis_point=np.array([0.15, 0.0, 0.5]),
+        direction=np.array([1.0, 0.0, 0.0]),
+        radius=0.08,
+        start=np.array([0.0, 0.0, 0.5]),
+        end=np.array([0.3, 0.0, 0.5]),
+    )
+    (pipe,), replaced = segmented_pipes(pts, [stub], 0.005, 40, (0.02, 0.8))
+    assert replaced == [0]
+    assert np.linalg.norm(pipe.end - pipe.start) > 1.5

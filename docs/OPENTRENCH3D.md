@@ -146,27 +146,51 @@ The network labels points, but the reported pipes (diameter, cover and run in th
 came from the pipe search alone, whose cylinders lay within 3 cm of 27% of the annotated
 utility points of the held-out captures. With the segmentation on, the analysis also fits
 cylinders to the network's utility points (2 cm voxels) that no found pipe explains
-(`core/_segpipes.py`): each connected group (4.5 cm links) is fitted from its principal axis,
-starting from the circle of the whole group and of each half across it (touching pipes form one
-group), up to four cylinders one after the other. A fit is kept with at least 40 points within
-the tolerance (2.5 noise sigmas, at least 1 cm), an rms under 20 mm, a run longer than its
-diameter and 0.25 m, points on at least three 30° sectors, and, for a run under 0.4 m, at least
-150 points (on the development captures used for training, short runs on few points were most
-of the fits away from annotated pipes). Fits at the trench rim are dropped as for the search.
-The pipe-surface figures count annotated points within 3 cm of a reported pipe's surface, along
-its run:
+(`core/_segpipes.py`). Each connected group (4.5 cm links) gets up to 16 cylinders, one after the
+other, each the better of two fits: one from the principal axis of the voxels left (starting
+from the circle of all of them and of each half across it), and one from 300 two-point
+hypotheses with their surface normals (RANSAC, as in Schnabel et al. 2007), which separates pipes
+lying side by side. A fit is kept with at least 100 voxels within 1 cm of its surface (in their
+largest run, gaps under 0.3 m), a run longer than its diameter and 0.25 m, voxels on at least
+three 30° sectors and, for a run under 0.4 m, at least 150 voxels; a group is left after three
+fits in a row that are no pipe. A cylinder whose axis passes inside another pipe (closer than
+0.8 of the two radii) replaces it, a pipe of the search included, when 1.5 times as many marked
+voxels lie within 1 cm of its surface, and is dropped otherwise. Fits at the trench rim are
+dropped as for the search. The pipe-surface figures count annotated points within 3 cm of a
+reported pipe's surface, along its run:
 
 | Captures | Pipe-surface recall | Pipe-surface precision | Pipes | Captures without a pipe |
 |---|---:|---:|---:|---:|
 | 40 held-out development captures, pipe search | 27.10% | 84.79% | 81 | 5 |
-| same, plus pipes fitted to the `--lidar` network's points | 47.63% | 80.71% | 193 | 1 |
-| 113 test captures, pipe search | 28.67% | 80.86% | 204 | 28 |
-| same, plus pipes fitted to the segmented points (scored once) | 49.70% | 78.56% | 458 | 5 |
+| same, plus pipes fitted to the `--lidar` network's points | 67.06% | 84.40% | 253 | 0 |
+| 113 test captures, pipe search | 28.67% | 80.86% | 204 | 27 |
+| same, plus pipes fitted to the segmented points (scored once) | 68.70% | 81.32% | 641 | 0 |
 
 The held-out rows use the `--lidar` model trained without those captures, the test row the one
 trained on all 197. Utility labels are unchanged by these pipes (79.76% IoU on the test
 captures). More pipes are reported per capture: a pipe the network marks in pieces becomes
-several runs.
+several runs. The rule was chosen on the held-out captures (pipe-surface recall / precision):
+
+| Variant | Recall | Precision |
+|---|---:|---:|
+| principal-axis fits only, a group left when its first cylinder explains under 40% of it (the previous rule; test, scored once: 49.70% / 78.56%, 4 captures without a pipe) | 47.63% | 80.71% |
+| plus the RANSAC fits, without that share | 59.76% | 81.59% |
+| plus replacing the less supported of two overlapping pipes (they were dropped before) | 61.53% | 81.62% |
+| plus the 100-voxel minimum (on a synthetic trench marked as utility throughout, every fit with fewer lay on the rough walls) | 61.39% | 81.72% |
+| inlier tolerance 2 cm instead of 2.5 noise sigmas (3.4 cm on average here) | 63.86% | 81.16% |
+| 1.5 cm | 65.72% | 81.53% |
+| **1 cm** (kept) | **67.06%** | **84.40%** |
+| 0.75 cm | 66.20% | 84.05% |
+| 1 cm, and normals facing the axis on half the inliers | 58.71% | 82.68% |
+| 1 cm, and a 2 cm band around the found pipes instead of 3 noise sigmas | 65.79% | 84.93% |
+| 1 cm, and replacing at 1.2 times the support | 67.00% | 84.44% |
+| 1 cm, and six fits in a row that are no pipe | 66.95% | 84.38% |
+| 1 cm, and the segmented fits alone (the pipe search's pipes dropped) | 64.86% | 86.33% |
+
+Of the annotated utility points of the held-out captures, 67.1% lie on a reported pipe's surface,
+11.9% are marked by the network but far from every pipe, 10.7% lie 3–10 cm off a pipe's surface
+along its run (7.0% outside, 3.7% inside), 5.9% are not marked and 4.4% lie up to 0.5 m beyond a
+pipe's end.
 
 ### Classifier inside the pipe search (research)
 
