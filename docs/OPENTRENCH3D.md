@@ -95,10 +95,12 @@ the analysis on the 113 test-area captures:
 | TrenchTwin pipe search | 26.11% | 85.23% | 27.35% | 26.35% | 28.70% | 17.81% | 32.53% |
 | With the learned segmentation | 81.76% | 92.66% | 87.42% | 81.82% | 81.04% | 80.99% | 83.43% |
 | With the 9,000-step `--lidar` model (below) | 83.47% | 94.47% | 87.76% | 83.49% | 78.87% | 84.73% | 86.88% |
+| With the 18,000-step `--lidar` model (below) | 85.22% | 94.35% | 89.80% | 85.21% | 80.51% | 86.99% | 88.13% |
 
 The analysis then took 646 s of CPU time over the 113 captures instead of 243 s (inference on the
-CPU, one thread per capture), and 690 s with the 9,000-step model and the pipes fitted to its
-points (below). The paper's figures are per class on another split (fine-tuned on
+CPU, one thread per capture), 690 s with the 9,000-step model and the pipes fitted to its
+points (below), and 703 s with the 18,000-step model and the pipes as they are fitted now.
+The paper's figures are per class on another split (fine-tuned on
 Heating Area 1, tested on Heating Area 2: PointVector 86.7% Main Utility IoU), so they are not
 directly comparable. One training seed was measured. The training data is CC BY-NC 4.0, so are
 the weights; they are not in the repository (28 MB) and are reproduced with the script. The
@@ -120,29 +122,31 @@ misregistered colour, exposure and depth noise each with its own probability and
 strength up to about the severe level, the repeated layer not; the threshold stayed 0.6,
 its best within 0.1 points on the held-out captures).
 
-| Captures, utility IoU | Model above | Trained with `--lidar` | `--lidar`, 9,000 steps |
-|---|---:|---:|---:|
-| 40 held-out development captures, full resolution | 84.48% | 81.79% | 87.29% |
-| same, degraded: none (voxelised again) | 79.95% | 82.09% | 87.40% |
-| same, 10 mm depth noise | 62.90% | 80.84% | 85.90% |
-| same, colour 2 cm off and ±20 % exposure | 65.61% | 81.39% | 86.10% |
-| same, moderate | 52.87% | 78.25% | 80.37% |
-| same, severe | 44.83% | 73.65% | 79.19% |
-| 113 test captures, through the analysis | 81.76% | 79.76% | 83.47% |
-| same, degraded: none (voxelised again) | 74.82% | 80.06% | 83.10% |
-| same, 10 mm depth noise | 46.43% | 77.75% | 81.28% |
-| same, colour 2 cm off and ±20 % exposure | 63.39% | 79.57% | 79.56% |
-| same, moderate | 42.01% | 75.02% | 76.07% |
-| same, severe | 23.00% | 67.50% | 52.04% |
+| Captures, utility IoU | Model above | Trained with `--lidar` | `--lidar`, 9,000 steps | `--lidar`, 18,000 steps |
+|---|---:|---:|---:|---:|
+| 40 held-out development captures, full resolution | 84.48% | 81.79% | 87.29% | 89.27% |
+| same, degraded: none (voxelised again) | 79.95% | 82.09% | 87.40% | 89.64% |
+| same, 10 mm depth noise | 62.90% | 80.84% | 85.90% | 88.15% |
+| same, colour 2 cm off and ±20 % exposure | 65.61% | 81.39% | 86.10% | 89.19% |
+| same, moderate | 52.87% | 78.25% | 80.37% | 85.37% |
+| same, severe | 44.83% | 73.65% | 79.19% | 80.89% |
+| 113 test captures, through the analysis | 81.76% | 79.76% | 83.47% | 85.22% |
+| same, degraded: none (voxelised again) | 74.82% | 80.06% | 83.10% | 84.08% |
+| same, 10 mm depth noise | 46.43% | 77.75% | 81.28% | 83.00% |
+| same, colour 2 cm off and ±20 % exposure | 63.39% | 79.57% | 79.56% | 82.96% |
+| same, moderate | 42.01% | 75.02% | 76.07% | 79.54% |
+| same, severe | 23.00% | 67.50% | 52.04% | 63.55% |
 
-Training three times as long (9,000 steps, about an hour; last column) raised the held-out
+Training three times as long (9,000 steps, about an hour; third column) raised the held-out
 captures' utility IoU by 5.5 points and the test captures' by 3.7, and kept most of it under the
 simulated degradations, except on the severe level of the test captures: 52.04% (61.95%
 precision) against 67.50%, while the held-out captures gave 79.19% there. One run of each model
-was trained, so whether the longer training or that run loses there is not known. It is the
-model the pipe-surface figures below use.
+was trained, so whether the longer training or that run loses there is not known. Twice as long
+again (18,000 steps, last column) added 2.0 points on the held-out captures and 1.8 on the test
+captures, and 63.55% (80.03% precision) on their severe level, still under the 3,000-step
+model's 67.50%. The pipe-surface figures below name the model they use.
 
-Each test row was scored once, with both models trained on all 197 development captures; the
+Each test row was scored once, with every model trained on all 197 development captures; the
 `--lidar` model reaches 93.1% precision and 84.8% recall through the analysis. Smoothing, holes
 and the repeated layer changed the first model's held-out score by under 2.1 points each. The
 degradations are a simulation written for this comparison, not measured phone scans: real
@@ -190,9 +194,10 @@ annotated points within 3 cm of a reported pipe's surface, along its run:
 | same, fitted in pieces, followed and carried on past their ends | 80.70% | 86.70% | 708 | 0 |
 | same, with the 18,000-step network, the voxels no pipe explains fitted again and the search's pipes the network does not mark dropped | 84.67% | 88.63% | 778 | 0 |
 | 113 test captures, pipe search | 28.67% | 80.86% | 204 | 27 |
-| same, plus pipes fitted to the segmented points (scored once) | 71.91% | 83.89% | 660 | 0 |
+| same, plus pipes fitted to the 9,000-step network's points (scored once) | 71.91% | 83.89% | 660 | 0 |
+| same, with the 18,000-step network and the rule as it stands (scored once) | 82.66% | 87.61% | 1,613 | 0 |
 
-The held-out rows use the model trained without those captures, the test row the one trained on
+The held-out rows use the models trained without those captures, the test rows those trained on
 all 197. Utility labels are unchanged by these pipes. More pipes are reported per capture: a
 pipe the network marks in pieces becomes several runs. Earlier rules, each scored once on the
 test captures with the 3,000-step `--lidar` model: 49.70% at 78.56% precision (principal-axis fits
@@ -261,8 +266,8 @@ captures it then became (network points unless marked "annotated"):
 | up to three times (kept) | 84.68% | 86.26% |
 | **and the search's pipes dropped where the network marks fewer than half of the points within 3 cm of their surface** (kept) | **84.67%** | **88.63%** |
 
-The analysis took 842 s of CPU time over the 40 held-out captures instead of 765 s. Of their
-annotated utility points, 80.7% lie on a reported pipe's surface, 5.2% are marked by the network
+With the rule of the 80.70% row, of the annotated utility points of the 40 held-out captures,
+80.7% lie on a reported pipe's surface, 5.2% are marked by the network
 but far from every pipe, 6.3% lie 3–10 cm off a pipe's surface along its run (4.7% outside, 1.6%
 inside), 4.5% lie up to 0.5 m beyond a pipe's end and 3.2% are neither marked nor near a pipe.
 Before, these were 73.8%, 8.8%, 10.8%, 3.2% and 3.4%. A known failure: six synthetic pipes of 4 cm radius 10 cm apart
