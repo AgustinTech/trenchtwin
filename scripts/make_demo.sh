@@ -9,7 +9,7 @@
 # 2. Runs the quick test suite (pytest -q -m "not slow"). A failing suite stops the script;
 #    --skip-tests skips it.
 # 3. Runs `trenchtwin demo --out DIR` (default out/demo) on the synthetic demo scene
-#    (seeded, deterministic). Produces: report.html, analysis.json, trench.geojson,
+#    (seeded, deterministic). Produces: report.pdf, report.html, analysis.json, trench.geojson,
 #    drawing.dxf, sections.csv, profile.csv, utilities.csv and the classified point
 #    cloud as classified.ply / classified.las / classified.laz.
 # 4. Prints the paths produced. With --serve it also starts the package's own API + viewer
