@@ -139,3 +139,23 @@ def test_a_sagging_pipe_is_followed_piece_by_piece() -> None:
         on |= _near(pipe, pts, 0.02)
     assert replaced == [0]
     assert on.mean() > 0.9
+
+
+def test_a_pipe_runs_on_over_its_marked_surface_but_not_over_a_flat_patch() -> None:
+    found = LegacyPipe(  # the first 2 m of the run
+        axis_point=np.array([1.0, 0.0, 0.5]),
+        direction=np.array([1.0, 0.0, 0.0]),
+        radius=0.08,
+        start=np.array([0.0, 0.0, 0.5]),
+        end=np.array([2.0, 0.0, 0.5]),
+    )
+    pts = _arc(0.0, 0.08, 2.2, seed=13)
+    (pipe,), replaced = segmented_pipes(pts, [found], 0.005, 40, (0.02, 0.8))
+    assert replaced == [0]
+    assert max(pipe.start[0], pipe.end[0]) > 2.15
+    rng = np.random.default_rng(14)
+    flat = np.column_stack(  # touching the pipe's top past its end
+        [rng.uniform(2.0, 2.4, 2000), rng.uniform(-0.2, 0.2, 2000), rng.normal(0.58, 0.003, 2000)]
+    )
+    pts = np.vstack([_arc(0.0, 0.08, 2.0, seed=13), flat])
+    assert segmented_pipes(pts, [found], 0.005, 40, (0.02, 0.8)) == ([], [])
