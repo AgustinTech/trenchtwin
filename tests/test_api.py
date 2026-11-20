@@ -342,6 +342,11 @@ def test_clients_cannot_choose_a_server_file_as_segmentation_weights(
         )
         assert r.status_code == 400
         assert r.json()["detail"]["error"]["code"] == "invalid_config"
+    # the defaults from /api/config/defaults (null: the server decides) can be sent back
+    defaults = client.get("/api/config/defaults").json()
+    assert defaults["segmentation_weights"] is None
+    r = client.post(f"/api/scans/{done_scan}/analyze", json=defaults)
+    assert r.status_code == 202, r.text
 
 
 def test_upload_invalid_config_rejected_400(client: TestClient, tmp_path) -> None:

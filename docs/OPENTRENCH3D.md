@@ -102,6 +102,44 @@ directly comparable. One training seed was measured. The training data is CC BY-
 the weights; they are not in the repository (28 MB) and are reproduced with the script. The
 network was trained on photogrammetry with colour; phone LiDAR scans are not validated.
 
+#### Phone-LiDAR-like captures (simulated)
+
+The TrenchTwin app captures ARKit LiDAR depth (every second pixel of the depth map, 0.3–3.5 m,
+high confidence only, 10 Hz), colours each point from the camera image and merges them into
+1 cm voxels (`ios/Packages/TrenchTwinKit`). No annotated phone-LiDAR trench captures were
+available, so held-out captures were degraded towards such scans on their 2 cm voxels and
+voxelised again: depth noise, smoothing (the low-resolution depth sensor's maps are
+interpolated), holes, a layer repeated off by tracking drift, colour from a misregistered pixel
+and another exposure. "Moderate" combines 10 mm noise, 3 cm smoothing, 20 % holes, a 1 cm
+layer, colour 2 cm off and ±20 % exposure; "severe" 15 mm, 4 cm, 30 %, 2 cm, 3 cm and ±30 %. The
+model above lost most under noise and colour, so a second one was trained with such
+degradations (`train --lidar`: each tile degraded with probability 0.7; holes, smoothing,
+misregistered colour, exposure and depth noise each with its own probability and a random
+strength up to about the severe level, the repeated layer not; the threshold stayed 0.6,
+its best within 0.1 points on the held-out captures).
+
+| Captures, utility IoU | Model above | Trained with `--lidar` |
+|---|---:|---:|
+| 40 held-out development captures, full resolution | 84.48% | 81.79% |
+| same, degraded: none (voxelised again) | 79.95% | 82.09% |
+| same, 10 mm depth noise | 62.90% | 80.84% |
+| same, colour 2 cm off and ±20 % exposure | 65.61% | 81.39% |
+| same, moderate | 52.87% | 78.25% |
+| same, severe | 44.83% | 73.65% |
+| 113 test captures, through the analysis | 81.76% | 79.76% |
+| same, degraded: none (voxelised again) | 74.82% | 80.06% |
+| same, 10 mm depth noise | 46.43% | 77.75% |
+| same, colour 2 cm off and ±20 % exposure | 63.39% | 79.57% |
+| same, moderate | 42.01% | 75.02% |
+| same, severe | 23.00% | 67.50% |
+
+Each test row was scored once, with both models trained on all 197 development captures; the
+`--lidar` model reaches 93.1% precision and 84.8% recall through the analysis. Smoothing, holes
+and the repeated layer changed the first model's held-out score by under 2.1 points each. The
+degradations are a simulation written for this comparison, not measured phone scans: real
+captures may differ in ways it does not model (occlusion by the operator, reflective or wet
+pipes, ARKit's own depth filtering).
+
 ### Classifier inside the pipe search (research)
 
 Most annotated utility points in Water Areas 1–3 lie where TrenchTwin searches for pipes (77–91%),
@@ -753,6 +791,7 @@ uv pip install --python .venv/bin/python -e ".[learned]"
 .venv/bin/python scripts/opentrench_segment.py train out/seg/val.pt --holdout --iters 3000
 .venv/bin/python scripts/opentrench_segment.py eval out/seg/val.pt --split val
 .venv/bin/python scripts/opentrench_segment.py train out/seg/model.pt --iters 3000
+.venv/bin/python scripts/opentrench_segment.py train out/seg/lidar.pt --lidar --iters 3000
 .venv/bin/python scripts/opentrench_segment.py eval out/seg/model.pt --split test
 ```
 

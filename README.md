@@ -29,6 +29,7 @@ trenchtwin process "Scan 3.obj" --out out/   # phone export: up axis and units d
 trenchtwin process scan.ply --out out/ --crs EPSG:25832 \
     --control-points marks.csv    # georeferenced, see docs/GEOREFERENCING.md
 trenchtwin serve                  # http://127.0.0.1:8000 (viewer + API)
+trenchtwin serve --segmentation-weights out/seg/model.pt  # optional learned utility labels
 ```
 
 ## API
@@ -192,7 +193,9 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   (`AnalysisConfig.segmentation_weights`: a point network trained on the 197 development-area
   captures, which needs RGB and labels the utility points while the pipes stay fitted
   cylinders), the utility IoU over the 113 test captures is 81.8% at 92.7% precision and 87.4%
-  recall, scored once.
+  recall, scored once. Trained also on simulated phone-LiDAR degradations (`--lidar`), it
+  gives 79.8% there and 75.0% on the same captures degraded by 10 mm depth noise, smoothing,
+  holes and misregistered colour (42.0% for the model trained without them).
 
 ## Documentation
 

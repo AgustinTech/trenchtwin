@@ -11,6 +11,7 @@ import re
 import struct
 from collections.abc import Callable, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import BoundedSemaphore, RLock
@@ -36,6 +37,8 @@ if TYPE_CHECKING:
     from trenchtwin.model import PointCloud
 
 _EXECUTOR = ThreadPoolExecutor(max_workers=4)
+#: The server's trained utility segmentation model (``trenchtwin serve --segmentation-weights``)
+SEGMENTATION_WEIGHTS_ENV = "TRENCHTWIN_SEGMENTATION_WEIGHTS"
 _JOB_SLOTS = BoundedSemaphore(max(1, int(os.environ.get("TRENCHTWIN_MAX_PENDING_JOBS", "4"))))
 _JOB_LOCK = RLock()
 _RUNNING_IDS: set[str] = set()
@@ -99,6 +102,9 @@ def _run_analysis(scan_id: str, config: AnalysisConfig) -> None:
     meta = store.load_meta(scan_id)
     if not meta:
         return
+    weights = os.environ.get(SEGMENTATION_WEIGHTS_ENV)
+    if weights:  # the server's own model, never one a request names (_client_config)
+        config = replace(config, segmentation_weights=weights)
     result = None
     analysis_dict = None
     try:
@@ -346,7 +352,7 @@ def _build_point_buffer(
 
 def _client_config(data: Any) -> AnalysisConfig:
     """Analysis settings from a request. A model file on the server is not the client's to pick."""
-    if isinstance(data, dict) and "segmentation_weights" in data:
+    if isinstance(data, dict) and data.get("segmentation_weights") is not None:
         raise ValueError("segmentation_weights is a server setting, not a request option")
     return AnalysisConfig.from_dict(data)
 

@@ -250,10 +250,17 @@ def _cmd_serve(args: argparse.Namespace) -> None:
     import uvicorn
 
     from trenchtwin.api import _store, create_app
+    from trenchtwin.api._app import SEGMENTATION_WEIGHTS_ENV
 
     if args.data_dir:
         os.environ["TRENCHTWIN_DATA_DIR"] = args.data_dir
         _store.set_data_dir(args.data_dir)  # the store read the variable at import
+    if args.segmentation_weights:
+        weights = Path(args.segmentation_weights)
+        if not weights.is_file():
+            print(f"No segmentation model at {weights}", file=sys.stderr)
+            sys.exit(2)
+        os.environ[SEGMENTATION_WEIGHTS_ENV] = str(weights.resolve())
     app = create_app()
     uvicorn.run(app, host=args.host, port=args.port)
 
@@ -367,6 +374,11 @@ def main(argv: list[str] | None = None) -> None:
     p_serve.add_argument("--host", default="127.0.0.1")
     p_serve.add_argument("--port", type=int, default=8000)
     p_serve.add_argument("--data-dir", default=None, help="Override TRENCHTWIN_DATA_DIR")
+    p_serve.add_argument(
+        "--segmentation-weights",
+        default=None,
+        help="Trained utility segmentation model for every analysis (needs trenchtwin[learned])",
+    )
 
     args = parser.parse_args(_join_negative_axes(sys.argv[1:] if argv is None else argv))
     if args.command == "demo":

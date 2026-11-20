@@ -182,6 +182,11 @@ reception. The request also has a bounded allowance for its envelope and metadat
 upload spools and discards the staging directory when validation fails. The NPZ cache uses
 lossless ZIP compression, and existing caches can still be read.
 
+`trenchtwin serve --segmentation-weights MODEL` (or `TRENCHTWIN_SEGMENTATION_WEIGHTS`) runs every
+analysis with the optional learned utility segmentation ([OPENTRENCH3D.md](OPENTRENCH3D.md)).
+The model is a server setting: a request config that sets `segmentation_weights` is rejected
+with `400 invalid_config` (null, as in `/api/config/defaults`, is accepted).
+
 Use one API process per data directory. `TRENCHTWIN_MAX_PENDING_JOBS` (default 4) bounds admitted
 uploads and analyses. `TRENCHTWIN_MAX_SCANS` (default 128) bounds stored scans without automatic
 eviction. A busy job pool or full store returns `429`. Retry busy jobs later and remove a stored

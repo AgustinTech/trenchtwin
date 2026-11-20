@@ -23,6 +23,7 @@ from typing import Any
 
 import numpy as np
 import torch
+from scipy.spatial import cKDTree
 from torch import nn
 
 from trenchtwin.bench import _opentrench_classes
@@ -80,11 +81,42 @@ def files(data: Path, split: str) -> list[Path]:
     return sorted(val) if split == "val" else sorted(set(dev) - val)
 
 
+def _lidar_like(
+    xyz: np.ndarray, rgb: np.ndarray, lab: np.ndarray, rng: np.random.Generator
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """A region degraded towards a phone-LiDAR capture, voxelised again at 2 cm.
+
+    Each with its own probability: holes, smoothing (the low-resolution depth sensor's maps are
+    interpolated), colour from a misregistered pixel, another exposure, depth noise.
+    """
+    tree = cKDTree(xyz)
+    keep = np.ones(len(xyz), dtype=bool)
+    if rng.random() < 0.3:  # holes: blobs of 0.1-0.3 m
+        centres = xyz[rng.choice(len(xyz), int(rng.integers(1, 12)))]
+        dist, near = cKDTree(centres).query(xyz)
+        keep = dist > rng.uniform(0.1, 0.3, len(centres))[near]
+    p, c, lab = xyz[keep].astype(np.float64), rgb[keep].astype(np.float64), lab[keep]
+    if rng.random() < 0.3:
+        k = int(rng.integers(4, 13))
+        p = p[cKDTree(p).query(p, k=k, workers=_QUERY_WORKERS)[1]].mean(axis=1)
+    if rng.random() < 0.5:
+        d = rng.normal(size=3)
+        d *= rng.uniform(0, 0.03) / np.linalg.norm(d)
+        c = rgb[tree.query(p + d, workers=_QUERY_WORKERS)[1]].astype(np.float64)
+    if rng.random() < 0.5:
+        c = c * rng.uniform(0.7, 1.3, 3)
+    if rng.random() < 0.6:
+        p = p + rng.normal(0, rng.uniform(0, 0.015), p.shape)
+    vx, vc, inv = sn.voxelize(p, np.clip(c, 0, 255).astype(np.uint8))
+    votes = np.bincount(inv * 5 + lab, minlength=len(vx) * 5).reshape(len(vx), 5)
+    return vx, vc, votes.argmax(1).astype(lab.dtype)
+
+
 class Crops(torch.utils.data.Dataset):  # type: ignore[type-arg]
     """Random training tiles: half centred on a utility voxel, rotated, scaled, colour-jittered."""
 
-    def __init__(self, paths: list[Path], length: int, seed: int) -> None:
-        self.paths, self.length, self.seed = paths, length, seed
+    def __init__(self, paths: list[Path], length: int, seed: int, lidar: bool = False) -> None:
+        self.paths, self.length, self.seed, self.lidar = paths, length, seed, lidar
         self.cache: dict[int, tuple[Any, Any, Any]] = {}
 
     def __len__(self) -> int:
@@ -101,6 +133,14 @@ class Crops(torch.utils.data.Dataset):  # type: ignore[type-arg]
         centre = xyz[
             rng.choice(util) if util.size and rng.random() < 0.5 else rng.integers(len(xyz))
         ]
+        if self.lidar and rng.random() < 0.7:  # 30 % stay clean
+            m = int(1.5 * sn.TILE)
+            near = (
+                np.argpartition(((xyz - centre) ** 2).sum(1), m)[:m]
+                if len(xyz) > m
+                else np.arange(len(xyz))
+            )
+            xyz, rgb, lab = _lidar_like(xyz[near], rgb[near], lab[near], rng)
         if len(xyz) > sn.TILE:
             keep = np.argpartition(((xyz - centre) ** 2).sum(1), sn.TILE)[: sn.TILE]
         else:
@@ -128,11 +168,13 @@ def _worker_init(_: int) -> None:
     torch.set_num_threads(1)
 
 
-def train(data: Path, out: Path, holdout: bool, iters: int, batch: int, seed: int) -> None:
+def train(
+    data: Path, out: Path, holdout: bool, iters: int, batch: int, seed: int, lidar: bool
+) -> None:
     torch.manual_seed(seed)
     device = torch.device("mps" if torch.backends.mps.is_available() else "cpu")
     loader = torch.utils.data.DataLoader(
-        Crops(files(data, "train" if holdout else "dev"), iters * batch, seed),
+        Crops(files(data, "train" if holdout else "dev"), iters * batch, seed, lidar),
         batch_size=batch,
         collate_fn=sn.collate,
         num_workers=8,
@@ -208,6 +250,9 @@ def main() -> None:
     t.add_argument("--iters", type=int, default=10_000)
     t.add_argument("--batch", type=int, default=4)
     t.add_argument("--seed", type=int, default=0)
+    t.add_argument(
+        "--lidar", action="store_true", help="Also train on phone-LiDAR-like degradations"
+    )
     e = sub.add_parser("eval")
     e.add_argument("model", type=Path)
     e.add_argument("--data", type=Path, default=DATA)
@@ -217,7 +262,7 @@ def main() -> None:
     if a.cmd == "prep":
         prep(a.listing, a.out)
     elif a.cmd == "train":
-        train(a.data, a.model, a.holdout, a.iters, a.batch, a.seed)
+        train(a.data, a.model, a.holdout, a.iters, a.batch, a.seed, a.lidar)
     else:
         evaluate(a.data, a.model, a.split, a.threshold)
 
