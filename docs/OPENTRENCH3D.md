@@ -211,11 +211,13 @@ annotated points within 3 cm of a reported pipe's surface, along its run:
 | same, with the 18,000-step network, the voxels no pipe explains fitted again and the search's pipes the network does not mark dropped | 84.67% | 88.63% | 778 | 0 |
 | same, with the 36,000-step network | 85.25% | 89.98% | 766 | 0 |
 | same, with the pieces left on one cylinder reported as one pipe | 85.25% | 89.98% | 606 | 0 |
+| same, with the ground started from the scan's closed upper surface | 85.10% | 89.51% | 598 | 0 |
 | 113 test captures, pipe search | 28.67% | 80.86% | 204 | 27 |
 | same, plus pipes fitted to the 9,000-step network's points (scored once) | 71.91% | 83.89% | 660 | 0 |
 | same, with the 18,000-step network and the rule as it stands (scored once) | 82.66% | 87.61% | 1,613 | 0 |
 | same, with the 36,000-step network (scored once) | 81.65% | 88.11% | 1,582 | 0 |
 | same, with the pieces left on one cylinder reported as one pipe (scored once) | 81.65% | 88.11% | 1,359 | 0 |
+| same, with the ground started from the scan's closed upper surface (scored once) | 81.79% | 88.26% | 1,359 | 0 |
 
 The held-out rows use the models trained without those captures, the test rows those trained on
 all 197. Utility labels are unchanged by these pipes. The 36,000-step network raised both figures
@@ -224,7 +226,9 @@ on the held-out captures but lowered the test captures' pipe-surface recall by 1
 capture: a pipe the network marks in pieces becomes several runs. Reporting the pieces left on
 one cylinder as one pipe took the held-out captures from 766 pipes to 606 (Heating Area 1 Site 5
 part 4, two pipes side by side along the trench: 37 to 17) and the test captures from 1,582 to
-1,359, and left every capture's labels, pipe-surface and utility-part figures unchanged. Earlier rules, each scored once on the
+1,359, and left every capture's labels, pipe-surface and utility-part figures unchanged. Starting
+the ground from the scan's closed upper surface ([below](#ground-of-closely-framed-scans)) left
+the labels unchanged and moved the pipe-surface figures by under half a point. Earlier rules, each scored once on the
 test captures with the 3,000-step `--lidar` model: 49.70% at 78.56% precision (principal-axis fits
 only, 4 captures without a pipe) and 68.70% at 81.32% (the RANSAC fits, the first block of the
 table below). The rule was chosen on the held-out captures (pipe-surface recall / precision),
@@ -333,12 +337,14 @@ held-out captures, a median of 25.5 per capture; with the 18,000-step network an
 | pipes and utility parts, first round | 95.29% | 90.63% | 2 (precision) |
 | **pipes and utility parts, both rounds** (kept) | **95.62%** | **90.63%** | **2 (precision)** |
 | the points the parts add, alone | 10.37% | 96.29% | |
+| pipes and utility parts, both rounds, with the ground started from the closed upper surface | 95.50% | 90.38% | 1 (precision) |
 | **113 test captures**, reported pipes, 18,000-step network (scored once before) | 82.66% | 87.61% | |
 | pipes and utility parts, first round (scored once) | 88.56% | 88.23% | 7 (precision) |
 | the points the parts add, alone | 5.90% | 97.90% | |
 | reported pipes, 36,000-step network (scored once) | 81.65% | 88.11% | |
 | **pipes and utility parts, both rounds** (scored once) | **88.93%** | **88.85%** | 5 (precision) |
 | the points the parts add, alone | 7.29% | 98.00% | |
+| pipes and utility parts, both rounds, with the ground started from the closed upper surface (scored once) | 88.88% | 88.96% | 5 (precision) |
 
 With the 18,000-step network no held-out capture's recall or precision got worse. Without the
 median-probability rule one box in Water Area 3 Site 11 (median 0.937) lowered that capture's
@@ -363,6 +369,55 @@ median of 12 per capture, rule and model fixed before scoring) the parts lowered
 7 of the 113 captures, by 0.09 to 0.70 points (Water Area 4 Site 33 the most); with the
 36,000-step network and both rounds (1,940 boxes, a median of 13) they lowered the precision of 5,
 by 0.08 to 1.53 points (Water Area 4 Site 12 the most). Recall cannot drop.
+
+#### Ground of closely framed scans
+
+The ground is found before the trench, on the upper surface of the scan (`core/_ground.py`). Many
+of these captures frame the trench closely: a few decimetres of ground around a wide opening, or
+a bench seen to the edge of the scan. The cells of the floor or the bench then outnumbered those
+of the rims, the first plane through the upper surface tilted into the trench, the refit on the
+ring around it followed, and cover and depth came out too small (the detector measured Heating
+Area 1 Site 2 part 4 0.18 m deep). That plane is now fitted only to the cells within 0.3 m of the upper
+surface closed (dilated, then eroded) over a 2 m disk, which spans a depression narrower than
+about 4 m at the height of its rims and keeps planes, steps and rises. Once the ground stopped
+tilting, Heating Area 1 Site 6 part 5 showed a second fault: its walls are battered, the band
+where the side walls are sought held only a ladder 0.24 m long, and its line turned the trench
+by 12.7°. A wall line is now used only when the wall's points run along at least a tenth of the
+walls' length. Three synthetic scenes that failed before (a 3 m wide trench seen almost whole, a
+0.9 m pit with a bench seen to the edge of the scan, and a trench with one wall showing only a
+ladder) now keep the ground within 5 cm of the rims and the axis within 1°, and the synthetic
+benchmark scenes measure the same as before.
+
+OpenTrench3D has no cover truth, so the rule was chosen on two measures over the 197 development
+captures: the share of annotated utility points more than 10 cm above the detected ground (pipes
+lie below the ground of an open trench), and the share of the points 0.15–1.0 m outside the
+footprint more than 0.2 m above it (a ground under the rim). Radii of 1.5, 2.0 and 2.5 m and wall
+shares of 0.1, 0.2 and 0.5 were compared; 2.0 m and 2.5 m measured within 0.1 points of each
+other in every area and better than 1.5 m in Heating Area 1 (the smaller was kept), and the larger
+shares stopped the walls from refining many footprints (Water Area 2 Site 27 went from
+1.58 m to 0.82 m deep at 0.5). Keeping only the points near the closed surface for the ring refit
+was rejected: it left out the rough ground of one bank and set the ground too low in three
+Water Area captures (16–19 cm).
+
+| Area (captures) | Utility > 10 cm above the ground | Rim > 20 cm above the ground | Captures over 5% / 10% |
+|---|---:|---:|---:|
+| Heating Area 1 (29) | 4.21% → 1.10% | 10.78% → 0.76% | 11 → 1 |
+| Water Area 1 (68) | 2.11% → 0.04% | 3.62% → 1.84% | 12 → 6 |
+| Water Area 2 (35) | 0.27% → 0.27% | 1.02% → 1.03% | 2 → 2 |
+| Water Area 3 (65) | 0.02% → 0.02% | 2.35% → 2.02% | 5 → 4 |
+
+The detector's depth changed by more than 3 cm in 37 captures: 31 deeper (Heating Area 1 Site 2 part 4
+0.18 m to 0.98 m, Site 5 part 4 0.25 m to 0.79 m) and 6 shallower. In two of those six the ground
+stayed and the floor moved (Water Area 1 Site 62, Water Area 3 Site 30). The floor level is the
+first dense layer from below, refined within 4 noise sigmas (0.31 m in Water Area 1 Site 62);
+little of that floor shows between its pipes, so the level lands on them, and it is wrong both
+ways there (0.88 m and 0.43 m deep, against about 1.1–1.3 m in its sections). In Heating
+Area 1 Site 1 the ground no longer bends through the trench: 0.67 m to 0.48 m deep, the rim
+measure 11.1% to 2.7%. On the held-out captures the cover check fails 289 pipes instead of 319;
+over analysis seeds 0–2 the pipe-surface recall moved by −0.34 points and the precision by +0.05
+(with the parts −0.09 and +0.14). Most of that is the fitting's sensitivity to small changes, not
+the ground: in Water Area 3 Site 31 the detected ground moved 0.4 mm and the fit found 22 pipes
+instead of 30, with 10.8% fewer annotated points on their surfaces.
 
 ### Classifier inside the pipe search (research)
 

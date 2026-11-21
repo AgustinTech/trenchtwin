@@ -16,6 +16,7 @@ from trenchtwin.core._geometry import GroundModel
 from trenchtwin.core._ground import GroundSurface, envelope_ground, fit_ground
 from trenchtwin.core._legacy import trench as trench_module
 from trenchtwin.core._legacy.models import PointCloud as LegacyCloud
+from trenchtwin.core._legacy.models import Trench
 from trenchtwin.core._legacy.trench import _detect_trench, detect_trench
 from trenchtwin.model import Plane, TrenchFrame
 
@@ -242,4 +243,165 @@ def test_a_plane_tilted_under_the_trench_by_the_ring_refit_is_not_kept() -> None
     with mock.patch.object(trench_module, "fit_ground", tilted):
         trench = detect_trench(LegacyCloud(points=p))
     assert trench.floor_z == pytest.approx(floor_z, abs=0.02)
+    assert trench.depth == pytest.approx(1.0, abs=0.03)
+
+
+def _box(
+    rng: np.random.Generator, lo: tuple[float, float], hi: tuple[float, float], z: float
+) -> np.ndarray:
+    """Points on the horizontal rectangle ``lo``-``hi`` (x, y) at height ``z``."""
+    xy = rng.uniform(lo, hi, (int(1500 * (hi[0] - lo[0]) * (hi[1] - lo[1])), 2))
+    return np.column_stack([xy, np.full(len(xy), z)])
+
+
+def _wall(
+    rng: np.random.Generator,
+    axis: int,
+    at: float,
+    span: tuple[float, float],
+    z: tuple[float, float],
+) -> np.ndarray:
+    """Points on the vertical face where coordinate ``axis`` (0 = x, 1 = y) is ``at``, over
+    ``span`` of the other coordinate and heights ``z``."""
+    n = int(1500 * (span[1] - span[0]) * (z[1] - z[0]))
+    face = np.column_stack([np.full(n, at), rng.uniform(*span, n), rng.uniform(*z, n)])
+    return face[:, [0, 1, 2] if axis == 0 else [1, 0, 2]]
+
+
+def _benched(
+    *,
+    width: float,
+    length: float,
+    depth: float,
+    bench: tuple[float, float],
+    left: float,
+    right: float,
+    ends: float,
+    ends_over_bench: bool = True,
+) -> np.ndarray:
+    """A trench along y (``width`` across x, floor ``depth`` below the ground at z = 0) with a
+    bench ``(width, height)`` along its left wall, framed closely: ``left`` m of ground beyond the
+    bench, ``right`` m beyond the right rim and ``ends`` m beyond each end (over the bench too
+    unless ``ends_over_bench`` is false)."""
+    rng = np.random.default_rng(0)
+    hw, hl = width / 2, length / 2
+    xb, zb = -hw - bench[0], bench[1]  # the bench's outer edge, where the ground starts
+    x_end = xb if ends_over_bench else -hw
+    parts = [
+        _box(rng, (-hw, -hl), (hw, hl), -depth),
+        _box(rng, (xb, -hl), (-hw, hl), zb),
+        _box(rng, (xb - left, -hl - ends), (xb, hl + ends), 0.0),
+        _box(rng, (hw, -hl - ends), (hw + right, hl + ends), 0.0),
+        _box(rng, (x_end, -hl - ends), (hw, -hl), 0.0),
+        _box(rng, (x_end, hl), (hw, hl + ends), 0.0),
+        _wall(rng, 0, hw, (-hl, hl), (-depth, 0.0)),
+        _wall(rng, 0, -hw, (-hl, hl), (-depth, zb)),
+        _wall(rng, 0, xb, (-hl, hl), (zb, 0.0)),
+        _wall(rng, 1, -hl, (xb, hw), (-depth, 0.0)),
+        _wall(rng, 1, hl, (xb, hw), (-depth, 0.0)),
+    ]
+    p = np.concatenate(parts)
+    return p + rng.normal(0.0, 0.004, p.shape)
+
+
+def _level(trench: Trench, xs: tuple[float, ...], ys: np.ndarray) -> float:
+    """Largest height of the detected ground off z = 0 at ``xs`` x ``ys``."""
+    assert trench.ground_surface is not None
+    return max(
+        float(np.max(np.abs(trench.ground_surface.z_at(np.full_like(ys, x), ys)))) for x in xs
+    )
+
+
+@pytest.mark.parametrize("pipes", [False, True])
+def test_a_bench_and_a_narrow_rim_leave_the_ground_level(pipes: bool) -> None:
+    # a heating trench 0.85 m deep, two DN300 side by side filling its floor, a bench along the
+    # left wall, the ground scanned 1.3 m beyond it on the left and 0.2 m on the right
+    p = _benched(
+        width=1.2, length=6.0, depth=0.85, bench=(0.25, -0.5), left=1.3, right=0.2, ends=0.3
+    )
+    if pipes:
+        rng = np.random.default_rng(2)
+        n = int(1500 * 6.0 * math.pi * 0.15)  # the upper half of each pipe
+        a, y = rng.uniform(0.0, math.pi, (2, n)), rng.uniform(-3.0, 3.0, (2, n))
+        pipe = np.concatenate(
+            [
+                np.column_stack([x + 0.15 * np.cos(t), s, -0.7 + 0.15 * np.sin(t)])
+                for x, t, s in zip((-0.25, 0.25), a, y, strict=True)
+            ]
+        )
+        p = np.concatenate([p, pipe])
+    trench = detect_trench(LegacyCloud(points=p))
+    assert _level(trench, (-2.0, 0.0, 0.65), np.linspace(-2.5, 2.5, 11)) < 0.05
+    assert trench.depth == pytest.approx(0.85, abs=0.05)
+
+
+def test_a_scan_mostly_of_the_trench_floor_keeps_the_ground_at_its_rims() -> None:
+    # a 3 m wide trench seen almost whole, 0.3 m of ground around it, its floor stepping from
+    # 0.6 m to 1.1 m deep: the floor's cells outnumber the rim's and tilted the ground into it
+    rng = np.random.default_rng(1)
+    hw, hl, e = 1.5, 4.0, 0.3
+    parts = [
+        _box(rng, (-hw, -hl), (hw, 0.0), -0.6),
+        _box(rng, (-hw, 0.0), (hw, hl), -1.1),
+        _box(rng, (-hw - e, -hl - e), (-hw, hl + e), 0.0),
+        _box(rng, (hw, -hl - e), (hw + e, hl + e), 0.0),
+        _box(rng, (-hw, -hl - e), (hw, -hl), 0.0),
+        _box(rng, (-hw, hl), (hw, hl + e), 0.0),
+        _wall(rng, 1, 0.0, (-hw, hw), (-1.1, -0.6)),
+        _wall(rng, 1, -hl, (-hw, hw), (-0.6, 0.0)),
+        _wall(rng, 1, hl, (-hw, hw), (-1.1, 0.0)),
+    ]
+    for x in (-hw, hw):
+        parts += [
+            _wall(rng, 0, x, (-hl, 0.0), (-0.6, 0.0)),
+            _wall(rng, 0, x, (0.0, hl), (-1.1, 0.0)),
+        ]
+    p = np.concatenate(parts)
+    trench = detect_trench(LegacyCloud(points=p + rng.normal(0.0, 0.004, p.shape)))
+    assert _level(trench, (-1.6, 0.0, 1.6), np.linspace(-3.5, 3.5, 15)) < 0.05
+
+
+def test_a_bench_scanned_to_the_edge_of_a_small_pit_is_not_the_ground() -> None:
+    # Water Area 1 Site 45: a 0.9 m by 2 m pit 1.75 m deep, a bench 1.1 m down along one side
+    # seen to the edge of the scan, the ground 0.35 m beyond the other side and 0.4 m beyond the
+    # ends: the bench tilted the ground down to it, and the pit came out 1.42 m deep
+    p = _benched(
+        width=0.9,
+        length=2.0,
+        depth=1.75,
+        bench=(0.3, -1.1),
+        left=0.0,
+        right=0.35,
+        ends=0.4,
+        ends_over_bench=False,
+    )
+    trench = detect_trench(LegacyCloud(points=p))
+    assert _level(trench, (-0.45, 0.0, 0.45), np.linspace(-0.9, 0.9, 7)) < 0.05
+    assert trench.depth == pytest.approx(1.75, abs=0.05)
+
+
+def test_a_wall_seen_along_a_short_stretch_does_not_turn_the_trench() -> None:
+    # a trench along y whose left wall the scan missed but for a ladder leaning on it, 0.4 m
+    # wide and at 30 degrees to the wall in plan: the ladder's line turned the trench 16 degrees
+    rng = np.random.default_rng(3)
+    hw, hl, depth = 0.6, 3.0, 1.0
+    parts = [
+        _box(rng, (-hw, -hl), (hw, hl), -depth),
+        _box(rng, (-hw - 1.0, -hl - 1.0), (-hw, hl + 1.0), 0.0),
+        _box(rng, (hw, -hl - 1.0), (hw + 1.0, hl + 1.0), 0.0),
+        _box(rng, (-hw, -hl - 1.0), (hw, -hl), 0.0),
+        _box(rng, (-hw, hl), (hw, hl + 1.0), 0.0),
+        _wall(rng, 0, hw, (-hl, hl), (-depth, 0.0)),
+        _wall(rng, 1, -hl, (-hw, hw), (-depth, 0.0)),
+        _wall(rng, 1, hl, (-hw, hw), (-depth, 0.0)),
+    ]
+    s, a = rng.uniform(0.0, 0.4, 3000), math.radians(30.0)
+    ladder = np.column_stack([-hw + 0.05 + s * math.sin(a), 1.0 + s * math.cos(a)])
+    parts.append(np.column_stack([ladder, rng.uniform(-0.9, -0.1, 3000)]))
+    p = np.concatenate(parts)
+    trench = detect_trench(LegacyCloud(points=p + rng.normal(0.0, 0.004, p.shape)))
+    line = np.asarray(trench.centre_line)
+    run = line[-1, :2] - line[0, :2]
+    assert abs(run[0]) / np.linalg.norm(run) < math.sin(math.radians(1.0))
+    assert trench.width == pytest.approx(1.2, abs=0.1)
     assert trench.depth == pytest.approx(1.0, abs=0.03)

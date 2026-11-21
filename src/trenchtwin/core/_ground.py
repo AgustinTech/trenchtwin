@@ -8,8 +8,11 @@ taken for ground or for trench wrongly.
 :class:`GroundSurface` is a least-squares plane plus a height field above it on a regular grid,
 smoothed by its bending energy (a thin-plate penalty on second differences). Bending energy is
 zero for a plane, so a planar ground is kept planar, and where there is no ground (over the
-trench) the field is filled smoothly from the ground around it. Every fit is a linear solve on
-the points as given: no random sampling, so the same cloud always gives the same ground.
+trench) the field is filled smoothly from the ground around it. Before the trench is known, the
+ground is sought on the upper surface of the scan closed over 2 m, which spans a trench at the
+height of its rims however much of the scan it fills (:func:`envelope_ground`). Every fit is a
+linear solve on the points as given: no random sampling, so the same cloud always gives the same
+ground.
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ import math
 from dataclasses import dataclass
 
 import numpy as np
-from scipy import sparse
+from scipy import ndimage, sparse
 from scipy.sparse.linalg import spsolve
 
 __all__ = ["GroundSurface", "envelope_ground", "fit_ground"]
@@ -46,6 +49,10 @@ _ENVELOPE_DROP_M = 0.3
 _ENVELOPE_DROP_DEPTH = 0.25
 _DEEP_QUANTILE = 98.0
 _ENVELOPE_ITERS = 4
+#: The first plane is fitted to the upper surface closed over a disk of this radius (m): a
+#: trench, a bench or a pit narrower than about twice this is spanned at the height of its rims,
+#: however much of the scan it fills.
+_UPPER_RADIUS_M = 2.0
 #: The height field is kept only when the ground scatters about the plane by this factor more
 #: than about the field: on a planar ground (synthetic scenes) the two agree and the plane is
 #: kept exactly.
@@ -228,6 +235,25 @@ def _plane(x: np.ndarray, y: np.ndarray, z: np.ndarray) -> tuple[float, float, f
     return float(a), float(b), float(mz - a * mx - b * my)
 
 
+def _upper(grid: _Grid, x: np.ndarray, y: np.ndarray, top: np.ndarray) -> np.ndarray:
+    """Mask of the cells (centres ``x``, ``y``, upper heights ``top``) within
+    :data:`_ENVELOPE_DROP_M` of the upper surface: the highest top in each cell of ``grid``,
+    closed (dilated, then eroded) with a disk of radius :data:`_UPPER_RADIUS_M`. A closing keeps
+    planes, steps and rises and fills the depressions narrower than the disk."""
+    ids = grid.ids(np.column_stack([x, y]))
+    heights = np.full(grid.nx * grid.ny, -np.inf)
+    np.maximum.at(heights, ids, top)
+    r = max(1, round(_UPPER_RADIUS_M / grid.cell))
+    i, j = np.mgrid[-r : r + 1, -r : r + 1]
+    disk = i**2 + j**2 <= r * r
+    grown = ndimage.maximum_filter(
+        heights.reshape(grid.nx, grid.ny), footprint=disk, mode="constant", cval=-np.inf
+    )
+    grown[~np.isfinite(grown)] = np.inf  # no cell within reach: no bound there
+    closed = ndimage.minimum_filter(grown, footprint=disk, mode="constant", cval=np.inf)
+    return np.asarray(top >= closed.ravel()[ids] - _ENVELOPE_DROP_M)
+
+
 def envelope_ground(p: np.ndarray, *, planar: bool = False) -> tuple[GroundSurface, float]:
     """Ground of a scan before the trench is known: the upper surface without the trench.
 
@@ -236,8 +262,11 @@ def envelope_ground(p: np.ndarray, *, planar: bool = False) -> tuple[GroundSurfa
     fitted with a plane, then with the smooth field; cells deeper below the fit than
     :data:`_ENVELOPE_DROP_M`, or :data:`_ENVELOPE_DROP_DEPTH` of the depth of the deepest cells
     (a floor), are dropped and the fit repeated, so the trench is bridged by the ground on
-    either side of it, whichever is higher. ``planar`` stops at the plane. Returns the surface
-    and the robust noise of the points about it.
+    either side of it, whichever is higher. The first plane is fitted to the cells near the
+    upper surface closed over :data:`_UPPER_RADIUS_M` (:func:`_upper`): in a scan mostly of the
+    trench, or with a bench seen to the edge of the scan, the cells of the floor or the bench
+    outnumber those of the rims and tilted it through the trench. ``planar`` stops at the plane.
+    Returns the surface and the robust noise of the points about it.
 
     Raises:
         ValueError: fewer than three cells hold enough points.
@@ -254,6 +283,9 @@ def envelope_ground(p: np.ndarray, *, planar: bool = False) -> tuple[GroundSurfa
     coarse = _Grid.around(p[:, :2])
     cid = coarse.ids(np.column_stack([cx, cy]))
     keep = flat.copy()
+    upper = _upper(coarse, cx[flat], cy[flat], top[flat])
+    if int(upper.sum()) >= 3:
+        keep[np.flatnonzero(flat)[~upper]] = False
     plane = _plane(cx[keep], cy[keep], top[keep])
     drop = _ENVELOPE_DROP_M
     for _ in range(_ENVELOPE_ITERS):

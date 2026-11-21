@@ -21,7 +21,8 @@ Pipeline:
    side walls are fitted with robust lines (their mean slope corrects the axis angle, their
    separation is the width) and the end walls give the length. A few passes shrink the search window;
    lines that would leave the footprint under 0.15 m (the flanks of a pipe across a small pit) are not
-   walls, and the depression's own footprint is kept.
+   walls, and the depression's own footprint is kept. A side whose wall points run along less than a
+   tenth of the walls' length (a ladder against a wall the scan missed) ends the refinement.
 5. **Final ground / floor**: the ground is refitted on a ring around the trench
    (:func:`~trenchtwin.core._ground.fit_ground`: a plane, plus the smooth field where the ground
    departs from that plane) and evaluated at the trench centre (the spread about it is the ground
@@ -50,6 +51,9 @@ _MIN_TRENCH_AREA_M2 = 0.25
 _MIN_TRENCH_DEPTH_M = 0.10
 _MIN_TRENCH_SIZE_M = 0.15
 _MIN_WALL_POINTS = 30
+#: A side wall's points must run along this share of the walls' length: a shorter stretch (a
+#: ladder against a wall the scan missed) would turn the trench by its own slope.
+_MIN_WALL_RUN = 0.1
 _MAX_GRID_CELLS = 4_000_000
 _FLOOR_SLICE_M = 0.5
 _CENTRE_LINE_STEP_M = 0.1
@@ -337,7 +341,9 @@ def _detect_trench(cloud: PointCloud, *, planar: bool) -> Trench:
             m = (np.abs(v - side * width / 2) < min(hw, 0.45 * width)) & (
                 np.abs(u) < length / 2 - corner
             )
-            if int(m.sum()) < _MIN_WALL_POINTS:
+            if int(m.sum()) < _MIN_WALL_POINTS or np.ptp(u[m]) < _MIN_WALL_RUN * (
+                length - 2 * corner
+            ):
                 break
             lines.append(_robust_line(u[m], v[m]))
         if len(lines) < 2:
