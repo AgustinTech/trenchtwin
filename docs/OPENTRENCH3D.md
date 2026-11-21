@@ -197,7 +197,8 @@ drops real branches: in Water Area 3 Site 51 the fit finds a riser first (26 mm 
 and the pipe it meets (85 mm, 1.1 m) crosses it with fewer marked voxels, so that pipe is
 reported only at analysis seeds where the search finds it. Letting pipes that cross at more than 45° both stay raised the held-out pipe-surface
 recall to 87.97% at 89.27% precision, but the points it added were 30.4% utility (wide cylinders
-across several pipes), and more than 70° gave 29.3%; it was rejected. The pipe-surface figures count
+across several pipes); more than 70° gave 29.3%, and only where one pipe ends at the other (a
+branch or a bend, not an X) 34.5%; they were rejected. The pipe-surface figures count
 annotated points within 3 cm of a reported pipe's surface, along its run:
 
 | Captures | Pipe-surface recall | Pipe-surface precision | Pipes | Captures without a pipe |
