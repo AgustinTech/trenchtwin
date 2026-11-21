@@ -53,6 +53,22 @@ def test_unsure_points_make_no_part() -> None:
     assert part_boxes(part, np.full(len(part), 0.89), np.zeros(len(part), dtype=bool)) == []
 
 
+def test_less_sure_points_join_two_short_runs_in_a_second_round() -> None:
+    # 12 voxels in a row, 2 cm apart: two runs of 5 sure voxels (each under the 10 a box needs,
+    # 6 cm apart so not linked) joined by 2 voxels the network is less sure of
+    x = np.r_[0.0, np.repeat(np.arange(12) * 0.02, 3) + np.tile([0.005, 0.009, 0.013], 12)]
+    xyz = np.column_stack([x, np.zeros_like(x), np.full_like(x, -1.0)])
+    joint = (x >= 0.1) & (x < 0.14)
+    prob = np.where(joint, 0.75, 0.99)
+    none = np.zeros(len(xyz), dtype=bool)
+    boxes = part_boxes(xyz, prob, none)
+    assert len(boxes) == 1
+    assert 0.22 <= boxes[0][2].max() <= 0.26
+    assert boxes[0][3] == len(xyz)
+    # under the second round's probability the runs stay apart, and too short for a box
+    assert part_boxes(xyz, np.where(joint, 0.65, 0.99), none) == []
+
+
 def test_an_l_shaped_group_is_split_and_its_empty_corner_left_out() -> None:
     arm = (0.6, 0.06, 0.06)
     xyz = np.vstack(

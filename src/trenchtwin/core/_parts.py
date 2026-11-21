@@ -9,11 +9,14 @@ links); each group of at least :data:`_MIN_VOXELS` voxels gets a box, vertical a
 its voxels' principal direction in plan. A box is halved across its longest side while less than
 :data:`_MIN_FILL` of its 2 cm cells hold a voxel or less than :data:`_MIN_SURE_SHARE` of the scan
 points within 3 cm of it are sure ones; a box still under that share, or whose points there have
-a median probability under :data:`_MIN_MEDIAN_PROB`, is dropped. On the 40 held-out
-OpenTrench3D development captures the boxes (1,430, a median of 16.5 per capture) brought the
-annotated utility points within 3 cm of a reported pipe or box from 84.67 % to 93.56 %, 98.5 %
-of the points they added being utility, and no capture's recall or precision got worse
-(``docs/OPENTRENCH3D.md``).
+a median probability under :data:`_MIN_MEDIAN_PROB`, is dropped. A second round does the same
+with :data:`_ALSO` in place of :data:`_SURE` for the points neither a pipe nor a first-round box
+explains, so it only adds boxes. On the 40 held-out OpenTrench3D development captures (the
+36,000-step model trained without them) the boxes (1,821, a median of 25.5 per capture) brought
+the annotated utility points within 3 cm of a reported pipe or box from 85.25 % to 95.62 % at
+90.63 % precision, 96.3 % of the points they added being utility. The second round's 104 boxes
+added 0.33 points of that recall at the same pooled precision; no capture's recall got lower, and
+7 captures' precision got lower by at most 0.3 points (``docs/OPENTRENCH3D.md``).
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
 _SURE = 0.9  # utility probability a point needs to be part of a box
+_ALSO = 0.7  # second round: points this sure that no pipe or first-round box explains
 _VOXEL_M = 0.02
 _LINK_M = 0.045  # voxels closer than this belong to one group
 _MIN_VOXELS = 10
@@ -38,8 +42,27 @@ Box = tuple[np.ndarray, np.ndarray, np.ndarray, int]
 
 def part_boxes(xyz: np.ndarray, prob: np.ndarray, explained: np.ndarray) -> list[Box]:
     """Boxes around the points of ``xyz`` (N, 3) with utility probability ``prob`` of at least
-    :data:`_SURE` that ``explained`` (a mask of the points near a reported pipe) leaves out."""
-    sure = prob >= _SURE
+    :data:`_SURE` that ``explained`` (a mask of the points near a reported pipe, for every point
+    of at least :data:`_ALSO`) leaves out; then, with :data:`_ALSO` in place of :data:`_SURE`,
+    boxes around the points neither a pipe nor those boxes explain (the first boxes stay)."""
+    boxes = _boxes(xyz, prob, explained, _SURE)
+    rest = np.flatnonzero((prob >= _ALSO) & ~explained)
+    covered = explained.copy()
+    covered[rest[_within(xyz[rest], boxes)]] = True
+    return boxes + _boxes(xyz, prob, covered, _ALSO)
+
+
+def _within(xyz: np.ndarray, boxes: list[Box]) -> np.ndarray:
+    """Mask of the points within 3 cm of any of ``boxes``."""
+    out = np.zeros(len(xyz), dtype=bool)
+    for centre, axes, size, _ in boxes:
+        out |= np.all(np.abs((xyz - centre) @ axes.T) <= size / 2 + _NEAR_M, axis=1)
+    return out
+
+
+def _boxes(xyz: np.ndarray, prob: np.ndarray, explained: np.ndarray, sure_at: float) -> list[Box]:
+    """One round of :func:`part_boxes`: points count as sure from ``sure_at``."""
+    sure = prob >= sure_at
     left = sure & ~explained
     if left.sum() < _MIN_VOXELS:
         return []
@@ -68,14 +91,14 @@ def part_boxes(xyz: np.ndarray, prob: np.ndarray, explained: np.ndarray) -> list
         lo, hi = lo - pad, hi + pad
         near = order[np.searchsorted(xs, lo[0]) : np.searchsorted(xs, hi[0], side="right")]
         near = near[np.all((xyz[near, 1:] >= lo[1:]) & (xyz[near, 1:] <= hi[1:]), axis=1)]
-        boxes += _split(members, xyz[near], prob[near])
+        boxes += _split(members, xyz[near], prob[near], sure_at)
     return boxes
 
 
-def _split(vox: np.ndarray, xyz: np.ndarray, prob: np.ndarray) -> list[Box]:
+def _split(vox: np.ndarray, xyz: np.ndarray, prob: np.ndarray, sure_at: float) -> list[Box]:
     """Boxes of one group of voxels (rows: centre, point count; see :func:`part_boxes`); ``xyz``
     and ``prob`` are the scan points around it and their utility probability."""
-    sure = prob >= _SURE
+    sure = prob >= sure_at
     tree = cKDTree(xyz)
     out: list[Box] = []
     stack = [vox]

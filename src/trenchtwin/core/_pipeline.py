@@ -1742,9 +1742,9 @@ def _utility_parts(
     """Boxes around the points the network is sure are utility (``prob``) that lie farther than
     3 cm from every utility's surface or beyond its run (see :mod:`trenchtwin.core._parts`),
     numbered along the trench."""
-    from trenchtwin.core._parts import _SURE, part_boxes
+    from trenchtwin.core._parts import _ALSO, part_boxes
 
-    candidates = np.flatnonzero(prob >= _SURE)
+    candidates = np.flatnonzero(prob >= _ALSO)
     near = np.zeros(len(candidates), dtype=bool)
     for u in utilities:
         d = u.direction / np.linalg.norm(u.direction)
