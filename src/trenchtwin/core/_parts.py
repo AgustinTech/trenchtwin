@@ -61,7 +61,11 @@ def part_boxes(xyz: np.ndarray, prob: np.ndarray, explained: np.ndarray) -> list
         members = vox[group == k]
         if len(members) < _MIN_VOXELS:
             continue
-        lo, hi = members[:, :3].min(axis=0) - 0.1, members[:, :3].max(axis=0) + 0.1
+        lo, hi = members[:, :3].min(axis=0), members[:, :3].max(axis=0)
+        # a yawed box of these voxels reaches past their plan extent by up to half the other
+        # side (a triangle's box at 45 degrees), 0.1 m more covers its padding and 3 cm
+        pad = 0.1 + np.r_[(hi - lo)[1::-1] / 2, 0.0]
+        lo, hi = lo - pad, hi + pad
         near = order[np.searchsorted(xs, lo[0]) : np.searchsorted(xs, hi[0], side="right")]
         near = near[np.all((xyz[near, 1:] >= lo[1:]) & (xyz[near, 1:] <= hi[1:]), axis=1)]
         boxes += _split(members, xyz[near], prob[near])

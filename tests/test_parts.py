@@ -84,3 +84,18 @@ def test_a_box_the_network_is_not_sure_enough_of_as_a_whole_makes_no_part() -> N
     no = np.zeros(len(part), dtype=bool)
     assert part_boxes(part, np.full(len(part), 0.92), no) == []  # every point sure, median 0.92
     assert len(part_boxes(part, np.full(len(part), 0.96), no)) == 1
+
+
+def test_unsure_points_beside_a_yawed_box_corner_count_against_it() -> None:
+    # A triangle of sure points yaws its box by 45 degrees, so a box corner reaches 15 cm
+    # past the triangle in plan; the unsure points there lie within 3 cm of the box.
+    grid = np.arange(0.0, 0.3, 0.01)
+    tri = np.array([[x, y, 0.0] for x in grid for y in grid if x + y <= 0.3])
+    corner = np.array(
+        [[x, y, 0.0] for x in np.arange(0.13, 0.17, 0.004) for y in np.arange(-0.14, -0.11, 0.004)]
+    )
+    xyz = np.vstack([tri, corner])
+    prob = np.r_[np.ones(len(tri)), np.zeros(len(corner))]
+    boxes = part_boxes(xyz, prob, np.zeros(len(xyz), dtype=bool))
+    for box in boxes:  # every box: at least 95 % of the points within 3 cm of it are sure
+        assert prob[_within(box, xyz, 0.03)].mean() >= 0.95
