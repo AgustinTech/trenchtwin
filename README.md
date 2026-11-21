@@ -72,9 +72,9 @@ python -m trenchtwin.bench --markdown docs/BENCHMARK.md
 See [docs/BENCHMARK.md](docs/BENCHMARK.md) for current numbers on synthetic scenes.
 The [OpenTrench3D comparison](docs/OPENTRENCH3D.md) evaluates utility labels on annotated
 photogrammetry scans, includes a reproducible CPU segmentation baseline, and the optional learned
-utility segmentation (85.2% utility IoU on 113 held-out test captures, against 26.1% for the pipe
-search alone; the reported pipes' surfaces then cover 82.7% of the annotated utility points, and
-with the utility parts 88.6%).
+utility segmentation (85.8% utility IoU on 113 held-out test captures, against 26.1% for the pipe
+search alone; the reported pipes' surfaces then cover 81.7% of the annotated utility points, and
+with the utility parts 88.9%).
 
 The geometry uses a straight trench axis. A QA warning flags bends when both walls provide enough
 evidence. For a supported elbow, the engine can fit visible pipes on individual straight runs and
@@ -195,15 +195,15 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   captures, which needs RGB and labels the utility points while the pipes stay fitted
   cylinders), the utility IoU over the 113 test captures is 81.8% at 92.7% precision and 87.4%
   recall, scored once. Trained also on simulated phone-LiDAR degradations (`--lidar`) for
-  18,000 steps, it gives 85.2% there (94.4% precision) and 79.5% on the same captures degraded by
-  10 mm depth noise, smoothing, holes and misregistered colour (42.0% for the first model; 63.6%
+  36,000 steps, it gives 85.8% there (95.2% precision) and 81.9% on the same captures degraded by
+  10 mm depth noise, smoothing, holes and misregistered colour (42.0% for the first model; 73.7%
   under the most severe degradation, against 67.5% for a 3,000-step `--lidar` training). The
   analysis then also fits pipes to the segmented points: the reported pipes' surfaces cover
-  82.7% of the annotated utility points of the test captures instead of 28.7%, at 87.6%
+  81.7% of the annotated utility points of the test captures instead of 28.7%, at 88.1%
   precision instead of 80.9%, and every one of the 113 captures reports a pipe instead of 86.
   The points the network is sure are utility and no pipe explains (fittings, valve bodies,
   stretches no cylinder fits) are reported as utility parts, boxes: pipes and parts then cover
-  88.6% of those points at 88.2% precision, scored once.
+  88.9% of those points at 88.9% precision, scored once.
 
 ## Documentation
 

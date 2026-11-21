@@ -96,10 +96,12 @@ the analysis on the 113 test-area captures:
 | With the learned segmentation | 81.76% | 92.66% | 87.42% | 81.82% | 81.04% | 80.99% | 83.43% |
 | With the 9,000-step `--lidar` model (below) | 83.47% | 94.47% | 87.76% | 83.49% | 78.87% | 84.73% | 86.88% |
 | With the 18,000-step `--lidar` model (below) | 85.22% | 94.35% | 89.80% | 85.21% | 80.51% | 86.99% | 88.13% |
+| With the 36,000-step `--lidar` model (below) | 85.84% | 95.23% | 89.69% | 85.82% | 81.40% | 87.48% | 88.59% |
 
 The analysis then took 646 s of CPU time over the 113 captures instead of 243 s (inference on the
 CPU, one thread per capture), 690 s with the 9,000-step model and the pipes fitted to its
-points (below), and 703 s with the 18,000-step model and the pipes as they are fitted now.
+points (below), 703 s with the 18,000-step model and the pipes fitted then, and 854 s with the
+36,000-step model, the pipes as they are fitted now and the utility parts.
 The paper's figures are per class on another split (fine-tuned on
 Heating Area 1, tested on Heating Area 2: PointVector 86.7% Main Utility IoU), so they are not
 directly comparable. One training seed was measured. The training data is CC BY-NC 4.0, so are
@@ -122,29 +124,35 @@ misregistered colour, exposure and depth noise each with its own probability and
 strength up to about the severe level, the repeated layer not; the threshold stayed 0.6,
 its best within 0.1 points on the held-out captures).
 
-| Captures, utility IoU | Model above | Trained with `--lidar` | `--lidar`, 9,000 steps | `--lidar`, 18,000 steps |
-|---|---:|---:|---:|---:|
-| 40 held-out development captures, full resolution | 84.48% | 81.79% | 87.29% | 89.27% |
-| same, degraded: none (voxelised again) | 79.95% | 82.09% | 87.40% | 89.64% |
-| same, 10 mm depth noise | 62.90% | 80.84% | 85.90% | 88.15% |
-| same, colour 2 cm off and ±20 % exposure | 65.61% | 81.39% | 86.10% | 89.19% |
-| same, moderate | 52.87% | 78.25% | 80.37% | 85.37% |
-| same, severe | 44.83% | 73.65% | 79.19% | 80.89% |
-| 113 test captures, through the analysis | 81.76% | 79.76% | 83.47% | 85.22% |
-| same, degraded: none (voxelised again) | 74.82% | 80.06% | 83.10% | 84.08% |
-| same, 10 mm depth noise | 46.43% | 77.75% | 81.28% | 83.00% |
-| same, colour 2 cm off and ±20 % exposure | 63.39% | 79.57% | 79.56% | 82.96% |
-| same, moderate | 42.01% | 75.02% | 76.07% | 79.54% |
-| same, severe | 23.00% | 67.50% | 52.04% | 63.55% |
+| Captures, utility IoU | Model above | Trained with `--lidar` | `--lidar`, 9,000 steps | `--lidar`, 18,000 steps | `--lidar`, 36,000 steps |
+|---|---:|---:|---:|---:|---:|
+| 40 held-out development captures, full resolution | 84.48% | 81.79% | 87.29% | 89.27% | 92.01% |
+| same, degraded: none (voxelised again) | 79.95% | 82.09% | 87.40% | 89.64% | 91.43% |
+| same, 10 mm depth noise | 62.90% | 80.84% | 85.90% | 88.15% | 90.30% |
+| same, colour 2 cm off and ±20 % exposure | 65.61% | 81.39% | 86.10% | 89.19% | 91.10% |
+| same, moderate | 52.87% | 78.25% | 80.37% | 85.37% | 88.60% |
+| same, severe | 44.83% | 73.65% | 79.19% | 80.89% | 84.58% |
+| 113 test captures, through the analysis | 81.76% | 79.76% | 83.47% | 85.22% | 85.84% |
+| same, degraded: none (voxelised again) | 74.82% | 80.06% | 83.10% | 84.08% | 85.57% |
+| same, 10 mm depth noise | 46.43% | 77.75% | 81.28% | 83.00% | 84.41% |
+| same, colour 2 cm off and ±20 % exposure | 63.39% | 79.57% | 79.56% | 82.96% | 85.23% |
+| same, moderate | 42.01% | 75.02% | 76.07% | 79.54% | 81.88% |
+| same, severe | 23.00% | 67.50% | 52.04% | 63.55% | 73.72% |
 
 Training three times as long (9,000 steps, about an hour; third column) raised the held-out
 captures' utility IoU by 5.5 points and the test captures' by 3.7, and kept most of it under the
 simulated degradations, except on the severe level of the test captures: 52.04% (61.95%
 precision) against 67.50%, while the held-out captures gave 79.19% there. One run of each model
 was trained, so whether the longer training or that run loses there is not known. Twice as long
-again (18,000 steps, last column) added 2.0 points on the held-out captures and 1.8 on the test
+again (18,000 steps, fifth column) added 2.0 points on the held-out captures and 1.8 on the test
 captures, and 63.55% (80.03% precision) on their severe level, still under the 3,000-step
-model's 67.50%. The pipe-surface figures below name the model they use.
+model's 67.50%. Twice as long again (36,000 steps, the production model, last column) added
+2.7 points on the held-out captures (all four areas up, but 11 of the 40 captures lower, Water
+Area 1 Site 66 by 8.3 points: 85.15% to 76.83%; averaging it with the 18,000-step network did
+not undo that) and 0.6 on the test captures (but 37 of the 113 captures lower, Heating Area 2
+Site 11 by 13.0 points), and 73.72% (89.38% precision) on their severe level, above the
+3,000-step model's 67.50%. That recipe was chosen on the held-out captures before the test
+captures were scored. The pipe-surface figures below name the model they use.
 
 Each test row was scored once, with every model trained on all 197 development captures; the
 `--lidar` model reaches 93.1% precision and 84.8% recall through the analysis. Smoothing, holes
@@ -193,13 +201,17 @@ annotated points within 3 cm of a reported pipe's surface, along its run:
 | same, plus pipes fitted to the 9,000-step `--lidar` network's points | 73.81% | 87.08% | 266 | 0 |
 | same, fitted in pieces, followed and carried on past their ends | 80.70% | 86.70% | 708 | 0 |
 | same, with the 18,000-step network, the voxels no pipe explains fitted again and the search's pipes the network does not mark dropped | 84.67% | 88.63% | 778 | 0 |
+| same, with the 36,000-step network | 85.25% | 89.98% | 766 | 0 |
 | 113 test captures, pipe search | 28.67% | 80.86% | 204 | 27 |
 | same, plus pipes fitted to the 9,000-step network's points (scored once) | 71.91% | 83.89% | 660 | 0 |
 | same, with the 18,000-step network and the rule as it stands (scored once) | 82.66% | 87.61% | 1,613 | 0 |
+| same, with the 36,000-step network (scored once) | 81.65% | 88.11% | 1,582 | 0 |
 
 The held-out rows use the models trained without those captures, the test rows those trained on
-all 197. Utility labels are unchanged by these pipes. More pipes are reported per capture: a
-pipe the network marks in pieces becomes several runs. Earlier rules, each scored once on the
+all 197. Utility labels are unchanged by these pipes. The 36,000-step network raised both figures
+on the held-out captures but lowered the test captures' pipe-surface recall by 1.0 point (precision
++0.5); with the utility parts both figures rose there too (below). More pipes are reported per
+capture: a pipe the network marks in pieces becomes several runs. Earlier rules, each scored once on the
 test captures with the 3,000-step `--lidar` model: 49.70% at 78.56% precision (principal-axis fits
 only, 4 captures without a pipe) and 68.70% at 81.32% (the RANSAC fits, the first block of the
 table below). The rule was chosen on the held-out captures (pipe-surface recall / precision),
@@ -289,27 +301,55 @@ every reported pipe's surface (or beyond its run) are grouped (2 cm voxels, 4.5 
 of at least ten voxels gets a box with a vertical axis, yawed along the group's principal direction
 in plan. A box is halved across its longest side while less than 30% of its 2 cm cells hold a
 voxel or less than 95% of the scan points within 3 cm of it are that sure; a box still under 95%,
-or whose points there have a median probability under 0.95, is dropped. The parts are listed in
+or whose points there have a median probability under 0.95, is dropped. A second round does the
+same with 0.7 in place of 0.9 for the points neither a pipe nor a first-round box explains (the
+share then counts points of at least 0.7; the median rule stays 0.95), so it only adds boxes. The
+parts are listed in
 the JSON, GeoJSON (footprint polygons), DXF (`TT_PARTS`, and `TT_3D_PARTS` boxes), the PDF and
 HTML reports and the viewer. Scored as annotated utility points within 3 cm of a reported pipe's
-surface or of a box (1,430 boxes over the 40 held-out captures, a median of 16.5 per capture):
+surface or of a box (with the 36,000-step network and both rounds 1,821 boxes over the 40
+held-out captures, a median of 25.5 per capture; with the 18,000-step network and the first round
+1,430, a median of 16.5):
 
 | Captures | Recall | Precision | Captures worse |
 |---|---:|---:|---:|
-| **40 held-out development captures**, reported pipes (rule above) | 84.67% | 88.63% | |
-| **pipes and utility parts** (kept) | **93.56%** | **89.48%** | **0** |
+| **40 held-out development captures**, reported pipes (18,000-step network, rule above) | 84.67% | 88.63% | |
+| pipes and utility parts, first round | 93.56% | 89.48% | 0 |
 | the points the parts add, alone | 8.89% | 98.47% | |
-| **113 test captures**, reported pipes (scored once before) | 82.66% | 87.61% | |
-| pipes and utility parts (scored once) | 88.56% | 88.23% | 7 (precision) |
+| reported pipes, 36,000-step network | 85.25% | 89.98% | |
+| pipes and utility parts, first round | 95.29% | 90.63% | 2 (precision) |
+| **pipes and utility parts, both rounds** (kept) | **95.62%** | **90.63%** | **2 (precision)** |
+| the points the parts add, alone | 10.37% | 96.29% | |
+| **113 test captures**, reported pipes, 18,000-step network (scored once before) | 82.66% | 87.61% | |
+| pipes and utility parts, first round (scored once) | 88.56% | 88.23% | 7 (precision) |
 | the points the parts add, alone | 5.90% | 97.90% | |
+| reported pipes, 36,000-step network (scored once) | 81.65% | 88.11% | |
+| **pipes and utility parts, both rounds** (scored once) | **88.93%** | **88.85%** | 5 (precision) |
+| the points the parts add, alone | 7.29% | 98.00% | |
 
-On the held-out captures no capture's recall or precision got worse. Without the
+With the 18,000-step network no held-out capture's recall or precision got worse. Without the
 median-probability rule one box in Water Area 3 Site 11 (median 0.937) lowered that capture's
-precision; the rule removed it. Rejected on the held-out captures: a minimum-area rectangle in plan
-instead of the principal direction (recall +0.03 points, 22 captures worse). On the test captures
-(1,610 boxes, a median of 12 per capture, rule and model fixed before scoring) the parts lowered
-the precision of 7 of the 113 captures, by 0.09 to 0.70 points (Water Area 4 Site 33 the most);
-recall cannot drop.
+precision; the rule removed it. With the 36,000-step network the first round already lowered the
+precision of two held-out captures, Heating Area 1 Site 2 part 4 and Water Area 1 Site 21, by 1.3
+points each. The second round added 104 boxes and 0.33 points of recall: the points it added are
+90.0% utility, the pooled precision stayed 90.63%, it lowered no capture's recall and 7 captures'
+precision by at most 0.3 points. Rejected on the held-out captures: a minimum-area rectangle in
+plan instead of the principal direction (recall +0.03 points, 22 captures worse); a single round
+from 0.8 instead of 0.9 (95.68% at 90.67%, but 2 captures with lower recall and 9 with lower
+precision, Water Area 3 Site 51 by 1.1 points) or from 0.7 (95.77% at 90.61%); in the second
+round a median rule of 0.85 (96.61%, but the points it adds are 69.8% utility: 90.35%, 13
+captures with lower precision) or a share of 0.9 (95.70% at 90.61%, the points it adds 73.8%
+utility). Recall left over: if every held-out capture's pipes and parts covered as many annotated
+utility points as the network labels, the pooled recall would be 96.75%. The analysis seed
+reaches only the pipe search, and a capture's pipes can change a lot with it (Water Area 3 Site 51:
+59.1% to 87.0% pipe-surface recall over seeds 0 to 3), but pipes and parts are steadier: over
+seeds 0 to 2 they gave 95.60–95.69% recall at 90.11–90.63% precision (the rules were chosen at
+seed 0), and picking each capture's best seed with the annotation would reach only 95.79% at
+90.82%. On the test captures with the 18,000-step network and the first round (1,610 boxes, a
+median of 12 per capture, rule and model fixed before scoring) the parts lowered the precision of
+7 of the 113 captures, by 0.09 to 0.70 points (Water Area 4 Site 33 the most); with the
+36,000-step network and both rounds (1,940 boxes, a median of 13) they lowered the precision of 5,
+by 0.08 to 1.53 points (Water Area 4 Site 12 the most). Recall cannot drop.
 
 ### Classifier inside the pipe search (research)
 
@@ -964,6 +1004,8 @@ uv pip install --python .venv/bin/python -e ".[learned]"
 .venv/bin/python scripts/opentrench_segment.py train out/seg/model.pt --iters 3000
 .venv/bin/python scripts/opentrench_segment.py train out/seg/lidar.pt --lidar --iters 3000
 .venv/bin/python scripts/opentrench_segment.py train out/seg/lidar9k.pt --lidar --iters 9000
+.venv/bin/python scripts/opentrench_segment.py train out/seg/val36k.pt --holdout --lidar --iters 36000
+.venv/bin/python scripts/opentrench_segment.py train out/seg/lidar36k.pt --lidar --iters 36000
 .venv/bin/python scripts/opentrench_segment.py eval out/seg/model.pt --split test
 ```
 
