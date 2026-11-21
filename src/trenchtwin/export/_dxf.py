@@ -43,7 +43,7 @@ from trenchtwin.asbuilt import (
     place_pipe_label,
     station_marks,
 )
-from trenchtwin.model import Analysis, FloatArray, Status
+from trenchtwin.model import Analysis, FloatArray, Status, UtilityPart
 
 __all__ = ["DXF_LAYERS", "SECTION_BLOCK", "section_text_height", "station_step", "to_dxf"]
 
@@ -56,6 +56,7 @@ DXF_LAYERS: dict[str, tuple[int, str, int, str]] = {
     "TT_PIPE": (5, "Continuous", 35, "Pipe outlines (plan and section)"),
     "TT_PIPE_AXIS": (5, "CENTER", 18, "Pipe axes (plan)"),
     "TT_PIPE_HATCH": (5, "Continuous", 13, "Pipes cut by the section"),
+    "TT_PARTS": (4, "Continuous", 25, "Utility part footprints (plan)"),
     "TT_SECTION": (7, "Continuous", 50, "Cross-section profile"),
     "TT_SECTION_POINTS": (8, "Continuous", 13, "Scanned points in the section slice"),
     "TT_SECTION_MARK": (1, "DASHDOT", 35, "Section cut line in plan"),
@@ -64,6 +65,7 @@ DXF_LAYERS: dict[str, tuple[int, str, int, str]] = {
     "TT_TITLE": (7, "Continuous", 25, "Title block and north arrow"),
     "TT_3D_TRENCH": (6, "Continuous", 18, "3-D top edge and invert line, true elevations"),
     "TT_3D_PIPES": (5, "Continuous", 18, "3-D pipe axes, true elevations"),
+    "TT_3D_PARTS": (4, "Continuous", 18, "3-D utility part boxes, true elevations"),
 }
 SECTION_BLOCK = "TT_SECTION_A"
 _DIMSTYLE = "TT"
@@ -311,7 +313,9 @@ def _capsule(a: FloatArray, b: FloatArray, r: float) -> list[tuple[float, float,
 # ---------------------------------------------------------------------------
 
 
-def _plan(sheet: _Sheet, view: TrenchView, outline: FloatArray) -> None:
+def _plan(
+    sheet: _Sheet, view: TrenchView, outline: FloatArray, parts: Sequence[UtilityPart] = ()
+) -> None:
     th, L = sheet.th, view.length
     wt2, wb2 = 0.5 * view.width_top, 0.5 * view.width_bottom
 
@@ -354,6 +358,8 @@ def _plan(sheet: _Sheet, view: TrenchView, outline: FloatArray) -> None:
 
     for p in view.pipes:
         _plan_pipe(sheet, view, p)
+    for part in parts:  # drawn before the pipe labels, which keep clear of them
+        sheet.poly(part.corners[:4, :2] + view.offset[:2], "TT_PARTS", close=True)
 
     # Section cut line A-A with its letters outside the trench.
     # The letters sit beyond the station labels (-v) and the length dimension (+v).
@@ -1095,6 +1101,12 @@ def _three_d(msp: BaseLayout, analysis: Analysis, view: TrenchView) -> None:
         msp.add_line(
             tuple(map(float, a)), tuple(map(float, b)), dxfattribs={"layer": "TT_3D_PIPES"}
         )
+    for part in analysis.utility_parts:
+        c = [tuple(map(float, q)) for q in part.corners + off]
+        for ring in (c[:4], c[4:]):
+            msp.add_polyline3d(ring, close=True, dxfattribs={"layer": "TT_3D_PARTS"})
+        for k in range(4):
+            msp.add_line(c[k], c[k + 4], dxfattribs={"layer": "TT_3D_PARTS"})
 
 
 def _wrap_items(prefix: str, items: list[str]) -> list[str]:
@@ -1164,6 +1176,11 @@ def _title_lines(analysis: Analysis, view: TrenchView, title: str | None) -> lis
         )
     else:
         lines.append("Utilities: none detected")
+    if analysis.utility_parts:
+        lines.append(
+            f"Utility parts: {len(analysis.utility_parts)} on layer TT_PARTS (boxes around points "
+            "the network is sure are utility and no pipe explains; listed in the reports)"
+        )
     counts = {s: sum(q.status is s for q in analysis.qa) for s in Status}
     lines.append(
         f"QA {analysis.status.value.upper()}: {counts[Status.PASS]} pass, "
@@ -1245,7 +1262,8 @@ def to_dxf(analysis: Analysis, *, title: str | None = None) -> str:
     msp = doc.modelspace()
     sheet = _Sheet(msp, th)
 
-    _plan(sheet, view, np.asarray(analysis.geometry.outline, dtype=np.float64))
+    outline = np.asarray(analysis.geometry.outline, dtype=np.float64)
+    _plan(sheet, view, outline, analysis.utility_parts)
     boxes = bbox.Cache()  # entities do not change once drawn: measure each one once
     plan_box = _extents(msp, cache=boxes)
     _section_block(doc, view, section_text_height(view, th))

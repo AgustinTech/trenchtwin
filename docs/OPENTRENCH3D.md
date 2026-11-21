@@ -274,6 +274,37 @@ Before, these were 73.8%, 8.8%, 10.8%, 3.2% and 3.4%. A known failure: six synth
 were reported as fat cylinders through their tops (radii 0.13-0.23 m); the inside-point check
 (last row above) rejected them but lost real pipes on the held-out captures.
 
+#### Utility parts: what no cylinder fits
+
+With the annotated labels in place of the network's (same rule as the last row above), reported
+pipe surfaces reach 87.46% recall at 89.75% precision on the 40 held-out captures: that is as far
+as cylinders go here, with perfect labels. Precision stays under 90% even then because the 3 cm
+shell around a pipe also holds the bedding, the trench floor and the walls it lies against. The
+rest of the annotated utility points are fittings, valve bodies, covers and other structures,
+and pipe stretches no straight cylinder fits.
+
+The analysis therefore also reports utility parts (`core/_parts.py`, `Analysis.utility_parts`):
+the points the network gives at least 0.9 utility probability and that lie farther than 3 cm from
+every reported pipe's surface (or beyond its run) are grouped (2 cm voxels, 4.5 cm links); a group
+of at least ten voxels gets a box with a vertical axis, yawed along the group's principal direction
+in plan. A box is halved across its longest side while less than 30% of its 2 cm cells hold a
+voxel or less than 95% of the scan points within 3 cm of it are that sure; a box still under 95%,
+or whose points there have a median probability under 0.95, is dropped. The parts are listed in
+the JSON, GeoJSON (footprint polygons), DXF (`TT_PARTS`, and `TT_3D_PARTS` boxes), the PDF and
+HTML reports and the viewer. Scored as annotated utility points within 3 cm of a reported pipe's
+surface or of a box (1,430 boxes over the 40 held-out captures, a median of 16.5 per capture):
+
+| Held-out development captures (40) | Recall | Precision | Captures worse |
+|---|---:|---:|---:|
+| reported pipes (rule above) | 84.67% | 88.63% | |
+| **pipes and utility parts** (kept) | **93.56%** | **89.48%** | **0** |
+| the points the parts add, alone | 8.89% | 98.47% | |
+
+No capture's recall or precision got worse. Without the median-probability rule one box in Water
+Area 3 Site 11 (median 0.937) lowered that capture's precision; the rule removed it. Rejected on
+the same captures: a minimum-area rectangle in plan instead of the principal direction (recall
++0.03 points, 22 captures worse).
+
 ### Classifier inside the pipe search (research)
 
 Most annotated utility points in Water Areas 1–3 lie where TrenchTwin searches for pipes (77–91%),

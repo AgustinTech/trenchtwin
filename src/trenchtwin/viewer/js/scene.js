@@ -188,7 +188,7 @@ class ScanContent {
       uSweep: { value: new THREE.Vector3(0, 1, 0) },
     };
     this.buildPoints();
-    if (model) { this.buildOutline(); this.buildPipes(); }
+    if (model) { this.buildOutline(); this.buildPipes(); this.buildParts(); }
     this.buildGrid();
   }
 
@@ -396,6 +396,22 @@ class ScanContent {
     });
   }
 
+  /** Utility parts: box edges in the line colour, in the pipes layer, kept for framing. */
+  buildParts() {
+    const segs = [];
+    this.partCorners = [];
+    for (const part of this.model.parts || []) {
+      const c = core.partCorners(part).map((p) => this.local(p));
+      for (let k = 0; k < 4; k++) segs.push(...c[k], ...c[(k + 1) % 4], ...c[k + 4], ...c[((k + 1) % 4) + 4], ...c[k], ...c[k + 4]);
+      this.partCorners.push(...c.flat());
+    }
+    if (!segs.length) return;
+    const lines = new LineSegments2(new LineSegmentsGeometry().setPositions(segs),
+      this.lineMaterial({ color: this.palette.line, linewidth: 1, opacity: 0.55, depthTest: false }, 'line'));
+    lines.renderOrder = 4;
+    this.overlays.pipes.add(lines);
+  }
+
   /** Metric grid at floor level on world-aligned multiples of the step, fading out radially. */
   buildGrid() {
     const fit = this.prepared.fit || {};
@@ -464,6 +480,7 @@ class ScanContent {
         }
       }
       for (const p of this.pipes) out.push(...p.start, ...p.end);
+      out.push(...(this.partCorners || []));
       if (out.length >= 12) return out;
     }
     return this.cloudFitPoints();
@@ -484,6 +501,7 @@ class ScanContent {
       for (const q of this.model.outline) out.push(...this.local(q));
     }
     for (const p of this.pipes) out.push(...p.start, ...p.end);
+    out.push(...(this.partCorners || []));
     return out;
   }
 

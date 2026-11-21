@@ -237,6 +237,24 @@ export function trenchModel(analysis) {
     };
   }).filter(Boolean);
 
+  // Utility parts: boxes with a vertical axis around sure utility points no pipe explains.
+  const parts = (analysis.utility_parts || []).map((q, i) => {
+    const center = vec3(q?.center_local) || vec3(q?.center);
+    const dir = vec3(q?.direction);
+    const size = vec3(q?.size);
+    if (!center || !dir || !size || Math.hypot(dir[0], dir[1]) < 1e-9 || !size.every((x) => x > 0)) return null;
+    const h = Math.hypot(dir[0], dir[1]);
+    return {
+      id: String(q.id ?? `P${i + 1}`),
+      center,
+      direction: [dir[0] / h, dir[1] / h, 0],
+      size,
+      cover: num(q.cover),
+      station: num(q.station),
+      points: num(q.points),
+    };
+  }).filter(Boolean);
+
   return {
     origin, u, v, w: [0, 0, 1], s0,
     length: num(g.length),
@@ -252,7 +270,28 @@ export function trenchModel(analysis) {
     widthBottomMean: num(g.width_bottom),
     depthMean: num(g.depth_mean),
     pipes,
+    parts,
   };
+}
+
+/**
+ * The eight LOCAL corners of a utility part's box: the bottom four counter-clockwise
+ * in plan from the back left one, then the top four (as UtilityPart.corners).
+ */
+export function partCorners(part) {
+  const [ax, ay] = part.direction;
+  const [hx, hy, hz] = part.size.map((x) => x / 2);
+  const out = [];
+  for (const z of [-1, 1]) {
+    for (const [a, c] of [[-1, 1], [-1, -1], [1, -1], [1, 1]]) {
+      out.push([
+        part.center[0] + a * hx * ax - c * hy * ay,
+        part.center[1] + a * hx * ay + c * hy * ax,
+        part.center[2] + z * hz,
+      ]);
+    }
+  }
+  return out;
 }
 
 /** Station (m from trench start) and across-offset of a LOCAL point. */

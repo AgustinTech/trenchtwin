@@ -1375,6 +1375,28 @@ def _utilities(view: TrenchView, analysis: Analysis, st: dict[str, ParagraphStyl
     return _table(data, [f * _W for f in w])
 
 
+def _parts(view: TrenchView, analysis: Analysis, st: dict[str, ParagraphStyle]) -> Any:
+    """Utility parts: boxes around points the network is sure are utility and no pipe explains."""
+    heads = ["ID", "Station", "Offset (m)", "Cover (m)", "L × W × H (m)", "Points"]
+    data: list[list[Any]] = [
+        [Paragraph(_esc(h), st["head" if i == 0 else "head_r"]) for i, h in enumerate(heads)]
+    ]
+    for q in analysis.utility_parts:
+        offset = float((np.asarray(q.center)[:2] - view.origin_xy) @ view.v)  # as the pipes'
+        data.append(
+            [
+                Paragraph(_esc(q.id), st["cell_b"]),
+                Paragraph(_esc(format_station(q.station)), st["cell_r"]),
+                Paragraph(_esc(_num(offset, 2, signed=True)), st["cell_r"]),
+                Paragraph(_num(q.cover, 2), st["cell_r"]),
+                Paragraph(_esc(" × ".join(f"{v:.2f}" for v in q.size)), st["cell_r"]),
+                Paragraph(_esc(f"{q.points:,}"), st["cell_r"]),
+            ]
+        )
+    w = [0.1, 0.16, 0.15, 0.14, 0.27, 0.18]
+    return _table(data, [f * _W for f in w])
+
+
 def _qa(analysis: Analysis, st: dict[str, ParagraphStyle]) -> Any:
     if not analysis.qa:
         return Paragraph("No QA checks were run.", st["body"])
@@ -1631,6 +1653,18 @@ def render_pdf(
         Paragraph("Utilities", st["h2"]),
         _utilities(view, analysis, st),
     ]
+    if analysis.utility_parts:
+        story += [
+            CondPageBreak(40 * mm),
+            Paragraph("Utility parts", st["h2"]),
+            Paragraph(
+                "Boxes around points the segmentation network is sure are utility and that no "
+                "fitted pipe explains: fittings, valve bodies, structures or pipe stretches no "
+                "cylinder fits.",
+                st["body"],
+            ),
+            _parts(view, analysis, st),
+        ]
     story += [CondPageBreak(40 * mm), Paragraph("Quality assurance", st["h2"]), _qa(analysis, st)]
     if analysis.warnings:
         story.append(Paragraph("Warnings", st["h2"]))

@@ -44,6 +44,7 @@ from trenchtwin.model import (
     TrenchFrame,
     TrenchGeometry,
     Utility,
+    UtilityPart,
 )
 
 _LOG = logging.getLogger(__name__)
@@ -1643,8 +1644,9 @@ def _learned_utility(
     labels: np.ndarray,
     without_pipes: Callable[[], np.ndarray],
     warnings: list[str],
-) -> np.ndarray | None:
-    """Utility labels from the trained segmentation network instead of the fitted pipes.
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Utility labels from the trained segmentation network instead of the fitted pipes, and
+    the network's utility probability of each point.
 
     In place. Points of a fitted pipe the network does not mark take the label they would have
     without that pipe: on the OpenTrench3D development captures the fitted pipes' points added
@@ -1664,12 +1666,13 @@ def _learned_utility(
         raise AnalysisError(
             "The learned utility segmentation needs PyTorch: pip install 'trenchtwin[learned]'."
         ) from exc
-    mask = _segnet.utility_mask(np.asarray(cloud.xyz, dtype=np.float64), cloud.rgb, weights)
+    prob = _segnet.utility_probability(np.asarray(cloud.xyz, dtype=np.float64), cloud.rgb, weights)
+    mask = prob >= _segnet.THRESHOLD
     dropped = (labels == Label.UTILITY) & ~mask
     if dropped.any():
         labels[dropped] = without_pipes()[dropped]
     labels[mask] = Label.UTILITY
-    return mask
+    return mask, prob
 
 
 def _segmented_utilities(
@@ -1731,6 +1734,42 @@ def _marked_share(u: Utility, xyz: np.ndarray, marked: np.ndarray) -> float:
     radial = np.linalg.norm(rel[near] - np.outer(along[near], d), axis=1)
     on = np.abs(radial - u.radius) <= 0.03
     return float(marked[near][on].mean()) if on.any() else 0.0
+
+
+def _utility_parts(
+    xyz: np.ndarray, prob: np.ndarray, utilities: list[Utility], det: _Detection
+) -> list[UtilityPart]:
+    """Boxes around the points the network is sure are utility (``prob``) that lie farther than
+    3 cm from every utility's surface or beyond its run (see :mod:`trenchtwin.core._parts`),
+    numbered along the trench."""
+    from trenchtwin.core._parts import _SURE, part_boxes
+
+    candidates = np.flatnonzero(prob >= _SURE)
+    near = np.zeros(len(candidates), dtype=bool)
+    for u in utilities:
+        d = u.direction / np.linalg.norm(u.direction)
+        rel = xyz[candidates] - u.axis_point
+        along = rel @ d
+        radial = np.abs(np.linalg.norm(rel - np.outer(along, d), axis=1) - u.radius)
+        near |= (np.abs(along) <= u.visible_length / 2 + 0.02) & (radial <= 0.03)
+    explained = np.zeros(len(xyz), dtype=bool)
+    explained[candidates[near]] = True
+    parts = []
+    for centre, axes, size, n in part_boxes(xyz, prob, explained):
+        top = float(centre[2] + size[2] / 2)
+        parts.append(
+            UtilityPart(
+                id="",
+                center=centre,
+                direction=axes[0],
+                size=size,
+                cover=float(det.surface.z_at(centre[0], centre[1])) - top,
+                station=float(det.frame.to_frame(centre.reshape(1, 3))[0, 0] + det.length / 2),
+                points=n,
+            )
+        )
+    parts.sort(key=lambda part: part.station)
+    return [replace(part, id=f"P{i}") for i, part in enumerate(parts, start=1)]
 
 
 def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
@@ -1940,6 +1979,7 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
         )
     t1 = _tick("geometry", t1)
 
+    parts: list[UtilityPart] = []
     if config.segmentation_weights is not None:
         # after the geometry, which the network's labels must not change
         def without_pipes() -> np.ndarray:
@@ -1947,10 +1987,11 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
             out[~rep_keep[inverse] & (out == Label.UNCLASSIFIED)] = Label.NOISE
             return out
 
-        marked = _learned_utility(
+        learned = _learned_utility(
             cloud, config.segmentation_weights, labels_full, without_pipes, warnings_list
         )
-        if marked is not None and marked.any():
+        if learned is not None and learned[0].any():
+            marked, prob = learned
             # pipes the search missed, fitted to the marked points' 2 cm voxels
             local = np.asarray(xyz_local, dtype=np.float64)
             pts = local[marked]
@@ -1961,6 +2002,7 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
             utilities = _segmented_utilities(
                 vox, utilities, det, left, right, config, local, marked
             )
+            parts = _utility_parts(local, prob, utilities, det)
         t1 = _tick("segmentation", t1)
 
     cloud_summary = _cloud_summary(cloud, n_used)
@@ -2036,4 +2078,5 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
         labels=labels_full,
         warnings=warnings_list,
         timings_ms=timings,
+        utility_parts=parts,
     )

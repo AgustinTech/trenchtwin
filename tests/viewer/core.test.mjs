@@ -13,7 +13,7 @@ import {
   sampleCurve, sheetDetents, thumbKey,
   adaptiveHalfThickness, apiErrorMessage, classColors, crosshairVisible, fileSuffix, fmtCm, fmtInt, fmtM, fmtQaValue,
   fromStationOffset, groupByLabel, heightColors, hexToRgb, interpProfile, layoutTags, measureBetween,
-  niceStep, parsePointBuffer, pipeSectionEllipse, profileAt, qaSummary, rampColor, robustRange,
+  niceStep, parsePointBuffer, partCorners, pipeSectionEllipse, profileAt, qaSummary, rampColor, robustRange,
   scanNameFromFile, sliceIndices, stationOffsetArrays, stationRange, toStationOffset,
   trenchModel, validateUpload,
 } from '../../src/trenchtwin/viewer/js/core.js';
@@ -115,6 +115,30 @@ test('trenchModel recovers stations from the centerline whatever the origin conv
   close(measureBetween(m.pipes[0].start, m.pipes[0].end).distance, 10, 1e-9, 'visible length');
   assert.equal(trenchModel({ frame: {} }), null);
   assert.equal(trenchModel(null), null);
+});
+
+test('trenchModel keeps valid utility parts and partCorners matches the Python corners', () => {
+  const a = syntheticAnalysis();
+  const c = [10, 20, -3];
+  a.utility_parts = [
+    { id: 'P1', center: [9e5, 9e5, 9e5], center_local: c, direction: [0, 2, 0], size: [0.4, 0.2, 0.1], cover: 1.2, station: 3, points: 50 },
+    { id: 'flat', center_local: c, direction: [0, 1, 0], size: [0.4, 0, 0.1] },
+    { id: 'up', center_local: c, direction: [0, 0, 1], size: [0.4, 0.2, 0.1] },
+  ];
+  const m = trenchModel(a);
+  assert.deepEqual(m.parts.map((q) => q.id), ['P1']);
+  assert.deepEqual(m.parts[0].center, c); // local, not world
+  assert.deepEqual(m.parts[0].direction, [0, 1, 0]);
+  assert.deepEqual(trenchModel(syntheticAnalysis()).parts, []);
+  // Along +y, so across (to the left) is -x; values from UtilityPart.corners in Python.
+  const k = partCorners(m.parts[0]);
+  assert.equal(k.length, 8);
+  const want = [[-0.1, -0.2], [0.1, -0.2], [0.1, 0.2], [-0.1, 0.2]];
+  for (let i = 0; i < 8; i++) {
+    const w = want[i % 4];
+    close(k[i][0], c[0] + w[0], 1e-12); close(k[i][1], c[1] + w[1], 1e-12);
+    close(k[i][2], c[2] + (i < 4 ? -0.05 : 0.05), 1e-12);
+  }
 });
 
 test('profile interpolation skips gaps and clamps outside the sampled range', () => {

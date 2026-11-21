@@ -6,7 +6,7 @@ import datetime
 import html
 from typing import TYPE_CHECKING
 
-from trenchtwin.model import STATUS_RANK, Analysis, QACheck, Status, Utility
+from trenchtwin.model import STATUS_RANK, Analysis, QACheck, Status, Utility, UtilityPart
 
 if TYPE_CHECKING:
     from trenchtwin.georef import Georeference
@@ -282,6 +282,37 @@ def _build_utilities_table(utilities: list[Utility], skipped: bool) -> str:
     )
 
 
+def _build_parts_table(parts: list[UtilityPart]) -> str:
+    """Utility parts (boxes around sure utility points no pipe explains), if any."""
+    if not parts:
+        return ""
+    rows = "".join(
+        f"<tr>"
+        f"<td><strong>{_esc(q.id)}</strong></td>"
+        f'<td class="num">{q.station:.2f}&nbsp;m</td>'
+        f'<td class="num">{q.cover:.3f}&nbsp;m</td>'
+        f'<td class="num">{q.size[0]:.2f} × {q.size[1]:.2f} × {q.size[2]:.2f}&nbsp;m</td>'
+        f'<td class="num">{q.points:,}</td>'
+        f"</tr>"
+        for q in parts
+    )
+    return (
+        "<h3 class='subhead'>Utility parts</h3>"
+        "<p class='part-note'>Boxes around points the segmentation network is sure are utility "
+        "and that no fitted pipe explains: fittings, valve bodies, structures or pipe "
+        "stretches no cylinder fits.</p>"
+        '<div class="table-wrap"><table class="data-table">'
+        "<thead><tr>"
+        '<th>ID</th><th style="text-align:right;">Station</th>'
+        '<th style="text-align:right;">Cover</th>'
+        '<th style="text-align:right;">Length × width × height</th>'
+        '<th style="text-align:right;">Points</th>'
+        "</tr></thead>"
+        f"<tbody>{rows}</tbody>"
+        "</table></div>"
+    )
+
+
 def _build_summary_table(analysis: Analysis) -> str:
     g = analysis.geometry
     c = analysis.cloud
@@ -481,6 +512,8 @@ body{
 .profile-figure svg{width:100%;height:auto;}
 /* ── inline note lists (warnings) ── */
 .note-list{padding-left:18px;font-size:13.5px;color:var(--ink-2);}
+.subhead{margin:22px 0 4px;font-size:15px;color:var(--ink);}
+.part-note{margin:0 0 10px;font-size:13px;color:var(--ink-3);}
 /* ── footer ── */
 .footer{
   text-align:center;font-size:13px;color:var(--ink-3);
@@ -549,7 +582,8 @@ def render_html(
     utilities_section = _section(
         "Subsurface",
         "Detected Utilities",
-        _build_utilities_table(analysis.utilities, analysis.pipe_fitting_skipped),
+        _build_utilities_table(analysis.utilities, analysis.pipe_fitting_skipped)
+        + _build_parts_table(analysis.utility_parts),
     )
     profile_section = _section(
         "Longitudinal Profile",

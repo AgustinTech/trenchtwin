@@ -19,6 +19,7 @@ from trenchtwin.model import (
     TrenchFrame,
     TrenchGeometry,
     Utility,
+    UtilityPart,
 )
 
 __all__ = [
@@ -113,6 +114,20 @@ def analysis_to_dict(analysis: Analysis, *, include_labels: bool = False) -> dic
             }
         )
 
+    parts_out = [
+        {
+            "id": q.id,
+            "center": world1(q.center),
+            "center_local": _v(q.center),
+            "direction": _v(q.direction),
+            "size": _v(q.size),
+            "cover": float(q.cover),
+            "station": float(q.station),
+            "points": int(q.points),
+        }
+        for q in analysis.utility_parts
+    ]
+
     qa_out = []
     for q in analysis.qa:
         qa_out.append(
@@ -171,6 +186,7 @@ def analysis_to_dict(analysis: Analysis, *, include_labels: bool = False) -> dic
             "sections": sections_out,
         },
         "utilities": utilities_out,
+        "utility_parts": parts_out,
         "qa": qa_out,
         "status": _status_str(analysis.status),
         "warnings": list(analysis.warnings),
@@ -285,6 +301,19 @@ def analysis_from_dict(data: dict[str, Any]) -> Analysis:
             )
         )
 
+    parts = [
+        UtilityPart(
+            id=q["id"],
+            center=np.array(q.get("center_local", q["center"]), dtype=np.float64),
+            direction=np.array(q["direction"], dtype=np.float64),
+            size=np.array(q["size"], dtype=np.float64),
+            cover=float(q["cover"]),
+            station=float(q["station"]),
+            points=int(q["points"]),
+        )
+        for q in data.get("utility_parts", [])
+    ]
+
     qa = []
     for q in data.get("qa", []):
         qa.append(
@@ -317,6 +346,7 @@ def analysis_from_dict(data: dict[str, Any]) -> Analysis:
         warnings=list(data.get("warnings", [])),
         timings_ms=dict(data.get("timings_ms", {})),
         georef=GeorefFit.from_dict(data["georef"]) if data.get("georef") else None,
+        utility_parts=parts,
     )
 
 
@@ -441,6 +471,27 @@ def to_geojson(analysis: Analysis) -> dict[str, Any]:
             }
         )
 
+    # Utility parts: the box footprint (its bottom corners), true elevations in properties
+    for q in analysis.utility_parts:
+        corners = q.corners
+        ring = to_wgs84(np.vstack([corners[:4], corners[:1]]))
+        features.append(
+            {
+                "type": "Feature",
+                "geometry": {"type": "Polygon", "coordinates": [ring]},
+                "properties": {
+                    "type": "utility_part",
+                    "id": q.id,
+                    "length_m": round(float(q.size[0]), 3),
+                    "width_m": round(float(q.size[1]), 3),
+                    "height_m": round(float(q.size[2]), 3),
+                    "cover_m": round(q.cover, 3),
+                    "station_m": round(q.station, 2),
+                    "points": q.points,
+                },
+            }
+        )
+
     # Control points of a georeferenced scan, with their fit residuals.
     if analysis.georef is not None:
         for cp in analysis.georef.control_points:
@@ -474,6 +525,7 @@ def to_geojson(analysis: Analysis) -> dict[str, Any]:
             "volume_m3": float(g.volume),
             "qa_status": _status_str(analysis.status),
             "n_utilities": len(analysis.utilities),
+            "n_utility_parts": len(analysis.utility_parts),
             "pipe_fitting": pipe_fitting,
             "crs": crs,
             # True: coordinates are WGS84 longitude/latitude (RFC 7946). False: they

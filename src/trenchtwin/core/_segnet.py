@@ -252,11 +252,19 @@ def voxel_utility_probability(
     return (prob / np.maximum(hits, 1.0)).astype(np.float32)
 
 
+def utility_probability(
+    xyz: NDArray[np.float64], rgb: NDArray[np.uint8], weights: str
+) -> NDArray[np.float32]:
+    """Utility probability the trained network gives each point of a coloured scan (that of its
+    2 cm voxel)."""
+    vox_xyz, vox_rgb, inverse = voxelize(xyz, rgb)
+    prob: NDArray[np.float32] = voxel_utility_probability(load(weights), vox_xyz, vox_rgb)[inverse]
+    return prob
+
+
 def utility_mask(
     xyz: NDArray[np.float64], rgb: NDArray[np.uint8], weights: str, threshold: float = THRESHOLD
 ) -> NDArray[np.bool_]:
     """Points of a coloured scan the trained network labels as utility."""
-    vox_xyz, vox_rgb, inverse = voxelize(xyz, rgb)
-    prob = voxel_utility_probability(load(weights), vox_xyz, vox_rgb)
-    mask: NDArray[np.bool_] = prob[inverse] >= threshold
+    mask: NDArray[np.bool_] = utility_probability(xyz, rgb, weights) >= threshold
     return mask

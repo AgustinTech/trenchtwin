@@ -6,7 +6,8 @@ Coordinate conventions
   coordinates are ``xyz + offset``. Large projected coordinates (UTM etc.) are
   shifted by an offset so float64 maths stays precise and numbers stay small.
 * Every geometric quantity stored in :class:`Analysis` (frame, planes,
-  centerline, outline, utility axes) is in the same *local* coordinates.
+  centerline, outline, utility axes, utility part boxes) is in the same *local*
+  coordinates.
   Exporters add ``Analysis.cloud.offset`` to get world coordinates.
 * Z is up. Elevations are metres in the cloud's vertical datum.
 * The trench frame is right-handed: ``u`` runs along the trench axis
@@ -329,6 +330,45 @@ class Utility:
         return float(self.axis_point[2] + self.radius)
 
 
+@dataclass(slots=True)
+class UtilityPart:
+    """Utility the segmentation network labels that no fitted pipe explains (a fitting, a valve
+    body, a cover or a stretch no cylinder fits), as a box with a vertical axis."""
+
+    id: str
+    #: (3,) local xyz of the box centre.
+    center: FloatArray
+    #: (3,) horizontal unit direction of the box's length.
+    direction: FloatArray
+    #: (3,) length along ``direction``, width across it and height, m.
+    size: FloatArray
+    #: Vertical distance from the box top to the fitted ground above its centre, m.
+    cover: float
+    station: float
+    #: Scan points the box was built from.
+    points: int
+
+    @property
+    def corners(self) -> FloatArray:
+        """(8, 3) local xyz of the box corners: the bottom four counter-clockwise in plan from
+        the back left one, then the top four above them."""
+        along = np.asarray(self.direction, dtype=np.float64)
+        across = np.array([-along[1], along[0], 0.0])
+        up = np.array([0.0, 0.0, 1.0])
+        half = np.asarray(self.size, dtype=np.float64) / 2
+        plan = [(-1, 1), (-1, -1), (1, -1), (1, 1)]
+        return np.array(
+            [
+                np.asarray(self.center, dtype=np.float64)
+                + a * half[0] * along
+                + c * half[1] * across
+                + z * half[2] * up
+                for z in (-1, 1)
+                for a, c in plan
+            ]
+        )
+
+
 class Status(StrEnum):
     PASS = "pass"
     WARN = "warn"
@@ -383,6 +423,8 @@ class Analysis:
     #: any (:func:`trenchtwin.georef.attach_georef`). World coordinates are then map
     #: coordinates in ``georef.crs``.
     georef: GeorefFit | None = None
+    #: Utility the learned segmentation labels outside every fitted pipe (empty without it).
+    utility_parts: list[UtilityPart] = field(default_factory=list)
 
     @property
     def pipe_fitting_skipped(self) -> bool:

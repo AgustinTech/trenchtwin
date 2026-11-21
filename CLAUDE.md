@@ -10,7 +10,7 @@ The audience is a technical hiring manager: quality and honesty matter more than
 
 ## Source of truth
 - `src/trenchtwin/model.py`: the shared data contract (`PointCloud`, `TrenchFrame`, `Plane`,
-  `TrenchGeometry`, `Utility`, `QACheck`, `Analysis`, `Label`). Coordinate conventions are at the top
+  `TrenchGeometry`, `Utility`, `UtilityPart`, `QACheck`, `Analysis`, `Label`). Coordinate conventions are at the top
   of that file. Additive, backwards-compatible changes only.
 - `src/trenchtwin/config.py`: `AnalysisConfig` / `QAConfig` (every threshold, with defaults).
 - `docs/api.md`: the HTTP API and the binary point-buffer format used by the viewer.
