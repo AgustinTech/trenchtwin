@@ -1,19 +1,2 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <defs>
-    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#0091FF"/>
-      <stop offset="1" stop-color="#1E6EF4"/>
-    </linearGradient>
-  </defs>
-  <rect width="64" height="64" rx="14" fill="url(#g)"/>
-  <path d="M32 12L49.3 22L49.3 42L32 52L14.7 42L14.7 22Z" fill="none" stroke="#FFFFFF" stroke-width="3.5" stroke-linejoin="round"/>
-  <g fill="#FFFFFF">
-    <circle cx="32" cy="12" r="3"/>
-    <circle cx="49.3" cy="22" r="3"/>
-    <circle cx="49.3" cy="42" r="3"/>
-    <circle cx="32" cy="52" r="3"/>
-    <circle cx="14.7" cy="42" r="3"/>
-    <circle cx="14.7" cy="22" r="3"/>
-  </g>
-  <circle cx="32" cy="32" r="5.5" fill="#FFCC00"/>
-</svg>
+<!-- The iOS app icon (ios/TrenchTwin/Assets.xcassets/AppIcon.appiconset): a trench and its scanned points inside scan corners. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"><style>@media (prefers-color-scheme:dark){.t{fill:#000}[stroke]{stroke:#fff}g[fill]{fill:#fff}}</style><rect class="t" width="1024" height="1024" rx="230" fill="#fff"/><g fill="none" stroke="#000" stroke-linecap="round" stroke-linejoin="round"><path stroke-width="22" d="M148 268V203a55 55 0 0 1 55-55h89M732 148h89a55 55 0 0 1 55 55v65M148 756v65a55 55 0 0 0 55 55h89M732 876h89a55 55 0 0 0 55-55v-65"/><path stroke-width="18" d="M164 478 397 610l31 80 84 51 88-51 28-80 230-132v167L512 845 164 645Z"/></g><g fill="#000"><circle cx="512" cy="352" r="5"/><circle cx="438" cy="371" r="6"/><circle cx="586" cy="371" r="6"/><circle cx="365" cy="396" r="7"/><circle cx="659" cy="396" r="7"/><circle cx="291" cy="423" r="8"/><circle cx="733" cy="423" r="8"/><circle cx="512" cy="411" r="5"/><circle cx="461" cy="421" r="5.5"/><circle cx="563" cy="421" r="5.5"/><circle cx="393" cy="442" r="6.5"/><circle cx="630" cy="442" r="6.5"/><circle cx="326" cy="463" r="7"/><circle cx="698" cy="463" r="7"/><circle cx="512" cy="471" r="4.5"/><circle cx="473" cy="477" r="5"/><circle cx="551" cy="477" r="5"/><circle cx="420" cy="490" r="6"/><circle cx="603" cy="490" r="6"/><circle cx="363" cy="507" r="6.5"/><circle cx="660" cy="507" r="6.5"/><circle cx="512" cy="530" r="4"/><circle cx="488" cy="532" r="4.5"/><circle cx="536" cy="532" r="4.5"/><circle cx="458" cy="542" r="5"/><circle cx="566" cy="542" r="5"/><circle cx="414" cy="553" r="6"/><circle cx="609" cy="553" r="6"/><circle cx="512" cy="586" r="4"/><circle cx="477" cy="593" r="4.5"/><circle cx="546" cy="593" r="4.5"/><circle cx="449" cy="601" r="5"/><circle cx="575" cy="601" r="5"/><circle cx="512" cy="640" r="4"/><circle cx="476" cy="649" r="4.5"/><circle cx="548" cy="649" r="4.5"/><circle cx="498" cy="697" r="4"/><circle cx="512" cy="700" r="4"/><circle cx="526" cy="697" r="4"/></g></svg>
