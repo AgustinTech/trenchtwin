@@ -212,12 +212,14 @@ annotated points within 3 cm of a reported pipe's surface, along its run:
 | same, with the 36,000-step network | 85.25% | 89.98% | 766 | 0 |
 | same, with the pieces left on one cylinder reported as one pipe | 85.25% | 89.98% | 606 | 0 |
 | same, with the ground started from the scan's closed upper surface | 85.10% | 89.51% | 598 | 0 |
+| same, with a ring on one side of the trench moving only the ground's height | 84.71% | 89.20% | 594 | 0 |
 | 113 test captures, pipe search | 28.67% | 80.86% | 204 | 27 |
 | same, plus pipes fitted to the 9,000-step network's points (scored once) | 71.91% | 83.89% | 660 | 0 |
 | same, with the 18,000-step network and the rule as it stands (scored once) | 82.66% | 87.61% | 1,613 | 0 |
 | same, with the 36,000-step network (scored once) | 81.65% | 88.11% | 1,582 | 0 |
 | same, with the pieces left on one cylinder reported as one pipe (scored once) | 81.65% | 88.11% | 1,359 | 0 |
 | same, with the ground started from the scan's closed upper surface (scored once) | 81.79% | 88.26% | 1,359 | 0 |
+| same, with a ring on one side of the trench moving only the ground's height (scored once) | 81.67% | 88.25% | 1,360 | 0 |
 
 The held-out rows use the models trained without those captures, the test rows those trained on
 all 197. Utility labels are unchanged by these pipes. The 36,000-step network raised both figures
@@ -227,8 +229,9 @@ capture: a pipe the network marks in pieces becomes several runs. Reporting the 
 one cylinder as one pipe took the held-out captures from 766 pipes to 606 (Heating Area 1 Site 5
 part 4, two pipes side by side along the trench: 37 to 17) and the test captures from 1,582 to
 1,359, and left every capture's labels, pipe-surface and utility-part figures unchanged. Starting
-the ground from the scan's closed upper surface ([below](#ground-of-closely-framed-scans)) left
-the labels unchanged and moved the pipe-surface figures by under half a point. Earlier rules, each scored once on the
+the ground from the scan's closed upper surface ([below](#ground-of-closely-framed-scans)), and then
+moving only the ground's height where the ring around the trench saw one bank, left the labels
+unchanged and moved the pipe-surface figures by under half a point each. Earlier rules, each scored once on the
 test captures with the 3,000-step `--lidar` model: 49.70% at 78.56% precision (principal-axis fits
 only, 4 captures without a pipe) and 68.70% at 81.32% (the RANSAC fits, the first block of the
 table below). The rule was chosen on the held-out captures (pipe-surface recall / precision),
@@ -338,6 +341,7 @@ held-out captures, a median of 25.5 per capture; with the 18,000-step network an
 | **pipes and utility parts, both rounds** (kept) | **95.62%** | **90.63%** | **2 (precision)** |
 | the points the parts add, alone | 10.37% | 96.29% | |
 | pipes and utility parts, both rounds, with the ground started from the closed upper surface | 95.50% | 90.38% | 1 (precision) |
+| pipes and utility parts, both rounds, with a ring on one side of the trench moving only the ground's height | 95.52% | 90.14% | 1 (precision) |
 | **113 test captures**, reported pipes, 18,000-step network (scored once before) | 82.66% | 87.61% | |
 | pipes and utility parts, first round (scored once) | 88.56% | 88.23% | 7 (precision) |
 | the points the parts add, alone | 5.90% | 97.90% | |
@@ -345,6 +349,7 @@ held-out captures, a median of 25.5 per capture; with the 18,000-step network an
 | **pipes and utility parts, both rounds** (scored once) | **88.93%** | **88.85%** | 5 (precision) |
 | the points the parts add, alone | 7.29% | 98.00% | |
 | pipes and utility parts, both rounds, with the ground started from the closed upper surface (scored once) | 88.88% | 88.96% | 5 (precision) |
+| pipes and utility parts, both rounds, with a ring on one side of the trench moving only the ground's height (scored once) | 88.88% | 88.97% | 5 (precision) |
 
 With the 18,000-step network no held-out capture's recall or precision got worse. Without the
 median-probability rule one box in Water Area 3 Site 11 (median 0.937) lowered that capture's
@@ -406,18 +411,41 @@ Water Area captures (16–19 cm).
 | Water Area 2 (35) | 0.27% → 0.27% | 1.02% → 1.03% | 2 → 2 |
 | Water Area 3 (65) | 0.02% → 0.02% | 2.35% → 2.02% | 5 → 4 |
 
-The detector's depth changed by more than 3 cm in 37 captures: 31 deeper (Heating Area 1 Site 2 part 4
-0.18 m to 0.98 m, Site 5 part 4 0.25 m to 0.79 m) and 6 shallower. In two of those six the ground
-stayed and the floor moved (Water Area 1 Site 62, Water Area 3 Site 30). The floor level is the
-first dense layer from below, refined within 4 noise sigmas (0.31 m in Water Area 1 Site 62);
-little of that floor shows between its pipes, so the level lands on them, and it is wrong both
-ways there (0.88 m and 0.43 m deep, against about 1.1–1.3 m in its sections). In Heating
-Area 1 Site 1 the ground no longer bends through the trench: 0.67 m to 0.48 m deep, the rim
-measure 11.1% to 2.7%. On the held-out captures the cover check fails 289 pipes instead of 319;
+On the raw scans the detector's depth changed by more than 3 cm in 37 captures: 31 deeper (Heating
+Area 1 Site 2 part 4 0.18 m to 0.98 m, Site 5 part 4 0.25 m to 0.79 m) and 6 shallower; in Heating
+Area 1 Site 1 the ground no longer bends through the trench (0.67 m to 0.48 m deep, the rim measure
+11.1% to 2.7%). In two of the six the ground stayed and the detector's own floor level moved (Water
+Area 1 Site 62, Water Area 3 Site 30): that level is the first dense layer from below and lands on
+the pipes where little floor shows between them. The reported depth does not use it: the analysis
+measures the floor between the walls and refits the floor line through it, and Water Area 1 Site 62
+is reported 1.41 m deep before and after. The reported depth, computed by the analysis on its 2 cm
+voxels, moved by more than 3 cm in 33 of the 197 development captures: 29 deeper and 4 shallower,
+by 15.3 cm on average over Heating Area 1 and 0.4–3.5 cm over the Water Areas. On the held-out captures the cover check fails 289 pipes instead of 319;
 over analysis seeds 0–2 the pipe-surface recall moved by −0.34 points and the precision by +0.05
 (with the parts −0.09 and +0.14). Most of that is the fitting's sensitivity to small changes, not
 the ground: in Water Area 3 Site 31 the detected ground moved 0.4 mm and the fit found 22 pipes
 instead of 30, with 10.8% fewer annotated points on their surfaces.
+
+The shallowest of those four, Heating Area 1 Site 6 part 6 (0.58 m to 0.32 m, against about 1.1 m in
+its sections), showed a fault the closing does not reach. The scan holds the trench, 0.4 m of one
+bank and nothing beyond the other wall; the ground refit on the ring around the trench saw that bank
+only (205,468 of its points against 67), took the slope of its rounded edge and carried it over the
+opening. Such a ring cannot tell how the ground runs across the trench, so where its smaller side
+holds under 1% of its points the refit now moves the ground's height only and keeps the slopes of
+the ground that found the trench, which saw both rims. The shares have a gap there: 0–0.38% in 10
+development captures, at least 1.8% in every other. Refitting the slope along the trench as well was
+rejected (in Heating Area 1 Site 7 part 2 the ring held stray points and the ground rose 1 m along
+it), and so was a 5% share (it took in Water Area 1 Site 45, whose 1.8% side the full refit follows
+better). A synthetic trench with 0.45 m of ground beyond one wall, its edge rounding off 0.2 m, and
+0.1 m beyond the other had its ground 0.42 m under the far rim and now within 2 cm. The reported depth
+moved by more than 3 cm in 9 development captures, 8 deeper (Water Area 1 Site 05 1.56 m to 1.85 m,
+Heating Area 1 Site 3 part 1 0.22 m to 0.51 m) and Heating Area 1 Site 7 part 2 shallower (1.40 m to
+1.20 m); the 7 whose sections were plotted moved towards them. On the held-out captures the pipe-surface
+figures moved within the spread of the analysis seed (over seeds 0–2, −0.03 points of recall and
+−0.08 of precision; with the parts −0.05 and −0.08) and the cover check fails 280 pipes instead of
+289. Heating Area 1 Site 6 part 6 itself is not fixed: on the 2 cm voxels the analysis uses, the top
+of its far wall no longer counts as ground, so no part of the ground model sees that rim, and it is
+still reported 0.32 m deep.
 
 ### Classifier inside the pipe search (research)
 

@@ -11,12 +11,13 @@ its voxels' principal direction in plan. A box is halved across its longest side
 points within 3 cm of it are sure ones; a box still under that share, or whose points there have
 a median probability under :data:`_MIN_MEDIAN_PROB`, is dropped. A second round does the same
 with :data:`_ALSO` in place of :data:`_SURE` for the points neither a pipe nor a first-round box
-explains, so it only adds boxes. On the 40 held-out OpenTrench3D development captures (the
-36,000-step model trained without them) the boxes (1,821, a median of 25.5 per capture) brought
-the annotated utility points within 3 cm of a reported pipe or box from 85.25 % to 95.62 % at
-90.63 % precision, 96.3 % of the points they added being utility. The second round's 104 boxes
-added 0.33 points of that recall at the same pooled precision; no capture's recall got lower, and
-7 captures' precision got lower by at most 0.3 points (``docs/OPENTRENCH3D.md``).
+explains, so it only adds boxes. When these rules were chosen, on the 40 held-out OpenTrench3D
+development captures (the 36,000-step model trained without them) the boxes (1,821, a median of
+25.5 per capture) brought the annotated utility points within 3 cm of a reported pipe or box from
+85.25 % to 95.62 % at 90.63 % precision, 96.3 % of the points they added being utility. The second
+round's 104 boxes added 0.33 points of that recall at the same pooled precision; no capture's
+recall got lower, and 7 captures' precision got lower by at most 0.3 points
+(``docs/OPENTRENCH3D.md`` has the figures with the current analysis).
 """
 
 from __future__ import annotations

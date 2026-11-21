@@ -73,7 +73,7 @@ See [docs/BENCHMARK.md](docs/BENCHMARK.md) for current numbers on synthetic scen
 The [OpenTrench3D comparison](docs/OPENTRENCH3D.md) evaluates utility labels on annotated
 photogrammetry scans, includes a reproducible CPU segmentation baseline, and the optional learned
 utility segmentation (85.8% utility IoU on 113 held-out test captures, against 26.1% for the pipe
-search alone; the reported pipes' surfaces then cover 81.8% of the annotated utility points, and
+search alone; the reported pipes' surfaces then cover 81.7% of the annotated utility points, and
 with the utility parts 88.9%).
 
 The geometry uses a straight trench axis. A QA warning flags bends when both walls provide enough
@@ -163,7 +163,11 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   within 3 cm of the ground beside the rims; a vertical step is smoothed over a few decimetres.
   A scan that frames the trench closely (a few decimetres of ground around a wide opening, or a
   bench seen to the edge of the scan) no longer tilts that ground into the trench: on such
-  synthetic scenes it stays within 5 cm of the rims (it came out up to 0.66 m off).
+  synthetic scenes it stays within 5 cm of the rims (it came out up to 0.66 m off). Where the
+  ground around the opening was scanned beside one wall only, its height is refitted and its
+  slope across the trench kept from the rest of the scan; a scan with nothing beyond the far
+  wall can still put the ground under that rim (OpenTrench3D Heating Area 1 Site 6 part 6 is
+  reported 0.32 m deep against about 1.1 m).
 - Every measurement uses one straight axis. A trench that curves in plan is reported when
   its walls bow more than 10 cm off a straight line; its width can then be several
   centimetres off (9 cm for a 0.37 m trench bowing 57 cm over 9 m). A pipe that bends along a
@@ -202,7 +206,7 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
   10 mm depth noise, smoothing, holes and misregistered colour (42.0% for the first model; 73.7%
   under the most severe degradation, against 67.5% for a 3,000-step `--lidar` training). The
   analysis then also fits pipes to the segmented points: the reported pipes' surfaces cover
-  81.8% of the annotated utility points of the test captures instead of 28.7%, at 88.3%
+  81.7% of the annotated utility points of the test captures instead of 28.7%, at 88.3%
   precision instead of 80.9%, and every one of the 113 captures reports a pipe instead of 86.
   The points the network is sure are utility and no pipe explains (fittings, valve bodies,
   stretches no cylinder fits) are reported as utility parts, boxes: pipes and parts then cover

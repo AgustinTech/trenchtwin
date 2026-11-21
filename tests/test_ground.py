@@ -405,3 +405,25 @@ def test_a_wall_seen_along_a_short_stretch_does_not_turn_the_trench() -> None:
     assert abs(run[0]) / np.linalg.norm(run) < math.sin(math.radians(1.0))
     assert trench.width == pytest.approx(1.2, abs=0.1)
     assert trench.depth == pytest.approx(1.0, abs=0.03)
+
+
+def test_a_ring_on_one_side_of_the_trench_does_not_tilt_the_ground_across_it() -> None:
+    # Heating Area 1 Site 6 part 6: a trench 1.6 m wide and 1.1 m deep scanned with 0.45 m of
+    # ground beyond one wall, its edge rounding off 0.2 m into the trench, and 0.1 m beyond the
+    # other: the ring refit saw that one bank only, carried the slope of its edge across the
+    # opening and set the ground 0.42 m under the far rim (0.86 m deep)
+    rng = np.random.default_rng(4)
+    hw, hl, depth, strip, edge, drop = 0.8, 4.0, 1.1, 0.45, 0.25, 0.2
+    xy = rng.uniform((-hw - strip, -hl), (-hw, hl), (int(1500 * strip * 2 * hl), 2))
+    z = -drop * np.clip((xy[:, 0] + hw + edge) / edge, 0.0, 1.0)
+    parts = [
+        _box(rng, (-hw, -hl), (hw, hl), -depth),
+        np.column_stack([xy, z]),
+        _box(rng, (hw, -hl), (hw + 0.1, hl), 0.0),
+        _wall(rng, 0, -hw, (-hl, hl), (-depth, -drop)),
+        _wall(rng, 0, hw, (-hl, hl), (-depth, 0.0)),
+    ]
+    p = np.concatenate(parts)
+    trench = detect_trench(LegacyCloud(points=p + rng.normal(0.0, 0.004, p.shape)))
+    assert _level(trench, (-0.9, 0.0, 0.9), np.linspace(-3.5, 3.5, 15)) < 0.05
+    assert trench.depth == pytest.approx(depth, abs=0.05)

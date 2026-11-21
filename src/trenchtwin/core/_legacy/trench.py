@@ -26,8 +26,10 @@ Pipeline:
 5. **Final ground / floor**: the ground is refitted on a ring around the trench
    (:func:`~trenchtwin.core._ground.fit_ground`: a plane, plus the smooth field where the ground
    departs from that plane) and evaluated at the trench centre (the spread about it is the ground
-   sigma; the spread about local planes on the ring is the scan noise); the floor is estimated in 0.5 m slices along the axis and a robust line is
-   fitted through them (``floor_z`` and the centre line at floor level).
+   sigma; the spread about local planes on the ring is the scan noise). A ring with ground on one
+   side of the trench only moves the ground's height and keeps its slopes. The floor is estimated
+   in 0.5 m slices along the axis and a robust line is fitted through them (``floor_z`` and the
+   centre line at floor level).
 6. **Mask**: points inside the footprint (inset by the wall noise so the walls are excluded), below
    the ground and not below the floor.
 
@@ -61,6 +63,9 @@ _CENTRE_LINE_STEP_M = 0.1
 #: below the ground (or the noise threshold if more)
 _BLOB_DEPTH_FRACTION = 0.25
 _GROUND_RING_M = 4.0  # ground used for the final plane refit: this far from the trench rim
+#: A ring whose other side holds under this share of its ground points saw one bank only: it
+#: cannot tell how the ground runs across the trench, so the refit moves the ground's height alone.
+_MIN_RING_SIDE = 0.01
 _NOISE_CELL_POINTS = 30  # points per cell (on average) of the local planes of the noise estimate
 _NOISE_CELL_M = (0.15, 0.5)  # their side (m), clipped to this range
 _MIN_NOISE_CELL_POINTS = 8
@@ -133,6 +138,15 @@ def _local_sigma(p: np.ndarray) -> float:
 def _ground_height(p: np.ndarray, ground: GroundSurface) -> np.ndarray:
     """Height of the ground at each point's (x, y)."""
     return ground.z_at(p[:, 0], p[:, 1])
+
+
+def _shifted(ground: GroundSurface, g: np.ndarray) -> tuple[GroundSurface, float]:
+    """The plane of ``ground`` moved to the mean height of the ground points ``g`` about it, and
+    the robust spread of ``g`` about the moved plane."""
+    plane = GroundSurface(
+        ground.a, ground.b, ground.c + float(np.mean(g[:, 2] - ground.plane_z(g[:, 0], g[:, 1])))
+    )
+    return plane, max(_mad_sigma(g[:, 2] - plane.plane_z(g[:, 0], g[:, 1])), 1e-4)
 
 
 def _robust_line(x: np.ndarray, y: np.ndarray) -> tuple[float, float, float]:
@@ -384,7 +398,14 @@ def _detect_trench(cloud: PointCloud, *, planar: bool) -> Trench:
         sel = ring & (np.abs(res) < thr_g)
         if int(sel.sum()) < 200:
             break
-        refit, refit_sigma = fit_ground(p, sel, planar=planar)
+        side = v_all[sel] > 0
+        if min(int(side.sum()), int((~side).sum())) < _MIN_RING_SIDE * int(sel.sum()):
+            # one bank cannot tell how the ground runs across the trench (the rounded edge of a
+            # strip of it, carried over the opening, set it under the far rim): keep the slopes
+            # of the ground fitted over the whole scan
+            refit, refit_sigma = _shifted(ground, p[sel])
+        else:
+            refit, refit_sigma = fit_ground(p, sel, planar=planar)
         if planar and float(refit.z_at(*origin_xy)) - floor0 < _MIN_TRENCH_DEPTH_M:
             # a plane through a ring beside one wall only can tilt under the depression it was
             # fitted around; this is the last attempt, so the plane that found it is kept
