@@ -72,7 +72,7 @@ ignore = ["RUF001", "RUF002", "RUF003"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["B018"]
-"src/trenchtwin/core/_legacy/**" = ["E501"]
+"src/trenchtwin/core/_detection/**" = ["E501"]
 
 [tool.mypy]
 python_version = "3.11"
@@ -89,7 +89,7 @@ module = ["laspy.*", "pyproj.*", "scipy.*", "lazrs.*", "reportlab.*", "torch.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["trenchtwin.core._legacy.*"]
+module = ["trenchtwin.core._detection.*"]
 ignore_errors = true
 
 [tool.coverage.run]

@@ -12,12 +12,12 @@ import pytest
 from scene_builder import shaped_trench
 from trenchtwin.config import AnalysisConfig
 from trenchtwin.core import analyze
+from trenchtwin.core._detection import trench as trench_module
+from trenchtwin.core._detection.models import PointCloud as LegacyCloud
+from trenchtwin.core._detection.models import Trench
+from trenchtwin.core._detection.trench import _detect_trench, detect_trench
 from trenchtwin.core._geometry import GroundModel
 from trenchtwin.core._ground import GroundSurface, envelope_ground, fit_ground
-from trenchtwin.core._legacy import trench as trench_module
-from trenchtwin.core._legacy.models import PointCloud as LegacyCloud
-from trenchtwin.core._legacy.models import Trench
-from trenchtwin.core._legacy.trench import _detect_trench, detect_trench
 from trenchtwin.model import Plane, TrenchFrame
 
 Ground = Callable[[np.ndarray, np.ndarray], np.ndarray]

@@ -9,8 +9,8 @@ from numpy.typing import NDArray
 from scipy.spatial import cKDTree
 
 from ._bend import _upper_ground
-from ._legacy.models import Pipe
-from ._legacy.pipes import _refine_cylinder
+from ._detection.models import Pipe
+from ._detection.pipes import _refine_cylinder
 from ._pipeline import _voxel_downsample
 
 _VOXEL_M = 0.02

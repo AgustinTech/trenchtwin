@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from trenchtwin.core._legacy.models import Pipe as LegacyPipe
+from trenchtwin.core._detection.models import Pipe as LegacyPipe
 from trenchtwin.core._segpipes import _fit_groups, _near, segmented_pipes
 
 

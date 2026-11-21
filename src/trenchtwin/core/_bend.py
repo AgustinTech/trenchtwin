@@ -9,10 +9,10 @@ from scipy.stats import theilslopes
 
 from trenchtwin.config import AnalysisConfig
 
+from ._detection.models import Pipe, PointCloud, Trench
+from ._detection.pipes import detect_pipes
 from ._floor import find_floor
 from ._ground import GroundSurface, envelope_ground
-from ._legacy.models import Pipe, PointCloud, Trench
-from ._legacy.pipes import detect_pipes
 
 _LEG_SEARCH_HALF_WIDTH_M = 1.10
 _ELBOW_MARGIN_M = 0.32

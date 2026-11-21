@@ -12,6 +12,11 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from trenchtwin.config import AnalysisConfig, QAConfig
+from trenchtwin.core._detection.models import Pipe as LegacyPipe
+from trenchtwin.core._detection.models import PointCloud as LegacyCloud
+from trenchtwin.core._detection.models import Trench as LegacyTrench
+from trenchtwin.core._detection.pipes import detect_pipes
+from trenchtwin.core._detection.trench import detect_trench
 from trenchtwin.core._geometry import (
     FloorModel,
     FloorStep,
@@ -26,11 +31,6 @@ from trenchtwin.core._geometry import (
     robust_line,
 )
 from trenchtwin.core._ground import GroundSurface
-from trenchtwin.core._legacy.models import Pipe as LegacyPipe
-from trenchtwin.core._legacy.models import PointCloud as LegacyCloud
-from trenchtwin.core._legacy.models import Trench as LegacyTrench
-from trenchtwin.core._legacy.pipes import detect_pipes
-from trenchtwin.core._legacy.trench import detect_trench
 from trenchtwin.model import (
     Analysis,
     CloudSummary,

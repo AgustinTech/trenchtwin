@@ -32,8 +32,13 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
-from trenchtwin.core._legacy.models import Pipe as LegacyPipe
-from trenchtwin.core._legacy.pipes import _GATE_SCHEDULE, _make_pipe, _refine_cylinder, _residuals
+from trenchtwin.core._detection.models import Pipe as LegacyPipe
+from trenchtwin.core._detection.pipes import (
+    _GATE_SCHEDULE,
+    _make_pipe,
+    _refine_cylinder,
+    _residuals,
+)
 
 #: Marked voxels this close belong to one group (2 cm voxels: a gap of one missing voxel).
 _LINK_M = 0.045

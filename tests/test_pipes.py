@@ -8,8 +8,8 @@ import pytest
 
 from scene_builder import shaped_trench
 from trenchtwin.core import analyze
-from trenchtwin.core._legacy.models import PointCloud, Trench
-from trenchtwin.core._legacy.pipes import (
+from trenchtwin.core._detection.models import PointCloud, Trench
+from trenchtwin.core._detection.pipes import (
     _floor_layer,
     _grow_piece,
     _Limits,
@@ -565,7 +565,7 @@ def test_a_cylinder_that_encloses_observed_material_is_not_a_pipe(
 ) -> None:
     # A pipe is a hollow shell to the scanner. Large cylinders fitted to earth banks in real
     # scans enclosed 5-34 % of their shell count in points (OpenTrench3D Water Areas 1 and 4).
-    from trenchtwin.core._legacy.models import Pipe
+    from trenchtwin.core._detection.models import Pipe
     from trenchtwin.core._pipeline import _encloses_material
 
     radius, n = 0.3, 6000
@@ -590,7 +590,7 @@ def test_a_pipe_surface_just_inside_its_fit_is_not_material_inside_it() -> None:
     # second half of the run its surface lay about 6 cm inside the straight fit (a gentle bend),
     # 8.6 % of the shell count, all of it annotated pipe. Material fills a cylinder fitted to an
     # earth bank through its middle; a pipe's own surface stays near its fitted surface.
-    from trenchtwin.core._legacy.models import Pipe
+    from trenchtwin.core._detection.models import Pipe
     from trenchtwin.core._pipeline import _encloses_material
 
     radius, n = 0.181, 6000
@@ -613,7 +613,7 @@ def test_a_cylinder_fitted_to_the_crown_of_a_larger_object_is_not_a_pipe() -> No
     # crown: 89 % of the cylinder's surface count lay within 30 deg of its top, and the object's
     # flanks crossed its core (7.2 % of that count, nearly all between the core edge and half the
     # radius). Seen by its crown alone, the cylinder does not show its size.
-    from trenchtwin.core._legacy.models import Pipe
+    from trenchtwin.core._detection.models import Pipe
     from trenchtwin.core._pipeline import _encloses_material
 
     radius, n, inside = 0.179, 1400, 100

@@ -17,10 +17,10 @@ import pytest
 from scene_builder import shaped_trench
 from trenchtwin.config import AnalysisConfig
 from trenchtwin.core import _pipeline, analyze
-from trenchtwin.core._legacy.models import PointCloud as LegacyCloud
-from trenchtwin.core._legacy.models import Trench as LegacyTrench
-from trenchtwin.core._legacy.pipes import _coverage_ok
-from trenchtwin.core._legacy.trench import detect_trench
+from trenchtwin.core._detection.models import PointCloud as LegacyCloud
+from trenchtwin.core._detection.models import Trench as LegacyTrench
+from trenchtwin.core._detection.pipes import _coverage_ok
+from trenchtwin.core._detection.trench import detect_trench
 
 
 def _warned(an, text: str) -> bool:
