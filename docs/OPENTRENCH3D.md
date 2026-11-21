@@ -294,16 +294,22 @@ the JSON, GeoJSON (footprint polygons), DXF (`TT_PARTS`, and `TT_3D_PARTS` boxes
 HTML reports and the viewer. Scored as annotated utility points within 3 cm of a reported pipe's
 surface or of a box (1,430 boxes over the 40 held-out captures, a median of 16.5 per capture):
 
-| Held-out development captures (40) | Recall | Precision | Captures worse |
+| Captures | Recall | Precision | Captures worse |
 |---|---:|---:|---:|
-| reported pipes (rule above) | 84.67% | 88.63% | |
+| **40 held-out development captures**, reported pipes (rule above) | 84.67% | 88.63% | |
 | **pipes and utility parts** (kept) | **93.56%** | **89.48%** | **0** |
 | the points the parts add, alone | 8.89% | 98.47% | |
+| **113 test captures**, reported pipes (scored once before) | 82.66% | 87.61% | |
+| pipes and utility parts (scored once) | 88.56% | 88.23% | 7 (precision) |
+| the points the parts add, alone | 5.90% | 97.90% | |
 
-No capture's recall or precision got worse. Without the median-probability rule one box in Water
-Area 3 Site 11 (median 0.937) lowered that capture's precision; the rule removed it. Rejected on
-the same captures: a minimum-area rectangle in plan instead of the principal direction (recall
-+0.03 points, 22 captures worse).
+On the held-out captures no capture's recall or precision got worse. Without the
+median-probability rule one box in Water Area 3 Site 11 (median 0.937) lowered that capture's
+precision; the rule removed it. Rejected on the held-out captures: a minimum-area rectangle in plan
+instead of the principal direction (recall +0.03 points, 22 captures worse). On the test captures
+(1,610 boxes, a median of 12 per capture, rule and model fixed before scoring) the parts lowered
+the precision of 7 of the 113 captures, by 0.09 to 0.70 points (Water Area 4 Site 33 the most);
+recall cannot drop.
 
 ### Classifier inside the pipe search (research)
 
