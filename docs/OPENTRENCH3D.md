@@ -192,7 +192,12 @@ carried-on piece and overlaps no other pipe; and its run is carried on in 0.1 m 
 surface fill 4 of 12 sectors of 30° with 2 voxels each. Fits at the trench rim (as for the
 search) are dropped only on fewer than 500 voxels, judged before they are cut into pieces. A pipe
 of the search is kept only where the network marks at least half of the points within 3 cm of
-its surface along its run. The pipe-surface figures count
+its surface along its run. The rule that a crossing fit needs 1.5 times the marked voxels also
+drops real branches: in Water Area 3 Site 51 the fit finds a riser first (26 mm radius, 1.5 m),
+and the pipe it meets (85 mm, 1.1 m) crosses it with fewer marked voxels, so that pipe is
+reported only at analysis seeds where the search finds it. Letting pipes that cross at more than 45° both stay raised the held-out pipe-surface
+recall to 87.97% at 89.27% precision, but the points it added were 30.4% utility (wide cylinders
+across several pipes), and more than 70° gave 29.3%; it was rejected. The pipe-surface figures count
 annotated points within 3 cm of a reported pipe's surface, along its run:
 
 | Captures | Pipe-surface recall | Pipe-surface precision | Pipes | Captures without a pipe |
