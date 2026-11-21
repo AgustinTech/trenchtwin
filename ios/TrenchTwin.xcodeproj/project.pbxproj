@@ -23,6 +23,7 @@
 /* Begin PBXFileReference section */
 		E6FC57C251E9E1BEC1D3C0D2 /* TrenchTwin.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = TrenchTwin.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B7480EC88B7F22D0A4757273 /* TrenchTwinTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = TrenchTwinTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1C0F16E2B7D4E9F00A1B2C3 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -62,6 +63,7 @@
 			children = (
 				3A2A88DEEFF3D1D23E496597 /* TrenchTwin */,
 				8B7A6DECC0651D269EA794C7 /* TrenchTwinTests */,
+				A1C0F16E2B7D4E9F00A1B2C4 /* Config */,
 				FBDC4F23F93125BBEEAE800C /* Products */,
 			);
 			sourceTree = "<group>";
@@ -73,6 +75,14 @@
 				B7480EC88B7F22D0A4757273 /* TrenchTwinTests.xctest */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		A1C0F16E2B7D4E9F00A1B2C4 /* Config */ = {
+			isa = PBXGroup;
+			children = (
+				A1C0F16E2B7D4E9F00A1B2C3 /* Signing.xcconfig */,
+			);
+			path = Config;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -212,6 +222,7 @@
 /* Begin XCBuildConfiguration section */
 		CEC25DBC9F463CC1CC34CC84 /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1C0F16E2B7D4E9F00A1B2C3 /* Signing.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
@@ -238,6 +249,7 @@
 		};
 		8456983ABBF079E76AB41CC8 /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = A1C0F16E2B7D4E9F00A1B2C3 /* Signing.xcconfig */;
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
@@ -267,7 +279,6 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Config/Info.plist;
@@ -300,7 +311,6 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Config/Info.plist;
@@ -332,7 +342,6 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = io.trenchtwin.TrenchTwinTests;
@@ -352,7 +361,6 @@
 				BUNDLE_LOADER = "$(TEST_HOST)";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 0.1;
 				PRODUCT_BUNDLE_IDENTIFIER = io.trenchtwin.TrenchTwinTests;
