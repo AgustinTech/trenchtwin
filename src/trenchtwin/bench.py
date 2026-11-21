@@ -136,7 +136,7 @@ SCENES = [
     },
 ]
 
-# Tolerances (from CLAUDE.md quality bar)
+# Tolerances of the accuracy bar
 TOL_LENGTH_M = 0.10
 TOL_DEPTH_M = 0.05
 TOL_WIDTH_M = 0.05

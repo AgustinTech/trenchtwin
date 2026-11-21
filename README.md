@@ -222,7 +222,6 @@ Accuracy has been measured on synthetic scenes only, not yet on real phone scans
 | [docs/GEOREFERENCING.md](docs/GEOREFERENCING.md) | Control-point georeferencing and its residual checks |
 | [docs/viewer.md](docs/viewer.md) | The 3D web viewer |
 | [docs/examples/](docs/examples/) | Example input files (control points) |
-| [CLAUDE.md](CLAUDE.md) | Code layout and the quality bar for contributors |
 
 ## Requirements
 

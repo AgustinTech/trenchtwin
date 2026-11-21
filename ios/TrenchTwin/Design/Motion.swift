@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Motion tokens (see .claude/skills/motion-system). Anything that moves in space uses a
+/// Motion tokens. Anything that moves in space uses a
 /// spring, so a new gesture or state change takes over from the current velocity. Cubic
 /// curves are kept for opacity and colour only. Under Reduce Motion every token becomes a
 /// short cross-fade; progress indicators keep animating.

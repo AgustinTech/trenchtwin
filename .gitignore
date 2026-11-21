@@ -35,7 +35,6 @@ data/
 *.e57
 
 # Claude Code agent worktrees
-.claude/worktrees/
 
 # Editors / OS
 .idea/
@@ -46,7 +45,6 @@ Thumbs.db
 # Added by code-review-graph
 .code-review-graph/
 .token-optimizer-cache/
-.claude/settings.local.json
 graphify-out/
 .code-review-graph/
 
@@ -56,3 +54,12 @@ DerivedData/
 .build/
 .swiftpm/
 *.xcresult
+
+# Local tooling and personal signing, not part of the project
+.agents/
+.claude/
+AGENTS.md
+CLAUDE.md
+skills-lock.json
+.graphifyrc
+ios/Config/Signing.local.xcconfig
