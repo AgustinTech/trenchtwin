@@ -18,10 +18,12 @@ most half a metre and replaced by them when a piece fitted again to the marked p
 fits them better: a sagging or bending pipe or cable is no straight cylinder over its run.
 Each pipe is then followed past its ends, a piece at a time, while the marked points there
 form a pipe that carries it on and that no other pipe explains, and its run is carried on over
-the marked points on its surface that still see it around."""
+the marked points on its surface that still see it around. The pieces that were not fitted again
+and still continue one another on one cylinder are then reported as one pipe."""
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Callable
 
@@ -95,6 +97,8 @@ _JOIN_M = 0.05
 _EXTEND_STEP_M = 0.1
 _EXTEND_STEPS = 5
 _EXTEND_SECTORS = 4
+#: pipes whose radii and axes differ by less than this lie on the same cylinder (see :func:`_join`)
+_SAME_M = 1e-6
 #: A run this short needs this many points: on the OpenTrench3D development captures used to
 #: train the network, short runs on few points were most of the fits away from annotated pipes.
 _SHORT_RUN_M = 0.4
@@ -360,6 +364,7 @@ def segmented_pipes(
         _fit_pieces(points, normals, r_bounds, min_points, rng, pool, alive)
         _grow(points, normals, r_bounds, min_points, rng, pool, alive)
         _extend(points, pool, alive)
+        _join(pool, alive)
     added = [p for p, a in zip(pool[len(found) :], alive[len(found) :], strict=True) if a]
     return added, [i for i in range(len(found)) if not alive[i]]
 
@@ -593,6 +598,40 @@ def _extend(points: np.ndarray, pool: list[LegacyPipe], alive: list[bool]) -> No
             alive[i] = False
             pool.append(_piece(pipe, start + lo * axis, start + hi * axis))
             alive.append(True)
+
+
+def _join(pool: list[LegacyPipe], alive: list[bool]) -> None:
+    """Replace the pipes of ``pool`` that continue one another on the same cylinder (the
+    pieces of a pipe that were not fitted again, see :func:`_fit_pieces`) by one pipe each:
+    the surface they cover is the same."""
+    joined = True
+    while joined:
+        joined = False
+        for i, j in itertools.combinations(range(len(pool)), 2):
+            if alive[i] and alive[j] and (run := _continued(pool[i], pool[j])) is not None:
+                alive[i] = alive[j] = False
+                pool.append(run)
+                alive.append(True)
+                joined = True
+                break
+
+
+def _continued(a: LegacyPipe, b: LegacyPipe) -> LegacyPipe | None:
+    """``a`` carried on over ``b`` when ``b`` lies on the cylinder of ``a`` and their runs
+    touch or overlap; ``None`` otherwise."""
+    start = np.asarray(a.start, dtype=np.float64)
+    run = np.asarray(a.end, dtype=np.float64) - start
+    length = float(np.linalg.norm(run))
+    axis = run / length
+    ends = np.array([b.start, b.end], dtype=np.float64) - start
+    u = ends @ axis
+    off = float(np.max(np.linalg.norm(ends - np.outer(u, axis), axis=1)))
+    lo, hi = float(np.min(u)), float(np.max(u))
+    if abs(a.radius - b.radius) > _SAME_M or off > _SAME_M:
+        return None
+    if lo > length + _SAME_M or hi < -_SAME_M:
+        return None
+    return _piece(a, start + min(0.0, lo) * axis, start + max(length, hi) * axis)
 
 
 def _seen(along: np.ndarray, sector: np.ndarray, lo: float, hi: float) -> bool:

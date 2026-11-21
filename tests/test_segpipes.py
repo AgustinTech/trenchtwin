@@ -141,6 +141,27 @@ def test_a_sagging_pipe_is_followed_piece_by_piece() -> None:
     assert on.mean() > 0.9
 
 
+def test_the_pieces_left_on_one_cylinder_are_reported_as_one_pipe() -> None:
+    pts = _arc(0.0, 0.08, 3.0, seed=12)
+    pts[pts[:, 0] > 2.5, 2] -= 0.03  # only the last half metre is fitted again, 3 cm lower
+    chord = LegacyPipe(
+        axis_point=np.array([1.5, 0.0, 0.5]),
+        direction=np.array([1.0, 0.0, 0.0]),
+        radius=0.08,
+        start=np.array([0.0, 0.0, 0.5]),
+        end=np.array([3.0, 0.0, 0.5]),
+    )
+    pipes, replaced = segmented_pipes(pts, [chord], 0.005, 40, (0.02, 0.8))
+    assert replaced == [0]
+    assert len(pipes) == 2
+    straight = min(pipes, key=lambda p: abs(p.start[2] - 0.5) + abs(p.end[2] - 0.5))
+    np.testing.assert_allclose(sorted([straight.start[0], straight.end[0]]), [0.0, 2.5], atol=1e-9)
+    on = np.zeros(len(pts), dtype=bool)
+    for pipe in pipes:
+        on |= _near(pipe, pts, 0.02)
+    assert on.mean() > 0.99
+
+
 def test_a_pipe_runs_on_over_its_marked_surface_but_not_over_a_flat_patch() -> None:
     found = LegacyPipe(  # the first 2 m of the run
         axis_point=np.array([1.0, 0.0, 0.5]),

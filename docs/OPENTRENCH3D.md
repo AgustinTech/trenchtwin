@@ -189,7 +189,9 @@ sagging or bending pipe or cable is no straight cylinder over its run); it is fo
 each end, 0.5 m at a time, while the marked voxels there form a pipe that passes inside that
 carried-on piece and overlaps no other pipe; and its run is carried on in 0.1 m steps, at most
 0.5 m past each end and not into another pipe, while the marked voxels within 1 cm of its
-surface fill 4 of 12 sectors of 30° with 2 voxels each. Fits at the trench rim (as for the
+surface fill 4 of 12 sectors of 30° with 2 voxels each. Last, the pieces that were not fitted
+again and still continue one another on the same cylinder are reported as one pipe: they cover
+the same surface. Fits at the trench rim (as for the
 search) are dropped only on fewer than 500 voxels, judged before they are cut into pieces. A pipe
 of the search is kept only where the network marks at least half of the points within 3 cm of
 its surface along its run. The rule that a crossing fit needs 1.5 times the marked voxels also
@@ -208,16 +210,21 @@ annotated points within 3 cm of a reported pipe's surface, along its run:
 | same, fitted in pieces, followed and carried on past their ends | 80.70% | 86.70% | 708 | 0 |
 | same, with the 18,000-step network, the voxels no pipe explains fitted again and the search's pipes the network does not mark dropped | 84.67% | 88.63% | 778 | 0 |
 | same, with the 36,000-step network | 85.25% | 89.98% | 766 | 0 |
+| same, with the pieces left on one cylinder reported as one pipe | 85.25% | 89.98% | 606 | 0 |
 | 113 test captures, pipe search | 28.67% | 80.86% | 204 | 27 |
 | same, plus pipes fitted to the 9,000-step network's points (scored once) | 71.91% | 83.89% | 660 | 0 |
 | same, with the 18,000-step network and the rule as it stands (scored once) | 82.66% | 87.61% | 1,613 | 0 |
 | same, with the 36,000-step network (scored once) | 81.65% | 88.11% | 1,582 | 0 |
+| same, with the pieces left on one cylinder reported as one pipe (scored once) | 81.65% | 88.11% | 1,359 | 0 |
 
 The held-out rows use the models trained without those captures, the test rows those trained on
 all 197. Utility labels are unchanged by these pipes. The 36,000-step network raised both figures
 on the held-out captures but lowered the test captures' pipe-surface recall by 1.0 point (precision
 +0.5); with the utility parts both figures rose there too (below). More pipes are reported per
-capture: a pipe the network marks in pieces becomes several runs. Earlier rules, each scored once on the
+capture: a pipe the network marks in pieces becomes several runs. Reporting the pieces left on
+one cylinder as one pipe took the held-out captures from 766 pipes to 606 (Heating Area 1 Site 5
+part 4, two pipes side by side along the trench: 37 to 17) and the test captures from 1,582 to
+1,359, and left every capture's labels, pipe-surface and utility-part figures unchanged. Earlier rules, each scored once on the
 test captures with the 3,000-step `--lidar` model: 49.70% at 78.56% precision (principal-axis fits
 only, 4 captures without a pipe) and 68.70% at 81.32% (the RANSAC fits, the first block of the
 table below). The rule was chosen on the held-out captures (pipe-surface recall / precision),
