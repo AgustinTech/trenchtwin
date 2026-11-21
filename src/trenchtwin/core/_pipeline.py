@@ -12,9 +12,9 @@ import numpy as np
 from scipy.spatial import cKDTree
 
 from trenchtwin.config import AnalysisConfig, QAConfig
-from trenchtwin.core._detection.models import Pipe as LegacyPipe
-from trenchtwin.core._detection.models import PointCloud as LegacyCloud
-from trenchtwin.core._detection.models import Trench as LegacyTrench
+from trenchtwin.core._detection.models import Pipe as DetectedPipe
+from trenchtwin.core._detection.models import PointCloud as DetectionCloud
+from trenchtwin.core._detection.models import Trench as DetectedTrench
 from trenchtwin.core._detection.pipes import detect_pipes
 from trenchtwin.core._detection.trench import detect_trench
 from trenchtwin.core._geometry import (
@@ -340,7 +340,7 @@ def _detect_frame(xyz: np.ndarray) -> _Detection:
     warnings, so a ground that rises and falls around the trench is not taken for a noisy scan.
     """
     try:
-        trench = detect_trench(LegacyCloud(points=xyz))
+        trench = detect_trench(DetectionCloud(points=xyz))
     except ValueError as exc:
         raise AnalysisError(str(exc)) from exc
     if trench.ground_plane is None or trench.ground_surface is None:  # pragma: no cover
@@ -697,7 +697,7 @@ def _covered_opening(
     return len(np.unique(cells[near], axis=0)) / len(np.unique(cells, axis=0))
 
 
-def _encloses_material(pipe: LegacyPipe, xyz: np.ndarray, noise: float) -> bool:
+def _encloses_material(pipe: DetectedPipe, xyz: np.ndarray, noise: float) -> bool:
     """Whether observed points fill a fitted cylinder along its visible run.
 
     Seen from outside, a pipe is a hollow shell. On OpenTrench3D scans, large cylinders fitted
@@ -744,7 +744,7 @@ def _encloses_material(pipe: LegacyPipe, xyz: np.ndarray, noise: float) -> bool:
 
 
 def _utilities_from_pipes(
-    pipes: list[LegacyPipe], frame: TrenchFrame, length: float, ground: GroundSurface
+    pipes: list[DetectedPipe], frame: TrenchFrame, length: float, ground: GroundSurface
 ) -> list[Utility]:
     """Utilities from fitted cylinders; cover is measured to the ground above each pipe."""
     utilities = []
@@ -842,7 +842,7 @@ def _detect_utilities(
     )
     fall = shape.cross * np.asarray(frame.v, dtype=np.float64)[:2]
 
-    legacy_trench = LegacyTrench(
+    detected_trench = DetectedTrench(
         ground_z=ground_z_centre,
         floor_z=floor_z,
         width=float(left.a - right.a),
@@ -853,8 +853,8 @@ def _detect_utilities(
         floor_cross=(float(fall[0]), float(fall[1])),
     )
     pipes = detect_pipes(
-        LegacyCloud(points=xyz),
-        legacy_trench,
+        DetectionCloud(points=xyz),
+        detected_trench,
         min_inliers=config.utility_min_points,
         radius_range=(config.utility_min_radius, config.utility_max_radius),
         seed=config.seed,
@@ -891,7 +891,7 @@ def _detect_utilities(
 
 
 def _at_the_rim(
-    pipe: LegacyPipe, frame: TrenchFrame, left: WallLine, right: WallLine, ground: GroundSurface
+    pipe: DetectedPipe, frame: TrenchFrame, left: WallLine, right: WallLine, ground: GroundSurface
 ) -> bool:
     """True for a cylinder fitted to the rim of the trench rather than to a pipe: its crown less
     than :data:`_RIM_COVER` below the ground and its surface less than :data:`_RIM_GAP` from a
@@ -911,14 +911,14 @@ def _crossing_pipes(
     xyz: np.ndarray,
     suv: np.ndarray,
     in_trench: np.ndarray,
-    along: list[LegacyPipe],
+    along: list[DetectedPipe],
     det: _Detection,
     left: WallLine,
     right: WallLine,
     config: AnalysisConfig,
     shape: _FloorShape,
     axis_deg: float = 90.0,
-) -> list[LegacyPipe]:
+) -> list[DetectedPipe]:
     """Pipes crossing the trench in plan, such as an existing utility that spans the
     excavation: at 55-90 deg with the search axis across the trench (``axis_deg`` 90), at
     35-55 deg with it at 45 deg either side of the trench axis.
@@ -988,7 +988,7 @@ def _crossing_pipes(
     line_xy = centre_line[-1, :2] - centre_line[0, :2]
     line_xy /= np.linalg.norm(line_xy)
     fall = grad - (grad @ line_xy) * line_xy
-    trench = LegacyTrench(
+    trench = DetectedTrench(
         ground_z=det.ground_z_centre,
         floor_z=det.floor_z,
         width=det.length * sin_t + width * abs(cos_t),
@@ -1000,7 +1000,7 @@ def _crossing_pipes(
     )
     lo, hi = (_CROSSING_MIN_DEG, 90.0) if axis_deg == 90.0 else _DIAGONAL_ANGLES
     found = detect_pipes(
-        LegacyCloud(points=xyz),
+        DetectionCloud(points=xyz),
         trench,
         min_inliers=config.utility_min_points,
         radius_range=(config.utility_min_radius, config.utility_max_radius),
@@ -1009,7 +1009,7 @@ def _crossing_pipes(
         noise=det.noise,
         strict_support=True,
     )
-    kept: list[LegacyPipe] = []
+    kept: list[DetectedPipe] = []
     for crossing in found:
         angle = math.degrees(math.acos(min(abs(float(crossing.direction @ frame.u)), 1.0)))
         if not lo <= angle <= hi:
@@ -1036,7 +1036,7 @@ def _crossing_pipes(
     return kept
 
 
-def _crowded(pipe: LegacyPipe, xyz: np.ndarray, noise: float) -> bool:
+def _crowded(pipe: DetectedPipe, xyz: np.ndarray, noise: float) -> bool:
     """Whether points crowd the space just above a fitted run, beside its surface.
 
     Beside a pipe there is air. Beside a piece of a larger object fitted at the wrong angle
@@ -1065,7 +1065,7 @@ def _crowded(pipe: LegacyPipe, xyz: np.ndarray, noise: float) -> bool:
     return halo > _CROSSING_MAX_HALO * max(shell, 1)
 
 
-def _near_axis(pipe: LegacyPipe, xyz: np.ndarray, reach: float) -> np.ndarray:
+def _near_axis(pipe: DetectedPipe, xyz: np.ndarray, reach: float) -> np.ndarray:
     """(N,) bool: points within ``reach`` of the axis of ``pipe`` along its run."""
     start, end = np.asarray(pipe.start, dtype=np.float64), np.asarray(pipe.end, dtype=np.float64)
     run = end - start
@@ -1083,7 +1083,7 @@ def _near_axis(pipe: LegacyPipe, xyz: np.ndarray, reach: float) -> np.ndarray:
     return near
 
 
-def _interpenetrate(a: LegacyPipe, b: LegacyPipe, noise: float) -> bool:
+def _interpenetrate(a: DetectedPipe, b: DetectedPipe, noise: float) -> bool:
     """Whether two fitted runs pass through each other by more than the scan noise."""
     a0, b0 = np.asarray(a.start, dtype=np.float64), np.asarray(b.start, dtype=np.float64)
     gap = _segment_distance(a0, np.asarray(a.end) - a0, b0, np.asarray(b.end) - b0)
@@ -1694,7 +1694,7 @@ def _segmented_utilities(
     from trenchtwin.core._segpipes import segmented_pipes
 
     found = [
-        LegacyPipe(
+        DetectedPipe(
             axis_point=u.axis_point,
             direction=u.direction,
             radius=u.radius,

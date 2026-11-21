@@ -32,7 +32,7 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
 
-from trenchtwin.core._detection.models import Pipe as LegacyPipe
+from trenchtwin.core._detection.models import Pipe as DetectedPipe
 from trenchtwin.core._detection.pipes import (
     _GATE_SCHEDULE,
     _make_pipe,
@@ -154,7 +154,7 @@ def _gate(
     frame: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray],
     tol: float,
     min_points: int,
-) -> tuple[LegacyPipe | None, np.ndarray]:
+) -> tuple[DetectedPipe | None, np.ndarray]:
     """The pipe of cylinder ``x`` in ``frame`` if it looks like one, and its inliers (the largest
     run of them along the axis)."""
     centre, axis, lateral, up = frame
@@ -190,7 +190,7 @@ def _gate(
 
 def _fit(
     points: np.ndarray, tol: float, r_bounds: tuple[float, float], min_points: int
-) -> tuple[LegacyPipe | None, np.ndarray]:
+) -> tuple[DetectedPipe | None, np.ndarray]:
     """The cylinder along the principal axis of ``points``: its pipe (None if it is no pipe) and
     inlier mask."""
     frame = _frame(points)
@@ -227,7 +227,7 @@ def _ransac_fit(
     r_bounds: tuple[float, float],
     min_points: int,
     rng: np.random.Generator,
-) -> tuple[LegacyPipe | None, np.ndarray] | None:
+) -> tuple[DetectedPipe | None, np.ndarray] | None:
     """The best supported two-point cylinder hypothesis, refined: its pipe (None if it is no
     pipe) and inlier mask; None when no hypothesis has ``min_points`` supporting points."""
     n = len(points)
@@ -278,7 +278,7 @@ def _ransac_fit(
     return _gate(x, points, frame, tol, min_points)
 
 
-def _overlaps(pipe: LegacyPipe, others: list[LegacyPipe]) -> bool:
+def _overlaps(pipe: DetectedPipe, others: list[DetectedPipe]) -> bool:
     """True when ``pipe``'s axis passes inside another pipe (closer than the two radii, within
     the other's run: a pipe that continues where another ends does not overlap it)."""
     start, end = np.asarray(pipe.start), np.asarray(pipe.end)
@@ -293,7 +293,7 @@ def _overlaps(pipe: LegacyPipe, others: list[LegacyPipe]) -> bool:
     return False
 
 
-def _near(pipe: LegacyPipe, points: np.ndarray, tol: float) -> np.ndarray:
+def _near(pipe: DetectedPipe, points: np.ndarray, tol: float) -> np.ndarray:
     """Mask of the points within ``tol`` of ``pipe``'s surface, along its run."""
     start, end = np.asarray(pipe.start), np.asarray(pipe.end)
     run = end - start
@@ -303,19 +303,19 @@ def _near(pipe: LegacyPipe, points: np.ndarray, tol: float) -> np.ndarray:
     return near
 
 
-def _support(pipe: LegacyPipe, points: np.ndarray, tol: float) -> int:
+def _support(pipe: DetectedPipe, points: np.ndarray, tol: float) -> int:
     """Points within ``tol`` of ``pipe``'s surface, along its run."""
     return int(_near(pipe, points, tol).sum())
 
 
 def segmented_pipes(
     points: np.ndarray,
-    found: list[LegacyPipe],
+    found: list[DetectedPipe],
     noise: float,
     min_points: int,
     r_bounds: tuple[float, float],
-    keep: Callable[[LegacyPipe], bool] | None = None,
-) -> tuple[list[LegacyPipe], list[int]]:
+    keep: Callable[[DetectedPipe], bool] | None = None,
+) -> tuple[list[DetectedPipe], list[int]]:
     """Cylinders fitted to marked utility points (2 cm voxels) away from the ``found`` pipes, and
     the indices of the ``found`` pipes they replace. A fit (before it is cut into pieces) is
     dropped when ``keep`` rejects it."""
@@ -380,10 +380,10 @@ def _fit_groups(
     min_points: int,
     r_bounds: tuple[float, float],
     rng: np.random.Generator,
-    pool: list[LegacyPipe],
+    pool: list[DetectedPipe],
     alive: list[bool],
     support: list[int],
-    keep: Callable[[LegacyPipe], bool] | None,
+    keep: Callable[[DetectedPipe], bool] | None,
 ) -> None:
     """Fit the connected groups of ``pts`` one cylinder after the other, adding each to ``pool``
     unless it overlaps a better supported pipe there (whose ``alive`` flag it clears otherwise).
@@ -438,9 +438,9 @@ def _fit_groups(
             left = left[~inl]
 
 
-def _piece(pipe: LegacyPipe, start: np.ndarray, end: np.ndarray) -> LegacyPipe:
+def _piece(pipe: DetectedPipe, start: np.ndarray, end: np.ndarray) -> DetectedPipe:
     """The part of ``pipe`` between ``start`` and ``end`` on its axis."""
-    return LegacyPipe(
+    return DetectedPipe(
         axis_point=(start + end) / 2,
         direction=(end - start) / np.linalg.norm(end - start),
         radius=pipe.radius,
@@ -457,7 +457,7 @@ def _fit_pieces(
     r_bounds: tuple[float, float],
     min_points: int,
     rng: np.random.Generator,
-    pool: list[LegacyPipe],
+    pool: list[DetectedPipe],
     alive: list[bool],
 ) -> None:
     """Replace each pipe of ``pool`` by its pieces (at most :data:`_PIECE_M` long) when one of
@@ -503,7 +503,7 @@ def _grow(
     r_bounds: tuple[float, float],
     min_points: int,
     rng: np.random.Generator,
-    pool: list[LegacyPipe],
+    pool: list[DetectedPipe],
     alive: list[bool],
 ) -> None:
     """Follow each pipe of ``pool`` past both ends: a pipe fitted to the marked voxels near its
@@ -554,7 +554,7 @@ def _grow(
                 alive.append(True)
 
 
-def _trimmed(pipe: LegacyPipe) -> LegacyPipe:
+def _trimmed(pipe: DetectedPipe) -> DetectedPipe:
     """``pipe`` without :data:`_JOIN_M` at each end (where it may touch the pipe it follows)."""
     start, end = np.asarray(pipe.start, dtype=np.float64), np.asarray(pipe.end, dtype=np.float64)
     length = float(np.linalg.norm(end - start))
@@ -562,7 +562,7 @@ def _trimmed(pipe: LegacyPipe) -> LegacyPipe:
     return _piece(pipe, start + cut * (end - start), end - cut * (end - start))
 
 
-def _extend(points: np.ndarray, pool: list[LegacyPipe], alive: list[bool]) -> None:
+def _extend(points: np.ndarray, pool: list[DetectedPipe], alive: list[bool]) -> None:
     """Replace each pipe of ``pool`` by itself with its run carried on past its ends (see
     :data:`_EXTEND_STEP_M`) where the marked voxels on its surface allow."""
     reach = _EXTEND_STEP_M * _EXTEND_STEPS
@@ -605,7 +605,7 @@ def _extend(points: np.ndarray, pool: list[LegacyPipe], alive: list[bool]) -> No
             alive.append(True)
 
 
-def _join(pool: list[LegacyPipe], alive: list[bool]) -> None:
+def _join(pool: list[DetectedPipe], alive: list[bool]) -> None:
     """Replace the pipes of ``pool`` that continue one another on the same cylinder (the
     pieces of a pipe that were not fitted again, see :func:`_fit_pieces`) by one pipe each:
     the surface they cover is the same."""
@@ -621,7 +621,7 @@ def _join(pool: list[LegacyPipe], alive: list[bool]) -> None:
                 break
 
 
-def _continued(a: LegacyPipe, b: LegacyPipe) -> LegacyPipe | None:
+def _continued(a: DetectedPipe, b: DetectedPipe) -> DetectedPipe | None:
     """``a`` carried on over ``b`` when ``b`` lies on the cylinder of ``a`` and their runs
     touch or overlap; ``None`` otherwise."""
     start = np.asarray(a.start, dtype=np.float64)

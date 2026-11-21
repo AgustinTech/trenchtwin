@@ -17,8 +17,8 @@ import pytest
 from scene_builder import shaped_trench
 from trenchtwin.config import AnalysisConfig
 from trenchtwin.core import _pipeline, analyze
-from trenchtwin.core._detection.models import PointCloud as LegacyCloud
-from trenchtwin.core._detection.models import Trench as LegacyTrench
+from trenchtwin.core._detection.models import PointCloud as DetectionCloud
+from trenchtwin.core._detection.models import Trench as DetectedTrench
 from trenchtwin.core._detection.pipes import _coverage_ok
 from trenchtwin.core._detection.trench import detect_trench
 
@@ -184,7 +184,9 @@ def test_a_search_on_relief_that_loses_pipes_does_not_replace_the_first(
 
     search = _pipeline.detect_pipes
 
-    def loses_a_pipe_on_relief(cloud: LegacyCloud, trench: LegacyTrench, **kwargs: object) -> list:
+    def loses_a_pipe_on_relief(
+        cloud: DetectionCloud, trench: DetectedTrench, **kwargs: object
+    ) -> list:
         found = search(cloud, trench, **kwargs)
         heights = np.asarray(trench.centre_line)[:, 2]
         return found[:1] if np.abs(np.diff(heights, 2)).max() > 1e-6 else found
@@ -521,7 +523,7 @@ def test_ground_relief_is_not_scan_noise(relief: float) -> None:
 
 def test_scan_noise_is_measured_about_local_planes_of_the_ground() -> None:
     cloud, _ = shaped_trench(width=0.6, ground_relief=0.1, noise=0.005, seed=8)
-    trench = detect_trench(LegacyCloud(points=cloud.xyz))
+    trench = detect_trench(DetectionCloud(points=cloud.xyz))
     assert trench.ground_sigma > 0.012
     assert trench.scan_sigma == pytest.approx(0.005, rel=0.2)
 

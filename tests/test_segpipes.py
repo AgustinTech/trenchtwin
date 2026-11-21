@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from trenchtwin.core._detection.models import Pipe as LegacyPipe
+from trenchtwin.core._detection.models import Pipe as DetectedPipe
 from trenchtwin.core._segpipes import _fit_groups, _near, segmented_pipes
 
 
@@ -28,7 +28,7 @@ def test_a_marked_pipe_is_fitted_with_its_radius_and_run() -> None:
 
 def test_marked_points_of_a_found_pipe_or_a_flat_patch_give_no_pipe() -> None:
     pts = _arc(0.0, 0.08, 2.0, seed=2)
-    found = LegacyPipe(
+    found = DetectedPipe(
         axis_point=np.array([1.0, 0.0, 0.5]),
         direction=np.array([1.0, 0.0, 0.0]),
         radius=0.08,
@@ -63,7 +63,7 @@ def test_three_pipes_side_by_side_are_all_fitted() -> None:
 
 def test_a_found_pipe_whose_surface_misses_the_marked_points_is_replaced() -> None:
     pts = _arc(0.0, 0.08, 2.0, seed=6)
-    thin = LegacyPipe(  # the right axis and run, but too thin
+    thin = DetectedPipe(  # the right axis and run, but too thin
         axis_point=np.array([1.0, 0.0, 0.5]),
         direction=np.array([1.0, 0.0, 0.0]),
         radius=0.05,
@@ -77,7 +77,7 @@ def test_a_found_pipe_whose_surface_misses_the_marked_points_is_replaced() -> No
 
 def test_a_pipe_that_continues_where_a_found_one_ends_is_kept_beside_it() -> None:
     pts = _arc(0.0, 0.08, 2.0, seed=7)
-    stub = LegacyPipe(  # the first 0.5 m of the run
+    stub = DetectedPipe(  # the first 0.5 m of the run
         axis_point=np.array([0.25, 0.0, 0.5]),
         direction=np.array([1.0, 0.0, 0.0]),
         radius=0.08,
@@ -92,7 +92,7 @@ def test_a_pipe_that_continues_where_a_found_one_ends_is_kept_beside_it() -> Non
 
 def test_a_found_pipe_off_the_marked_surface_is_fitted_again() -> None:
     pts = _arc(0.0, 0.08, 2.0, seed=8)
-    shifted = LegacyPipe(  # the right radius and run, 4 cm to the side
+    shifted = DetectedPipe(  # the right radius and run, 4 cm to the side
         axis_point=np.array([1.0, 0.04, 0.5]),
         direction=np.array([1.0, 0.0, 0.0]),
         radius=0.08,
@@ -107,7 +107,7 @@ def test_a_found_pipe_off_the_marked_surface_is_fitted_again() -> None:
 
 def test_a_fit_that_loses_to_a_found_pipe_leaves_the_pipe_past_it_to_be_fitted() -> None:
     pts = _arc(0.0, 0.08, 3.0, seed=9)
-    found = LegacyPipe(  # the first 2.4 m of the run, on the marked points
+    found = DetectedPipe(  # the first 2.4 m of the run, on the marked points
         axis_point=np.array([1.2, 0.0, 0.5]),
         direction=np.array([1.0, 0.0, 0.0]),
         radius=0.08,
@@ -126,7 +126,7 @@ def test_a_fit_that_loses_to_a_found_pipe_leaves_the_pipe_past_it_to_be_fitted()
 def test_a_sagging_pipe_is_followed_piece_by_piece() -> None:
     pts = _arc(0.0, 0.08, 3.0, seed=12)
     pts[:, 2] -= 0.12 * (1.0 - ((pts[:, 0] - 1.5) / 1.5) ** 2)  # 12 cm lower at the middle
-    chord = LegacyPipe(  # the straight pipe between its ends
+    chord = DetectedPipe(  # the straight pipe between its ends
         axis_point=np.array([1.5, 0.0, 0.5]),
         direction=np.array([1.0, 0.0, 0.0]),
         radius=0.08,
@@ -144,7 +144,7 @@ def test_a_sagging_pipe_is_followed_piece_by_piece() -> None:
 def test_the_pieces_left_on_one_cylinder_are_reported_as_one_pipe() -> None:
     pts = _arc(0.0, 0.08, 3.0, seed=12)
     pts[pts[:, 0] > 2.5, 2] -= 0.03  # only the last half metre is fitted again, 3 cm lower
-    chord = LegacyPipe(
+    chord = DetectedPipe(
         axis_point=np.array([1.5, 0.0, 0.5]),
         direction=np.array([1.0, 0.0, 0.0]),
         radius=0.08,
@@ -163,7 +163,7 @@ def test_the_pieces_left_on_one_cylinder_are_reported_as_one_pipe() -> None:
 
 
 def test_a_pipe_runs_on_over_its_marked_surface_but_not_over_a_flat_patch() -> None:
-    found = LegacyPipe(  # the first 2 m of the run
+    found = DetectedPipe(  # the first 2 m of the run
         axis_point=np.array([1.0, 0.0, 0.5]),
         direction=np.array([1.0, 0.0, 0.0]),
         radius=0.08,
@@ -184,7 +184,7 @@ def test_a_pipe_runs_on_over_its_marked_surface_but_not_over_a_flat_patch() -> N
 
 def test_a_pipe_inside_a_found_fat_cylinder_is_fitted_from_the_points_left() -> None:
     pts = _arc(0.0, 0.05, 2.0, seed=15)
-    fat = LegacyPipe(  # around the marked pipe, its surface far from every marked point
+    fat = DetectedPipe(  # around the marked pipe, its surface far from every marked point
         axis_point=np.array([1.0, 0.0, 0.5]),
         direction=np.array([1.0, 0.0, 0.0]),
         radius=0.2,

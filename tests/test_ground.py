@@ -13,7 +13,7 @@ from scene_builder import shaped_trench
 from trenchtwin.config import AnalysisConfig
 from trenchtwin.core import analyze
 from trenchtwin.core._detection import trench as trench_module
-from trenchtwin.core._detection.models import PointCloud as LegacyCloud
+from trenchtwin.core._detection.models import PointCloud as DetectionCloud
 from trenchtwin.core._detection.models import Trench
 from trenchtwin.core._detection.trench import _detect_trench, detect_trench
 from trenchtwin.core._geometry import GroundModel
@@ -162,8 +162,8 @@ def test_the_ground_does_not_depend_on_a_seed() -> None:
     assert again.grid is not None
     assert np.array_equal(first.grid, again.grid)
     assert sigma_first == sigma_again
-    a = detect_trench(LegacyCloud(points=p))
-    b = detect_trench(LegacyCloud(points=p.copy()))
+    a = detect_trench(DetectionCloud(points=p))
+    b = detect_trench(DetectionCloud(points=p.copy()))
     assert np.array_equal(a.mask, b.mask)
     assert a.ground_z == b.ground_z
 
@@ -171,7 +171,7 @@ def test_the_ground_does_not_depend_on_a_seed() -> None:
 @pytest.mark.parametrize("ground", [_tilted, _curved, _stepped])
 def test_the_detector_measures_depth_against_the_local_ground(ground: Ground) -> None:
     p, floor_z = _trench_cloud(ground)
-    trench = detect_trench(LegacyCloud(points=p))
+    trench = detect_trench(DetectionCloud(points=p))
     surface = trench.ground_surface
     assert surface is not None
     assert surface.is_plane == (ground is _tilted)
@@ -208,8 +208,8 @@ def test_a_trench_lost_against_the_surface_is_found_against_the_plane() -> None:
     # detection then falls back to the plane, as before the surface, instead of failing
     cloud, truth = shaped_trench(width=1.0, depth=0.15, ground_relief=0.3, length=4.0, seed=1)
     with pytest.raises(ValueError, match="no trench found"):
-        _detect_trench(LegacyCloud(points=cloud.xyz), planar=False)
-    trench = detect_trench(LegacyCloud(points=cloud.xyz))
+        _detect_trench(DetectionCloud(points=cloud.xyz), planar=False)
+    trench = detect_trench(DetectionCloud(points=cloud.xyz))
     assert trench.ground_surface is not None
     assert trench.ground_surface.is_plane
     assert trench.depth == pytest.approx(truth["depth"], abs=0.03)
@@ -226,7 +226,7 @@ def test_a_pipe_across_a_small_pit_does_not_collapse_its_footprint() -> None:
     x, t = rng.uniform(-0.4, 0.4, 6000), rng.uniform(0.0, math.pi, 6000)
     pipe = np.column_stack([x, 0.1 * np.cos(t), floor_z + 0.5 + 0.1 * np.sin(t)])
     cloud = np.concatenate([p, pipe + rng.normal(0.0, 0.004, pipe.shape)])
-    trench = detect_trench(LegacyCloud(points=cloud))
+    trench = detect_trench(DetectionCloud(points=cloud))
     assert sorted([trench.width, trench.length]) == pytest.approx([0.6, 0.8], abs=0.1)
 
 
@@ -241,7 +241,7 @@ def test_a_plane_tilted_under_the_trench_by_the_ring_refit_is_not_kept() -> None
         return GroundSurface(0.78, 0.84, -2.3), 0.05
 
     with mock.patch.object(trench_module, "fit_ground", tilted):
-        trench = detect_trench(LegacyCloud(points=p))
+        trench = detect_trench(DetectionCloud(points=p))
     assert trench.floor_z == pytest.approx(floor_z, abs=0.02)
     assert trench.depth == pytest.approx(1.0, abs=0.03)
 
@@ -330,7 +330,7 @@ def test_a_bench_and_a_narrow_rim_leave_the_ground_level(pipes: bool) -> None:
             ]
         )
         p = np.concatenate([p, pipe])
-    trench = detect_trench(LegacyCloud(points=p))
+    trench = detect_trench(DetectionCloud(points=p))
     assert _level(trench, (-2.0, 0.0, 0.65), np.linspace(-2.5, 2.5, 11)) < 0.05
     assert trench.depth == pytest.approx(0.85, abs=0.05)
 
@@ -357,7 +357,7 @@ def test_a_scan_mostly_of_the_trench_floor_keeps_the_ground_at_its_rims() -> Non
             _wall(rng, 0, x, (0.0, hl), (-1.1, 0.0)),
         ]
     p = np.concatenate(parts)
-    trench = detect_trench(LegacyCloud(points=p + rng.normal(0.0, 0.004, p.shape)))
+    trench = detect_trench(DetectionCloud(points=p + rng.normal(0.0, 0.004, p.shape)))
     assert _level(trench, (-1.6, 0.0, 1.6), np.linspace(-3.5, 3.5, 15)) < 0.05
 
 
@@ -375,7 +375,7 @@ def test_a_bench_scanned_to_the_edge_of_a_small_pit_is_not_the_ground() -> None:
         ends=0.4,
         ends_over_bench=False,
     )
-    trench = detect_trench(LegacyCloud(points=p))
+    trench = detect_trench(DetectionCloud(points=p))
     assert _level(trench, (-0.45, 0.0, 0.45), np.linspace(-0.9, 0.9, 7)) < 0.05
     assert trench.depth == pytest.approx(1.75, abs=0.05)
 
@@ -399,7 +399,7 @@ def test_a_wall_seen_along_a_short_stretch_does_not_turn_the_trench() -> None:
     ladder = np.column_stack([-hw + 0.05 + s * math.sin(a), 1.0 + s * math.cos(a)])
     parts.append(np.column_stack([ladder, rng.uniform(-0.9, -0.1, 3000)]))
     p = np.concatenate(parts)
-    trench = detect_trench(LegacyCloud(points=p + rng.normal(0.0, 0.004, p.shape)))
+    trench = detect_trench(DetectionCloud(points=p + rng.normal(0.0, 0.004, p.shape)))
     line = np.asarray(trench.centre_line)
     run = line[-1, :2] - line[0, :2]
     assert abs(run[0]) / np.linalg.norm(run) < math.sin(math.radians(1.0))
@@ -424,6 +424,6 @@ def test_a_ring_on_one_side_of_the_trench_does_not_tilt_the_ground_across_it() -
         _wall(rng, 0, hw, (-hl, hl), (-depth, 0.0)),
     ]
     p = np.concatenate(parts)
-    trench = detect_trench(LegacyCloud(points=p + rng.normal(0.0, 0.004, p.shape)))
+    trench = detect_trench(DetectionCloud(points=p + rng.normal(0.0, 0.004, p.shape)))
     assert _level(trench, (-0.9, 0.0, 0.9), np.linspace(-3.5, 3.5, 15)) < 0.05
     assert trench.depth == pytest.approx(depth, abs=0.05)

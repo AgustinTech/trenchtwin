@@ -648,7 +648,7 @@ def test_control_points_validate_their_arrays() -> None:
         ControlPoints(("A", "B"), np.array([[0, 0, np.inf], [1, 1, 1]]), np.zeros((2, 3)))
 
 
-# ── clouds and the legacy API ────────────────────────────────────────────────
+# ── clouds and the original API ────────────────────────────────────────────────
 
 
 def test_georeference_cloud_replaces_the_source_crs() -> None:
@@ -712,18 +712,22 @@ def test_control_point_names_are_validated() -> None:
 FRANKFURT = (477_000.0, 5_552_000.0, 100.0)
 
 
-def _legacy_points(geo: Georeference, n: int = 4, seed: int = 0) -> tuple[np.ndarray, np.ndarray]:
+def _original_api_points(
+    geo: Georeference, n: int = 4, seed: int = 0
+) -> tuple[np.ndarray, np.ndarray]:
     local = np.random.default_rng(seed).uniform(-15, 15, size=(n, 3))
     return local, geo.apply(local)
 
 
 @given(rotation=st.floats(-179.9, 179.9), scale=st.floats(0.9, 1.1), n=st.integers(2, 8))
 @settings(max_examples=60, deadline=None)
-def test_legacy_estimate_recovers_exact_transform(rotation: float, scale: float, n: int) -> None:
+def test_original_api_estimate_recovers_exact_transform(
+    rotation: float, scale: float, n: int
+) -> None:
     """The original test, unchanged (its tolerances allow for the float64 rounding of
     UTM-size inputs; the 1e-9 tests above control that floor explicitly)."""
     truth = Georeference(rotation_deg=rotation, translation=FRANKFURT, scale=scale)
-    local, world = _legacy_points(truth, n)
+    local, world = _original_api_points(truth, n)
     fit = estimate_georeference(local, world, estimate_scale=True, crs="EPSG:25832")
     assert isinstance(fit, Georeference)
     assert fit.rotation_deg == pytest.approx(rotation, abs=1e-6)
@@ -733,9 +737,9 @@ def test_legacy_estimate_recovers_exact_transform(rotation: float, scale: float,
     assert fit.crs == "EPSG:25832"
 
 
-def test_legacy_estimate_noisy_points_have_small_residual() -> None:
+def test_original_api_estimate_noisy_points_have_small_residual() -> None:
     truth = Georeference(rotation_deg=17.0, translation=FRANKFURT)
-    local, world = _legacy_points(truth, 6)
+    local, world = _original_api_points(truth, 6)
     world = world + np.random.default_rng(1).normal(0, 0.01, world.shape)
     fit = estimate_georeference(local, world)
     assert fit.scale == 1.0
@@ -744,13 +748,13 @@ def test_legacy_estimate_noisy_points_have_small_residual() -> None:
     assert 0.0 < fit.rmse_m < 0.03
 
 
-def test_legacy_apply_inverse_roundtrip_keeps_precision() -> None:
+def test_original_api_apply_inverse_roundtrip_keeps_precision() -> None:
     geo = Georeference(rotation_deg=-63.2, translation=FRANKFURT, scale=1.0003)
     pts = np.random.default_rng(2).uniform(-50, 50, size=(1000, 3))
     np.testing.assert_allclose(geo.inverse(geo.apply(pts)), pts, atol=1e-9)
 
 
-def test_legacy_apply_to_cloud_moves_into_crs_with_offset() -> None:
+def test_original_api_apply_to_cloud_moves_into_crs_with_offset() -> None:
     geo = Georeference(rotation_deg=90.0, translation=FRANKFURT, crs="EPSG:25832")
     cloud = PointCloud(
         np.array([[1.0, 0.0, -1.5], [0.0, 2.0, 0.0]]),
@@ -780,7 +784,7 @@ def test_legacy_apply_to_cloud_moves_into_crs_with_offset() -> None:
         (np.array([[0, 0, 0], [1, np.nan, 0]]), np.zeros((2, 3)), "NaN"),
     ],
 )
-def test_legacy_estimate_rejects_invalid_points(
+def test_original_api_estimate_rejects_invalid_points(
     local: np.ndarray, world: np.ndarray, match: str
 ) -> None:
     with pytest.raises(ValueError, match=match):
