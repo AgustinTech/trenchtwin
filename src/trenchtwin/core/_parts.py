@@ -55,8 +55,16 @@ def part_boxes(xyz: np.ndarray, prob: np.ndarray, explained: np.ndarray) -> list
 def _within(xyz: np.ndarray, boxes: list[Box]) -> np.ndarray:
     """Mask of the points within 3 cm of any of ``boxes``."""
     out = np.zeros(len(xyz), dtype=bool)
-    for centre, axes, size, _ in boxes:
-        out |= np.all(np.abs((xyz - centre) @ axes.T) <= size / 2 + _NEAR_M, axis=1)
+    if not boxes or not len(xyz):
+        return out
+    # only the points in the ball around a box can be within 3 cm of it
+    reach = [float(np.linalg.norm(size / 2 + _NEAR_M)) for _, _, size, _ in boxes]
+    balls = cKDTree(xyz).query_ball_point(np.array([b[0] for b in boxes]), reach)
+    for (centre, axes, size, _), ball in zip(boxes, balls, strict=True):
+        near = np.asarray(ball, dtype=np.int64)
+        out[near[np.all(np.abs((xyz[near] - centre) @ axes.T) <= size / 2 + _NEAR_M, axis=1)]] = (
+            True
+        )
     return out
 
 
