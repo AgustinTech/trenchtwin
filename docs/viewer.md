@@ -1,5 +1,7 @@
 # 3D viewer
 
+![The 3D viewer on the synthetic demo trench: point cloud, detected DN110 and DN160 pipes, the cross-section at station 5 m and the measurements panel](img/viewer.jpg)
+
 `trenchtwin serve` serves the viewer at `/` next to the API (default
 <http://127.0.0.1:8000>). It is static HTML, CSS and ES modules in
 `src/trenchtwin/viewer/`, with three.js vendored under `viewer/vendor/`: no CDN, no build

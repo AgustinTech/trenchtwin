@@ -8,7 +8,10 @@ native iPhone capture app.
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
-![The 3D viewer on the synthetic demo trench: point cloud, detected DN110 and DN160 pipes, the cross-section at station 5 m and the measurements panel](docs/img/viewer.jpg)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/cover-dark.png">
+  <img alt="TrenchTwin: the synthetic demo trench as a point cloud with its two detected pipes" src="docs/img/cover-light.png">
+</picture>
 
 Portfolio project for [sizeless.de](https://sizeless.de), which builds smartphone-LiDAR trench
 digital twins. Every figure in the results table is measured and comes from
@@ -49,7 +52,7 @@ iPhone app) reads the same `Analysis`.
 | `src/trenchtwin/export/`, `report/` | JSON, GeoJSON, CSV, DXF R2018, HTML and PDF reports |
 | `src/trenchtwin/api/`, `viewer/`, `cli.py` | REST API and scan store, 3D web viewer (three.js, works offline), command line |
 | `ios/` | SwiftUI capture app and the `TrenchTwinKit` package |
-| `tests/`, `scripts/` | Test suite; demo, OpenTrench3D evaluation and georeferencing scripts |
+| `tests/`, `scripts/` | Test suite; demo, OpenTrench3D evaluation, georeferencing and cover-image scripts |
 
 ## Quick start
 
