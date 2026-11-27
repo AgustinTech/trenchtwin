@@ -1,17 +1,14 @@
-# TrenchTwin
-
-**From a phone scan of an open utility trench to a measured, QA-checked as-built.**
-Trench geometry, buried pipes, QA checks, PDF and DXF drawings, a 3D web viewer, a REST API and a
-native iPhone capture app.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/cover-dark.png">
+  <img alt="TrenchTwin: the synthetic demo trench as a point cloud with its two detected pipes" src="docs/img/cover-light.png">
+</picture>
 
 [![CI](https://github.com/AgustinTech/trenchtwin/actions/workflows/ci.yml/badge.svg)](https://github.com/AgustinTech/trenchtwin/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/cover-dark.png">
-  <img alt="TrenchTwin: the synthetic demo trench as a point cloud with its two detected pipes" src="docs/img/cover-light.png">
-</picture>
+Trench geometry, buried pipes, QA checks, PDF and DXF drawings, a 3D web viewer, a REST API and a
+native iPhone capture app, from one phone scan of an open utility trench.
 
 Portfolio project for [sizeless.de](https://sizeless.de), which builds smartphone-LiDAR trench
 digital twins. Every figure in the results table is measured and comes from
