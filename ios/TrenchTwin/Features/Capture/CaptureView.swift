@@ -42,6 +42,8 @@ private struct LiDARCaptureView: View {
                 .ignoresSafeArea()
                 .accessibilityHidden(true)
 
+            TrenchOutlineLayer(model: model)
+
             StartMarkerLayer(model: model)
 
             CaptureHUD(
@@ -49,7 +51,9 @@ private struct LiDARCaptureView: View {
                 onClose: { if model.status.pointCount > 0 { confirmClose = true } else { dismiss() } },
                 onShutter: { if model.phase == .recording { model.stopRecording() } else { model.startRecording() } },
                 onStartOver: { confirmDiscard = true },
-                onSettings: openSettings, onRetry: retry, onDismiss: { dismiss() })
+                onSettings: openSettings, onRetry: retry, onDismiss: { dismiss() },
+                onAcceptTrench: model.acceptTrench, onKeepEverything: model.recordEverything,
+                onDetectTrench: model.resumeDetection)
         }
         // Over the camera, like the Camera app: dark glass and light text whatever the appearance.
         .environment(\.colorScheme, .dark)
@@ -57,7 +61,8 @@ private struct LiDARCaptureView: View {
         .statusBarHidden()
         .sheet(isPresented: isReviewing) {
             CaptureReviewSheet(
-                name: $name, pointCount: model.status.pointCount, isExporting: model.phase == .exporting,
+                name: $name, keepsOnlyTrench: $model.keepsOnlyTrench, pointCount: model.pointsToSend,
+                canFocus: model.focusedPointCount != nil, isExporting: model.phase == .exporting,
                 plyFile: model.plyFile(name: name), onUpload: upload, onKeepScanning: model.keepScanning, onDiscard: model.discard)
         }
         .confirmationDialog("Discard this capture?", isPresented: $confirmDiscard, titleVisibility: .visible) {
@@ -77,6 +82,14 @@ private struct LiDARCaptureView: View {
             return nil
         }
         .sensoryFeedback(trigger: model.status.hint, CaptureHint.feedback)
+        .sensoryFeedback(trigger: model.status.trench.state) { old, new in
+            new == .focused && old != .focused ? .success : nil
+        }
+        .onChange(of: model.status.trench.state) { _, state in
+            if state == .focused || state == .unsure {
+                AccessibilityNotification.Announcement(String(localized: state.title)).post()
+            }
+        }
         // A light tick every 100 000 points: the cloud growing, felt rather than watched.
         .sensoryFeedback(.impact(weight: .light), trigger: model.status.pointCount / 100_000)
         .onChange(of: model.status.hint) { _, hint in
@@ -145,6 +158,9 @@ struct CaptureHUD: View {
     var onSettings: () -> Void
     var onRetry: () -> Void
     var onDismiss: () -> Void
+    var onAcceptTrench: () -> Void
+    var onKeepEverything: () -> Void
+    var onDetectTrench: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var chrome: CaptureChrome { CaptureChrome(phase: phase, pointCount: status.pointCount) }
@@ -172,6 +188,13 @@ struct CaptureHUD: View {
                 } else {
                     HintPill(hint: status.hint)
                 }
+                if phase == .ready || phase == .recording {
+                    TrenchFocusChip(
+                        trench: status.trench, onAccept: onAcceptTrench, onKeepEverything: onKeepEverything,
+                        onDetect: onDetectTrench
+                    )
+                    .transition(pop)
+                }
                 Spacer()
                 bottomControls
             }
@@ -180,6 +203,7 @@ struct CaptureHUD: View {
         }
         .motion(Motion.smooth, value: phase)
         .motion(Motion.snappy, value: status.hint)
+        .motion(Motion.snappy, value: status.trench.state)
         .motion(Motion.snappy, value: chrome)
     }
 
@@ -323,6 +347,93 @@ private struct HintPill: View {
         .clipShape(.capsule)
         .glassEffect(.regular, in: .capsule)
         .accessibilityAddTraits(.updatesFrequently)
+    }
+}
+
+/// What the capture knows about the trench, and the person's say in it: confirm a doubtful
+/// find, or keep everything whatever the detector thinks.
+struct TrenchFocusChip: View {
+    let trench: TrenchStatus
+    var onAccept: () -> Void
+    var onKeepEverything: () -> Void
+    var onDetect: () -> Void
+
+    private var detail: Text {
+        switch trench.state {
+        case .searching: Text("Everything is kept until it’s found")
+        case .unsure: Text("Confirm it, or keep everything")
+        case .off: Text("Everything in view is kept")
+        case .focused:
+            if let width = trench.width, let depth = trench.depth {
+                Text("\(Fmt.metres(Double(width))) m wide, \(Fmt.metres(Double(depth))) m deep")
+            } else {
+                Text(verbatim: "")
+            }
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: Space.m) {
+            Image(systemName: trench.state.symbol)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(trench.state == .focused ? Color.cyan : Color.primary)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(trench.state.title).font(.footnote.weight(.semibold))
+                detail.font(.caption2).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.updatesFrequently)
+            actions
+                .font(.footnote.weight(.semibold))
+                .buttonStyle(.glass)
+                .controlSize(.small)
+                .fixedSize()
+        }
+        .lineLimit(2)
+        .padding(.leading, Space.l)
+        .padding(.trailing, Space.s)
+        .padding(.vertical, Space.s)
+        .frame(minHeight: 52)
+        .glassEffect(.regular, in: .capsule)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+    }
+
+    @ViewBuilder private var actions: some View {
+        switch trench.state {
+        case .searching:
+            EmptyView()
+        case .unsure:
+            Button("Yes", action: onAccept)
+                .accessibilityLabel("Use this trench")
+            Button("Keep All", action: onKeepEverything)
+        case .focused:
+            Button("Keep All", action: onKeepEverything)
+        case .off:
+            Button("Detect", action: onDetect)
+        }
+    }
+}
+
+/// The trench's outline over the camera image, dashed until it is confirmed.
+private struct TrenchOutlineLayer: View {
+    let model: CaptureModel
+
+    var body: some View {
+        let runs = model.trenchOutline
+        let isFocused = model.status.trench.state == .focused
+        Canvas { context, _ in
+            var path = Path()
+            for run in runs { path.addLines(run) }
+            context.stroke(
+                path, with: .color(isFocused ? .cyan : .white),
+                style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round, dash: isFocused ? [] : [8, 7]))
+        }
+        .shadow(color: .black.opacity(0.4), radius: 2)
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -577,7 +688,10 @@ private struct FailureCard: View {
 
 private struct CaptureReviewSheet: View {
     @Binding var name: String
+    @Binding var keepsOnlyTrench: Bool
     let pointCount: Int
+    /// A trench is held, so the capture can be limited to it.
+    let canFocus: Bool
     let isExporting: Bool
     let plyFile: PLYFile
     var onUpload: () -> Void
@@ -591,6 +705,15 @@ private struct CaptureReviewSheet: View {
                 Section("Name") {
                     TextField("Name", text: $name)
                         .submitLabel(.done)
+                }
+                if canFocus {
+                    Section {
+                        Toggle("Keep only the trench", isOn: $keepsOnlyTrench)
+                    } footer: {
+                        Text(
+                            "Keeps the trench and \(Fmt.metres(Double(TrenchDetector.groundMargin))) m of ground around it, which the analysis needs. Turn this off to send everything recorded."
+                        )
+                    }
                 }
                 Section {
                     LabeledContent("Points", value: pointCount.formatted(.number))
@@ -678,6 +801,26 @@ private struct CaptureUnavailableView: View {
 }
 
 // MARK: - Hint wording
+
+extension TrenchFocus.State {
+    var title: LocalizedStringResource {
+        switch self {
+        case .searching: "Looking for the trench"
+        case .unsure: "Is this the trench?"
+        case .focused: "Trench in focus"
+        case .off: "Trench detection off"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .searching: "scope"
+        case .unsure: "questionmark.circle"
+        case .focused: "checkmark.circle.fill"
+        case .off: "square.dashed"
+        }
+    }
+}
 
 extension CaptureHint {
     var title: LocalizedStringResource {

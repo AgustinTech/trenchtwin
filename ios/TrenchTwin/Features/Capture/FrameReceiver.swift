@@ -17,6 +17,25 @@ nonisolated struct CaptureStatus: Sendable, Equatable {
     var length: Float = 0
     /// Time spent recording this capture.
     var recordedSeconds = 0
+    var trench = TrenchStatus()
+}
+
+/// What the capture screen shows about the trench.
+nonisolated struct TrenchStatus: Sendable, Equatable {
+    var state: TrenchFocus.State = .searching
+    var width: Float?
+    var depth: Float?
+    /// The opening at ground height, in ARKit's world.
+    var outline: [SIMD3<Float>] = []
+
+    init() {}
+
+    init(_ focus: TrenchFocus) {
+        state = focus.state
+        width = focus.detection?.width
+        depth = focus.detection?.depth
+        outline = focus.detection?.outline ?? []
+    }
 }
 
 /// A piece of ARKit's reconstructed surface, copied out of its anchor for the coverage overlay.
@@ -49,6 +68,16 @@ nonisolated final class FrameReceiver: NSObject, ARSessionDelegate, Sendable {
         var lastDepthTime: TimeInterval = 0
         var lastStatusTime: TimeInterval = 0
         var lastPatchTimes: [UUID: TimeInterval] = [:]
+        /// Everything in view, coarsely and whether recording or not: the trench is searched
+        /// here, so it can be found before recording and past the region kept so far.
+        var seen = VoxelAccumulator(voxelSize: 0.05, capacity: 200_000)
+        var focus = TrenchFocus()
+        var cameraHeight: Float?
+        var isDetecting = false
+        /// While the capture is under review, what it keeps stays as the person saw it.
+        var isFocusFrozen = false
+        var focusRun = 0
+        var lastDetectionTime: TimeInterval = 0
     }
 
     /// Depth frames read per second: enough to fill gaps at walking pace without
@@ -57,8 +86,13 @@ nonisolated final class FrameReceiver: NSObject, ARSessionDelegate, Sendable {
     static let statusInterval: TimeInterval = 1.0 / 10
     /// Rebuilding a surface patch costs more than a depth frame; twice a second is plenty.
     static let patchInterval: TimeInterval = 0.5
+    static let detectionInterval: TimeInterval = 0.5
+    /// Time constant of the phone's height, so lowering it into the trench for a moment doesn't
+    /// move what counts as the ground.
+    static let heightSmoothing: TimeInterval = 3
 
     let queue = DispatchQueue(label: "io.trenchtwin.capture", qos: .userInitiated)
+    private let detectionQueue = DispatchQueue(label: "io.trenchtwin.detection", qos: .utility)
     private let state = Mutex(State())
     private let onStatus: @Sendable (CaptureStatus) -> Void
     private let onCloud: @Sendable (CloudDelta) -> Void
@@ -95,9 +129,42 @@ nonisolated final class FrameReceiver: NSObject, ARSessionDelegate, Sendable {
         }
     }
 
-    /// The cloud as PLY in TrenchTwin's frame (z up).
-    func exportPLY() throws -> Data {
-        try state.withLock { try $0.cloud.ply() }
+    /// The cloud as PLY in TrenchTwin's frame (z up); `focused` keeps to the trench, if one is held.
+    func exportPLY(focused: Bool = true) throws -> Data {
+        try state.withLock { try $0.cloud.ply(keeping: focused ? $0.focus.captureRegion : nil) }
+    }
+
+    /// Points the focused export would keep, or `nil` when no trench is held.
+    func focusedPointCount() -> Int? {
+        let (cloud, region) = state.withLock { ($0.cloud, $0.focus.captureRegion) }
+        return region.map(cloud.count(in:))
+    }
+
+    func acceptTrench() {
+        state.withLock { $0.focus.acceptCandidate() }
+    }
+
+    func recordEverything() {
+        state.withLock { $0.focus.recordEverything() }
+    }
+
+    func resumeDetection() {
+        state.withLock { $0.focus.resume() }
+    }
+
+    func setFocusFrozen(_ isFrozen: Bool) {
+        state.withLock { $0.isFocusFrozen = isFrozen }
+    }
+
+    /// Forgets the trench and what was seen, for a new capture or a new world origin.
+    func resetFocus() {
+        state.withLock {
+            $0.seen.removeAll()
+            $0.focus = TrenchFocus()
+            $0.cameraHeight = nil
+            $0.isFocusFrozen = false
+            $0.focusRun += 1
+        }
     }
 
     // MARK: ARSessionDelegate
@@ -109,24 +176,39 @@ nonisolated final class FrameReceiver: NSObject, ARSessionDelegate, Sendable {
         let pose = camera.transform
         let position = SIMD3(pose.columns.3.x, pose.columns.3.y, pose.columns.3.z)
         let forward = -SIMD3(pose.columns.2.x, pose.columns.2.y, pose.columns.2.z)
-        let (isRecording, isDue) = state.withLock { s in
+        let (isRecording, isDue, region, isWatching) = state.withLock { s in
             s.motion.update(position: position, time: time)
             // A long gap (an interruption) doesn't count as recording time.
             if s.isRecording, let last = s.lastFrameTime { s.recorded += min(max(time - last, 0), 0.25) }
+            if let height = s.cameraHeight, let last = s.lastFrameTime {
+                let blend = 1 - exp(-max(time - last, 0) / Self.heightSmoothing)
+                s.cameraHeight = height + (position.y - height) * Float(blend)
+            } else {
+                s.cameraHeight = position.y
+            }
             s.lastFrameTime = time
             let isDue = time - s.lastDepthTime >= Self.depthInterval
             if isDue { s.lastDepthTime = time }
-            return (s.isRecording, isDue)
+            return (s.isRecording, isDue, s.focus.captureRegion, !s.isFocusFrozen && s.focus.state != .off)
         }
 
         var median: Float?
         var centre: Float?
         var points: [ColoredPoint] = []
+        var seen: [ColoredPoint] = []
         if isDue, tracking == .normal, let data = frame.sceneDepth, let depth = DepthFrame(data, camera: camera) {
             median = depth.medianDepth()
             centre = depth.centreDepth()
+            if isWatching {
+                // Medium confidence too: dark soil at the far side of a trench rarely reads high.
+                seen = depth.samples(step: 4, minConfidence: 1).map {
+                    ColoredPoint(position: $0.position, color: .zero)
+                }
+            }
             if isRecording {
-                points = CameraImage.colour(depth.samples(), from: frame.capturedImage)
+                let samples = depth.samples()
+                let kept = region.map { region in samples.filter { region.contains($0.position) } } ?? samples
+                points = CameraImage.colour(kept, from: frame.capturedImage)
             }
         }
 
@@ -136,6 +218,11 @@ nonisolated final class FrameReceiver: NSObject, ARSessionDelegate, Sendable {
                 s.centreDepth = centre
                 // At the centre of the view the depth runs along the viewing axis.
                 s.aim = centre.map { position + forward * $0 }
+            }
+            if !seen.isEmpty {
+                s.seen.insert(seen)
+                // Past this the trench can't be followed, so stop limiting what is recorded.
+                if s.seen.isFull { s.focus.recordEverything() }
             }
             var delta: CloudDelta?
             if !points.isEmpty {
@@ -159,11 +246,32 @@ nonisolated final class FrameReceiver: NSObject, ARSessionDelegate, Sendable {
             let status = CaptureStatus(
                 hint: s.debouncer.update(hint, at: time), pointCount: s.cloud.count, isFull: s.cloud.isFull,
                 fill: Double(s.cloud.count) / Double(s.cloud.capacity), distance: s.centreDepth, aim: s.aim,
-                length: s.length, recordedSeconds: Int(s.recorded))
+                length: s.length, recordedSeconds: Int(s.recorded), trench: TrenchStatus(s.focus))
             return (delta, status)
         }
         if let delta { onCloud(delta) }
         if let status { onStatus(status) }
+        if isDue, tracking == .normal { detectTrench(at: time) }
+    }
+
+    /// Searches what has been seen on its own queue, one search at a time.
+    private func detectTrench(at time: TimeInterval) {
+        let job = state.withLock { s -> (points: [SIMD3<Float>], height: Float, run: Int)? in
+            guard !s.isDetecting, !s.isFocusFrozen, s.focus.state != .off,
+                time - s.lastDetectionTime >= Self.detectionInterval, let height = s.cameraHeight
+            else { return nil }
+            s.isDetecting = true
+            s.lastDetectionTime = time
+            return (s.seen.positions, height, s.focusRun)
+        }
+        guard let job else { return }
+        detectionQueue.async { [self] in
+            let found = TrenchDetector.detect(points: job.points, cameraHeight: job.height)
+            state.withLock { s in
+                s.isDetecting = false
+                if s.focusRun == job.run, !s.isFocusFrozen { s.focus.update(found) }
+            }
+        }
     }
 
     func session(_ session: ARSession, didAdd anchors: [ARAnchor]) {

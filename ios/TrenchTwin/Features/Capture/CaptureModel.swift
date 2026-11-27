@@ -25,6 +25,17 @@ final class CaptureModel {
     @ObservationIgnored private var startPoint: SIMD3<Float>?
     /// Where the start of the capture is on screen, or `nil` while it is out of view.
     private(set) var startMarker: CGPoint?
+    /// The trench's outline on screen, in runs of points in front of the camera.
+    private(set) var trenchOutline: [[CGPoint]] = []
+    /// Points the focused capture keeps, or `nil` when no trench is held at review.
+    private(set) var focusedPointCount: Int?
+    /// At review: send only the trench and the ground around it.
+    var keepsOnlyTrench = true
+
+    /// Points the review would send.
+    var pointsToSend: Int {
+        keepsOnlyTrench ? focusedPointCount ?? status.pointCount : status.pointCount
+    }
 
     /// Capture needs a LiDAR Scanner (iPhone Pro and iPad Pro); the Simulator has none.
     static var isSupported: Bool {
@@ -76,6 +87,7 @@ final class CaptureModel {
             }
             renderer?.setCamera(view.cameraTransform.matrix)
             updateStartMarker(in: view)
+            updateTrenchOutline(in: view)
         }
         run(options: [.resetTracking, .removeExistingAnchors])
     }
@@ -101,6 +113,20 @@ final class CaptureModel {
         run(options: [.resetTracking, .removeExistingAnchors, .resetSceneReconstruction])
     }
 
+    // MARK: Trench focus
+
+    func acceptTrench() {
+        receiver.acceptTrench()
+    }
+
+    func recordEverything() {
+        receiver.recordEverything()
+    }
+
+    func resumeDetection() {
+        receiver.resumeDetection()
+    }
+
     // MARK: Recording
 
     func startRecording() {
@@ -114,10 +140,19 @@ final class CaptureModel {
 
     func stopRecording() {
         setRecording(false)
+        receiver.setFocusFrozen(true)
         phase = .reviewing
+        let receiver = receiver!
+        Task {
+            focusedPointCount = await Task.detached(priority: .userInitiated) {
+                receiver.focusedPointCount()
+            }.value
+        }
     }
 
     func keepScanning() {
+        receiver.setFocusFrozen(false)
+        focusedPointCount = nil
         setRecording(true)
         phase = .recording
     }
@@ -125,8 +160,11 @@ final class CaptureModel {
     func discard() {
         setRecording(false)
         receiver.reset()
+        receiver.resetFocus()
         clearOverlay()
         status.pointCount = 0
+        focusedPointCount = nil
+        keepsOnlyTrench = true
         phase = .ready
     }
 
@@ -144,9 +182,10 @@ final class CaptureModel {
     func export() async -> URL? {
         phase = .exporting
         let receiver = receiver!
+        let focused = keepsOnlyTrench
         do {
             let url = try await Task.detached(priority: .userInitiated) {
-                try PLYFile(receiver: receiver, name: "capture").write()
+                try PLYFile(receiver: receiver, name: "capture", focused: focused).write()
             }.value
             return url
         } catch {
@@ -161,7 +200,7 @@ final class CaptureModel {
 
     /// The cloud as a PLY file for other software, written when a share destination asks for it.
     func plyFile(name: String) -> PLYFile {
-        PLYFile(receiver: receiver, name: name)
+        PLYFile(receiver: receiver, name: name, focused: keepsOnlyTrench)
     }
 
     // MARK: Updates from the frame queue
@@ -193,6 +232,29 @@ final class CaptureModel {
         }
     }
 
+    /// Keeps the trench's outline on the ground as the camera moves.
+    private func updateTrenchOutline(in view: ARView) {
+        var runs: [[CGPoint]] = []
+        let outline = status.trench.outline
+        if phase == .ready || phase == .recording, let first = outline.first {
+            let camera = view.cameraTransform.matrix
+            let forward = -SIMD3(camera.columns.2.x, camera.columns.2.y, camera.columns.2.z)
+            let eye = SIMD3(camera.columns.3.x, camera.columns.3.y, camera.columns.3.z)
+            var run: [CGPoint] = []
+            for point in outline + [first] {
+                // `project` also maps points behind the camera; a run stops there.
+                if simd_dot(point - eye, forward) > 0.1, let p = view.project(point) {
+                    run.append(p)
+                } else {
+                    if run.count > 1 { runs.append(run) }
+                    run = []
+                }
+            }
+            if run.count > 1 { runs.append(run) }
+        }
+        if runs != trenchOutline { trenchOutline = runs }
+    }
+
     private func clearOverlay() {
         renderer?.reset()
         startPoint = nil
@@ -204,10 +266,12 @@ final class CaptureModel {
 nonisolated struct PLYFile: Transferable {
     let receiver: FrameReceiver
     let name: String
+    /// Keep to the trench, if one is held.
+    var focused = true
 
     /// Writes it to a new temporary folder and returns its URL.
     func write() throws -> URL {
-        let data = try receiver.exportPLY()
+        let data = try receiver.exportPLY(focused: focused)
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         // Dates in names can carry "/" or ":", which file names can't.

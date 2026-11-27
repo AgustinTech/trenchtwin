@@ -31,6 +31,18 @@ struct CaptureWordingTests {
         // The pill sits over the camera feed: two lines at most on a phone.
         #expect(titles.allSatisfy { $0.count <= 60 })
     }
+
+    nonisolated static let focusStates: [TrenchFocus.State] = [.searching, .unsure, .focused, .off]
+
+    @Test(arguments: focusStates)
+    func everyFocusStateHasARealSymbol(state: TrenchFocus.State) {
+        #expect(UIImage(systemName: state.symbol) != nil, "\(state.symbol)")
+    }
+
+    @Test func focusStatesReadDifferently() {
+        let titles = Self.focusStates.map { String(localized: $0.title) }
+        #expect(Set(titles).count == titles.count)
+    }
 }
 
 @Suite("Coverage overlay")

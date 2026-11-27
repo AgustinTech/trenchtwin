@@ -87,9 +87,19 @@ public struct VoxelAccumulator: Sendable {
         observations.removeAll(keepingCapacity: true)
     }
 
-    /// The cloud as binary PLY in TrenchTwin's frame (metres, z up).
-    public func ply() throws -> Data {
-        try PLYWriter.encode(points: positions.map(zUp(fromYUp:)), colors: colors)
+    /// The cloud as binary PLY in TrenchTwin's frame (metres, z up), limited to `region` if given.
+    public func ply(keeping region: TrenchRegion? = nil) throws -> Data {
+        guard let region else {
+            return try PLYWriter.encode(points: positions.map(zUp(fromYUp:)), colors: colors)
+        }
+        let kept = positions.indices.filter { region.contains(positions[$0]) }
+        let all = colors
+        return try PLYWriter.encode(points: kept.map { zUp(fromYUp: positions[$0]) }, colors: kept.map { all[$0] })
+    }
+
+    /// Points over `region`.
+    public func count(in region: TrenchRegion) -> Int {
+        positions.reduce(0) { $0 + (region.contains($1) ? 1 : 0) }
     }
 
     /// Packs a voxel index into 21 bits per axis: unique within ±10 km at 1 cm voxels.

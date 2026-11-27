@@ -1,7 +1,11 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "" : {
+
+    },
     "%@ %@" : {
+      "extractionState" : "stale",
       "localizations" : {
         "es" : {
           "stringUnit" : {
@@ -37,6 +41,22 @@
         }
       }
     },
+    "%@ m wide, %@ m deep" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ m wide, %2$@ m deep"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%1$@ m de ancho, %2$@ m de fondo"
+          }
+        }
+      }
+    },
     "%@ points" : {
       "localizations" : {
         "es" : {
@@ -47,12 +67,52 @@
         }
       }
     },
-    "192.168.1.20:8000" : {
+    "^[%lld check](inflect: true) failed" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "192.168.1.20:8000"
+            "value" : "^[%lld comprobación fallida](inflect: true)"
+          }
+        }
+      }
+    },
+    "^[%lld failed](inflect: true)" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "^[%lld fallo](inflect: true)"
+          }
+        }
+      }
+    },
+    "^[%lld pipe](inflect: true)" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "^[%lld tubería](inflect: true)"
+          }
+        }
+      }
+    },
+    "^[%lld warning](inflect: true)" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "^[%lld aviso](inflect: true)"
+          }
+        }
+      }
+    },
+    "^[%lld warning](inflect: true) to review" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "^[%lld aviso](inflect: true) por revisar"
           }
         }
       }
@@ -63,6 +123,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Modelo 3D de la zanja"
+          }
+        }
+      }
+    },
+    "192.168.1.20:8000" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "192.168.1.20:8000"
           }
         }
       }
@@ -187,16 +257,6 @@
         }
       }
     },
-    "CSV" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "CSV"
-          }
-        }
-      }
-    },
     "Camera access is off" : {
       "localizations" : {
         "es" : {
@@ -228,6 +288,7 @@
       }
     },
     "Capacity used" : {
+      "extractionState" : "stale",
       "localizations" : {
         "es" : {
           "stringUnit" : {
@@ -337,6 +398,16 @@
         }
       }
     },
+    "Confirm it, or keep everything" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Confírmala o guarda todo"
+          }
+        }
+      }
+    },
     "Connected" : {
       "localizations" : {
         "es" : {
@@ -377,6 +448,16 @@
         }
       }
     },
+    "cover" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "recubrimiento"
+          }
+        }
+      }
+    },
     "Cross-section" : {
       "localizations" : {
         "es" : {
@@ -407,12 +488,12 @@
         }
       }
     },
-    "DXF" : {
+    "CSV" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "DXF"
+            "value" : "CSV"
           }
         }
       }
@@ -427,22 +508,22 @@
         }
       }
     },
-    "Delete this trench?" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "¿Eliminar esta zanja?"
-          }
-        }
-      }
-    },
     "Delete “%@”" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Eliminar “%@”"
+          }
+        }
+      }
+    },
+    "Delete this trench?" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Eliminar esta zanja?"
           }
         }
       }
@@ -493,12 +574,12 @@
         }
       }
     },
-    "Discard Capture" : {
+    "Detect" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Descartar captura"
+            "value" : "Detectar"
           }
         }
       }
@@ -509,6 +590,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Descartar y cerrar"
+          }
+        }
+      }
+    },
+    "Discard Capture" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Descartar captura"
           }
         }
       }
@@ -573,6 +664,16 @@
         }
       }
     },
+    "drag the profile" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "arrastra el perfil"
+          }
+        }
+      }
+    },
     "Drag to turn, pinch to zoom, double-tap to reset." : {
       "localizations" : {
         "es" : {
@@ -583,12 +684,52 @@
         }
       }
     },
+    "DXF" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "DXF"
+          }
+        }
+      }
+    },
     "Enter a server address such as 192.168.1.20:8000." : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Introduce la dirección de un servidor, como 192.168.1.20:8000."
+          }
+        }
+      }
+    },
+    "Everything in view is kept" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se guarda todo lo que se ve"
+          }
+        }
+      }
+    },
+    "Everything is kept until it’s found" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Se guarda todo hasta encontrarla"
+          }
+        }
+      }
+    },
+    "excavated" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "excavado"
           }
         }
       }
@@ -663,16 +804,6 @@
         }
       }
     },
-    "GIS" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "SIG"
-          }
-        }
-      }
-    },
     "GeoJSON" : {
       "localizations" : {
         "es" : {
@@ -693,22 +824,22 @@
         }
       }
     },
+    "GIS" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "SIG"
+          }
+        }
+      }
+    },
     "Ground" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Terreno"
-          }
-        }
-      }
-    },
-    "HTML, printable" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "HTML, imprimible"
           }
         }
       }
@@ -733,12 +864,32 @@
         }
       }
     },
+    "HTML, printable" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "HTML, imprimible"
+          }
+        }
+      }
+    },
     "Import Point Cloud" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Importar nube de puntos"
+          }
+        }
+      }
+    },
+    "Is this the trench?" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "¿Es esta la zanja?"
           }
         }
       }
@@ -753,12 +904,42 @@
         }
       }
     },
+    "Keep All" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Guardar todo"
+          }
+        }
+      }
+    },
+    "Keep only the trench" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conservar solo la zanja"
+          }
+        }
+      }
+    },
     "Keep Scanning" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Seguir escaneando"
+          }
+        }
+      }
+    },
+    "Keeps the trench and %@ m of ground around it, which the analysis needs. Turn this off to send everything recorded." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Conserva la zanja y %@ m de terreno a su alrededor, que el análisis necesita. Desactívalo para enviar todo lo grabado."
           }
         }
       }
@@ -809,6 +990,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Cargando zanjas"
+          }
+        }
+      }
+    },
+    "Looking for the trench" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Buscando la zanja"
+          }
+        }
+      }
+    },
+    "max %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "máx. %@"
           }
         }
       }
@@ -909,6 +1110,16 @@
         }
       }
     },
+    "Ø %@ mm" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ø %@ mm"
+          }
+        }
+      }
+    },
     "Offline" : {
       "localizations" : {
         "es" : {
@@ -959,16 +1170,6 @@
         }
       }
     },
-    "Pipe search was skipped. The QA checks below say why." : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No se han buscado tuberías. Las comprobaciones de calidad de abajo dicen por qué."
-          }
-        }
-      }
-    },
     "Pipe search was skipped: something covers the opening, like a ceiling, lid or plate, so this isn't an open trench." : {
       "localizations" : {
         "es" : {
@@ -985,6 +1186,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No se han buscado tuberías: el contorno de la zanja es demasiado irregular para ajustarlas con fiabilidad."
+          }
+        }
+      }
+    },
+    "Pipe search was skipped. The QA checks below say why." : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se han buscado tuberías. Las comprobaciones de calidad de abajo dicen por qué."
           }
         }
       }
@@ -1159,6 +1370,16 @@
         }
       }
     },
+    "Server address" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dirección del servidor"
+          }
+        }
+      }
+    },
     "Server Settings" : {
       "localizations" : {
         "es" : {
@@ -1175,16 +1396,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Servidor no disponible"
-          }
-        }
-      }
-    },
-    "Server address" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Dirección del servidor"
           }
         }
       }
@@ -1225,6 +1436,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Muestra esta capa."
+          }
+        }
+      }
+    },
+    "slope %@ %%" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "pendiente %@ %%"
           }
         }
       }
@@ -1360,6 +1581,7 @@
       }
     },
     "Time" : {
+      "extractionState" : "stale",
       "localizations" : {
         "es" : {
           "stringUnit" : {
@@ -1389,12 +1611,42 @@
         }
       }
     },
+    "top %@" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "superior %@"
+          }
+        }
+      }
+    },
     "Trench %@" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "Zanja %@"
+          }
+        }
+      }
+    },
+    "Trench detection off" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Detección de zanja desactivada"
+          }
+        }
+      }
+    },
+    "Trench in focus" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zanja enfocada"
           }
         }
       }
@@ -1445,6 +1697,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Subiendo %@"
+          }
+        }
+      }
+    },
+    "Use this trench" : {
+      "localizations" : {
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Usar esta zanja"
           }
         }
       }
@@ -1509,122 +1771,12 @@
         }
       }
     },
-    "^[%lld check](inflect: true) failed" : {
+    "Yes" : {
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "^[%lld comprobación fallida](inflect: true)"
-          }
-        }
-      }
-    },
-    "^[%lld failed](inflect: true)" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "^[%lld fallo](inflect: true)"
-          }
-        }
-      }
-    },
-    "^[%lld pipe](inflect: true)" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "^[%lld tubería](inflect: true)"
-          }
-        }
-      }
-    },
-    "^[%lld warning](inflect: true)" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "^[%lld aviso](inflect: true)"
-          }
-        }
-      }
-    },
-    "^[%lld warning](inflect: true) to review" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "^[%lld aviso](inflect: true) por revisar"
-          }
-        }
-      }
-    },
-    "cover" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "recubrimiento"
-          }
-        }
-      }
-    },
-    "drag the profile" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "arrastra el perfil"
-          }
-        }
-      }
-    },
-    "excavated" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "excavado"
-          }
-        }
-      }
-    },
-    "max %@" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "máx. %@"
-          }
-        }
-      }
-    },
-    "slope %@ %%" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "pendiente %@ %%"
-          }
-        }
-      }
-    },
-    "top %@" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "superior %@"
-          }
-        }
-      }
-    },
-    "Ø %@ mm" : {
-      "localizations" : {
-        "es" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Ø %@ mm"
+            "value" : "Sí"
           }
         }
       }
