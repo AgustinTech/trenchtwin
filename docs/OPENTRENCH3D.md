@@ -100,8 +100,9 @@ the analysis on the 113 test-area captures:
 
 The analysis then took 646 s of CPU time over the 113 captures instead of 243 s (inference on the
 CPU, one thread per capture), 690 s with the 9,000-step model and the pipes fitted to its
-points (below), 703 s with the 18,000-step model and the pipes fitted then, and 854 s with the
-36,000-step model, the pipes as they are fitted now and the utility parts.
+points (below), 703 s with the 18,000-step model and the pipes fitted then, 854 s with the
+36,000-step model and the utility parts, 1,039 s with the pipes following bends and cut where
+the network does not back them, and 1,108 s with the pipes as they are fitted now.
 The paper's figures are per class on another split (fine-tuned on
 Heating Area 1, tested on Heating Area 2: PointVector 86.7% Main Utility IoU), so they are not
 directly comparable. One training seed was measured. The training data is CC BY-NC 4.0, so are
@@ -171,7 +172,7 @@ cylinders to the network's utility points (2 cm voxels) that no found pipe expla
 other, each the better of two fits: one from the principal axis of the voxels left (starting
 from the circle of all of them and of each half across it), and one from 300 two-point
 hypotheses with their surface normals (RANSAC, as in Schnabel et al. 2007), which separates pipes
-lying side by side. A fit is kept with at least 100 voxels within 1 cm of its surface (in their
+lying side by side. A fit is kept with at least 60 voxels within 1 cm of its surface (in their
 largest run, gaps under 0.3 m) that cover a quarter of the surface over their arc and run, a run
 longer than its diameter and 0.25 m, voxels on at least three 30° sectors and, for a run under
 0.4 m, at least 150 voxels; a group is left after three fits in a row that are no pipe. A
@@ -189,12 +190,23 @@ sagging or bending pipe or cable is no straight cylinder over its run); it is fo
 each end, 0.5 m at a time, while the marked voxels there form a pipe that passes inside that
 carried-on piece and overlaps no other pipe; and its run is carried on in 0.1 m steps, at most
 0.5 m past each end and not into another pipe, while the marked voxels within 1 cm of its
-surface fill 4 of 12 sectors of 30° with 2 voxels each. Last, the pieces that were not fitted
+surface fill 4 of 12 sectors of 30° with 2 voxels each. Before it is carried on, its axis follows
+the marked voxels: in 15 cm windows along its run the circle of its radius moves onto the voxels
+within 8 cm of its surface, twice over, and the pipe becomes the polyline through those centres
+(straight within 2 cm) when 1.02 times as many marked voxels lie on it. After that it is carried on
+in 0.2 m steps, up to 15 per end and up to the next pipe, while the circle moved onto the voxels
+ahead shifts under 4 cm, they span 4 sectors of 30° and half the voxels within 10 cm outside the
+circle are on it. Marked voxels still unexplained are split along their principal axis into tubes
+(85% within 2 cm of a circle over 4 sectors, at least 12 cm and 1.5 radii long); only tubes off
+every pipe are kept, in chains of at least 0.3 m whose farthest ends are at least half the chain's
+length apart (tubes zigzagging over a flat object are no cable). Last, the pieces that were not fitted
 again and still continue one another on the same cylinder are reported as one pipe: they cover
 the same surface. Fits at the trench rim (as for the
 search) are dropped only on fewer than 500 voxels, judged before they are cut into pieces. A pipe
 of the search is kept only where the network marks at least half of the points within 3 cm of
-its surface along its run. The rule that a crossing fit needs 1.5 times the marked voxels also
+its surface along its run. Each reported pipe then loses its 5 cm pieces where under 53% of the
+surface points only that piece explains (at least 4) reach a network probability of 0.5, the
+weakest 15% of them at a time; one dropped piece does not split a pipe, a longer stretch does. The rule that a crossing fit needs 1.5 times the marked voxels also
 drops real branches: in Water Area 3 Site 51 the fit finds a riser first (26 mm radius, 1.5 m),
 and the pipe it meets (85 mm, 1.1 m) crosses it with fewer marked voxels, so that pipe is
 reported only at analysis seeds where the search finds it. Letting pipes that cross at more than 45° both stay raised the held-out pipe-surface
@@ -213,6 +225,8 @@ annotated points within 3 cm of a reported pipe's surface, along its run:
 | same, with the pieces left on one cylinder reported as one pipe | 85.25% | 89.98% | 606 | 0 |
 | same, with the ground started from the scan's closed upper surface | 85.10% | 89.51% | 598 | 0 |
 | same, with a ring on one side of the trench moving only the ground's height | 84.71% | 89.20% | 594 | 0 |
+| same, following bends, tracing thin tubes and cutting off the stretches the network does not back | 89.52% | 92.43% | 946 | 0 |
+| same, then carrying each pipe past its ends while the network backs the surface ahead | 91.29% | 92.46% | 946 | 0 |
 | 113 test captures, pipe search | 28.67% | 80.86% | 204 | 27 |
 | same, plus pipes fitted to the 9,000-step network's points (scored once) | 71.91% | 83.89% | 660 | 0 |
 | same, with the 18,000-step network and the rule as it stands (scored once) | 82.66% | 87.61% | 1,613 | 0 |
@@ -220,6 +234,21 @@ annotated points within 3 cm of a reported pipe's surface, along its run:
 | same, with the pieces left on one cylinder reported as one pipe (scored once) | 81.65% | 88.11% | 1,359 | 0 |
 | same, with the ground started from the scan's closed upper surface (scored once) | 81.79% | 88.26% | 1,359 | 0 |
 | same, with a ring on one side of the trench moving only the ground's height (scored once) | 81.67% | 88.25% | 1,360 | 0 |
+| same, following bends, tracing thin tubes and cutting off the stretches the network does not back (scored once) | 84.44% | 91.75% | 2,164 | 0 |
+| same, then carrying each pipe past its ends while the network backs the surface ahead (scored once) | 86.08% | 91.78% | 2,164 | 0 |
+
+Following bends, tracing tubes and cutting off unbacked stretches gave 89.52–89.88% recall at
+92.34–92.66% precision over analysis seeds 0 to 3 on the held-out captures; the cut's threshold is
+the best F1 of 0.53, 0.65 and 0.8 there. It reports more, shorter pipes. Carrying each pipe on past
+its ends, 5 cm at a time and up to 0.3 m while 80% of the surface points ahead that no other pipe
+explains reach probability 0.5 (the best F1 of 0.53, 0.65 and 0.8 at seed 0), raised the pipes'
+recall to 91.29–91.76% over the same seeds, and the recall of pipes and parts by 0.22–0.27 points
+for 0.08–0.10 points of its precision. Of the annotated trench points the pipes and parts then
+cover on the held-out captures (92.68% precision at 95.68% recall), 53.6% lie within 3 cm of an
+annotated utility point and 18.1% only on the hidden lower half of a pipe; without the 27.3%
+farther away on upper halves precision would be 94.57%, and without the lower halves too 95.94%.
+On 16 empty synthetic trenches marked as utility throughout it fits no pipe; on three phone scans
+of rooms it reports 2 false pipes, as before these steps.
 
 The held-out rows use the models trained without those captures, the test rows those trained on
 all 197. Utility labels are unchanged by these pipes. The 36,000-step network raised both figures
@@ -342,6 +371,8 @@ held-out captures, a median of 25.5 per capture; with the 18,000-step network an
 | the points the parts add, alone | 10.37% | 96.29% | |
 | pipes and utility parts, both rounds, with the ground started from the closed upper surface | 95.50% | 90.38% | 1 (precision) |
 | pipes and utility parts, both rounds, with a ring on one side of the trench moving only the ground's height | 95.52% | 90.14% | 1 (precision) |
+| pipes and utility parts, both rounds, following bends, tracing tubes and cutting off unbacked stretches | 95.46% | 92.76% | 3 (precision) |
+| pipes and utility parts, both rounds, with the pipes carried on past their ends | 95.68% | 92.68% | 6 (precision) |
 | **113 test captures**, reported pipes, 18,000-step network (scored once before) | 82.66% | 87.61% | |
 | pipes and utility parts, first round (scored once) | 88.56% | 88.23% | 7 (precision) |
 | the points the parts add, alone | 5.90% | 97.90% | |
@@ -350,6 +381,8 @@ held-out captures, a median of 25.5 per capture; with the 18,000-step network an
 | the points the parts add, alone | 7.29% | 98.00% | |
 | pipes and utility parts, both rounds, with the ground started from the closed upper surface (scored once) | 88.88% | 88.96% | 5 (precision) |
 | pipes and utility parts, both rounds, with a ring on one side of the trench moving only the ground's height (scored once) | 88.88% | 88.97% | 5 (precision) |
+| pipes and utility parts, both rounds, following bends, tracing tubes and cutting off unbacked stretches (scored once) | 88.88% | 92.01% | 13 (precision) |
+| pipes and utility parts, both rounds, with the pipes carried on past their ends (scored once) | 89.28% | 91.94% | 13 (precision) |
 
 With the 18,000-step network no held-out capture's recall or precision got worse. Without the
 median-probability rule one box in Water Area 3 Site 11 (median 0.937) lowered that capture's

@@ -4,7 +4,7 @@ The pipe search fits cylinders among all trench points and finds about a quarter
 annotated utility points of the OpenTrench3D captures; the segmentation network marks most of
 them. Here each connected group of marked points (2 cm voxels) left after the search's pipes is
 fitted with cylinders, one after the other, and a fit is kept only when it looks like a pipe:
-100 voxels within 1 cm of its surface that cover a quarter of it over their arc and run, a run
+60 voxels within 1 cm of its surface that cover a quarter of it over their arc and run, a run
 longer than its diameter and an arc of at least 90°.
 Each cylinder is the better of two fits: one from the principal axis of the points left, and one
 from two-point hypotheses with their surface normals (RANSAC, as in Schnabel et al. 2007), which
@@ -18,19 +18,24 @@ most half a metre and replaced by them when a piece fitted again to the marked p
 fits them better: a sagging or bending pipe or cable is no straight cylinder over its run.
 Each pipe is then followed past its ends, a piece at a time, while the marked points there
 form a pipe that carries it on and that no other pipe explains, and its run is carried on over
-the marked points on its surface that still see it around. The pieces that were not fitted again
-and still continue one another on one cylinder are then reported as one pipe."""
+the marked points on its surface that still see it around. Before that, each pipe's axis follows
+its marked points in short windows and is carried on past its ends a step at a time; after it,
+the marked points left that form long thin tubes (a curved cable) are traced piece by piece. The
+pieces that were not fitted again and still continue one another on one cylinder are then
+reported as one pipe."""
 
 from __future__ import annotations
 
 import itertools
 import math
 from collections.abc import Callable
+from dataclasses import replace
 
 import numpy as np
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from scipy.spatial import cKDTree
+from scipy.spatial.distance import cdist
 
 from trenchtwin.core._detection.models import Pipe as DetectedPipe
 from trenchtwin.core._detection.pipes import (
@@ -65,10 +70,11 @@ _HYPOTHESES = 300
 _PARTNER_M = 0.25
 _SCORE_POINTS = 3000
 _NORMAL_COS = math.cos(math.radians(35.0))
-#: Inliers a pipe needs: 0.04 m² of its surface in 2 cm voxels. On a synthetic trench marked as
-#: utility throughout, every fit with fewer lay on the rough walls; 3 of the 234 pipes of the
-#: held-out development captures had fewer.
-_MIN_VOXELS = 100
+#: Inliers a pipe needs: 0.024 m² of its surface in 2 cm voxels. Over four analysis seeds of the
+#: held-out development captures, 60 instead of 100 covers 1.1-1.2 points more of the annotated
+#: pipe points at no lower precision; 16 empty synthetic trenches marked as utility throughout
+#: and a real excavation without pipes still give none.
+_MIN_VOXELS = 60
 #: Share of the surface over its arc and run a pipe's inlier voxels must cover: a cylinder fitted
 #: through several thin pipes has a few dense strips on a large surface.
 _VOXEL_M = 0.02
@@ -90,6 +96,8 @@ _EXPLAINED_M = 0.03
 #: beat 1 and 2 m, and 1.15 beat 1.0 and 1.05).
 _PIECE_M = 0.5
 _PIECE_GAIN = 1.15
+#: A piece of a pipe is not wider than the pipe by more than this: a wider fit is a bend in it.
+_PIECE_MAX_WIDER = 1.15
 #: Pieces a pipe is followed past each of its ends, at most.
 _MAX_STEPS = 10
 #: Length at each end of a piece that follows a pipe over which it may touch other pipes.
@@ -102,6 +110,48 @@ _JOIN_M = 0.05
 _EXTEND_STEP_M = 0.1
 _EXTEND_STEPS = 5
 _EXTEND_SECTORS = 4
+#: A pipe's axis then follows its marked voxels: in windows of 15 cm along its run, the circle of
+#: its radius moves onto the voxels within 8 cm of its surface, twice over, and the pipe is replaced
+#: by the polyline through those centres (straight within 2 cm) when more voxels lie on it.
+_FOLLOW_M = 0.15
+_FOLLOW_PASSES = 2
+_FOLLOW_BAND_M = 0.08
+_FOLLOW_MIN_VOXELS = 25
+#: The polyline must put this many times as many marked voxels on the surface: without a margin it
+#: also moves pipes the marked voxels say nothing about (a network that marks every point).
+_FOLLOW_GAIN = 1.02
+#: Moving a circle: voxels within a gate that narrows from 5 to 4 cm, at least this many of them.
+_CENTRE_MIN_VOXELS = 15
+_CENTRE_GATES_M = (0.05, 0.04)
+_POLYLINE_M = 0.02
+#: A pipe is carried on past its ends in steps of 20 cm while the circle moved onto the voxels
+#: ahead shifts under 4 cm and they span 4 sectors of 30°, up to the next pipe.
+_TRACK_M = 0.2
+_TRACK_STEPS = 15
+_TRACK_SHIFT_M = 0.04
+_TRACK_SECTORS = 4
+#: Half the voxels within 10 cm outside the circle must be on it: a slab touching a pipe past its
+#: end also fills a few sectors of the circle, but most of it lies off the circle.
+_TRACK_AROUND_M = 0.10
+_TRACK_SHARE = 0.5
+#: Marked voxels no pipe explains are split along their principal axis until each piece is a
+#: tube: 85% of it within 2 cm of a circle over 4 sectors, at least 12 cm and 1.5 radii long. Only
+#: tubes off every pipe, in chains (ends within 8 cm, under 60° apart) of at least 30 cm, are kept.
+#: A chain's farthest ends must be half its length apart: over the 40 held-out development
+#: captures chains span 0.55 to 1 of their length, a zigzag over a flat object in a phone scan of
+#: a room 0.41.
+_TUBE_MIN_VOXELS = 30
+_TUBE_SHARE = 0.85
+_TUBE_SECTORS = 4
+_TUBE_MIN_M = 0.12
+_TUBE_MAX_RADIUS_M = 0.25
+_TUBE_SPLITS = 7
+#: A tube's sections may bow this far off a straight line (see :func:`_bow`).
+_TUBE_BOW_M = 0.01
+_CHAIN_MIN_M = 0.3
+_CHAIN_SPAN = 0.5
+_CHAIN_GAP_M = 0.08
+_CHAIN_COS = 0.5
 #: pipes whose radii and axes differ by less than this lie on the same cylinder (see :func:`_join`)
 _SAME_M = 1e-6
 #: A run this short needs this many points: on the OpenTrench3D development captures used to
@@ -368,7 +418,11 @@ def segmented_pipes(
                 break
         _fit_pieces(points, normals, r_bounds, min_points, rng, pool, alive)
         _grow(points, normals, r_bounds, min_points, rng, pool, alive)
+        for _ in range(_FOLLOW_PASSES):
+            _follow(points, pool, alive)
         _extend(points, pool, alive)
+        _track(points, pool, alive)
+        _tubes(points, pool, alive, r_bounds)
         _join(pool, alive)
     added = [p for p, a in zip(pool[len(found) :], alive[len(found) :], strict=True) if a]
     return added, [i for i in range(len(found)) if not alive[i]]
@@ -471,7 +525,9 @@ def _fit_pieces(
         n = math.ceil(float(np.linalg.norm(end - start)) / _PIECE_M)
         if n < 2:
             continue
-        pieces, refitted = [], False
+        pieces: list[DetectedPipe] = []
+        again: list[bool] = []
+        refitted = False
         for k in range(n):
             piece = _piece(
                 pool[i], start + (end - start) * k / n, start + (end - start) * (k + 1) / n
@@ -486,12 +542,24 @@ def _fit_pieces(
                 if hypothesis is not None:
                     fits.append(hypothesis)
                 for fit, _ in fits:
-                    if fit is not None and _overlaps(fit, [piece]):
+                    if (
+                        fit is not None
+                        and fit.radius <= _PIECE_MAX_WIDER * pool[i].radius
+                        and _overlaps(fit, [piece])
+                    ):
                         mine = _support(fit, points, tol)
                         if mine > _PIECE_GAIN * best_support:
                             best, best_support, refitted = fit, mine, True
             pieces.append(best)
+            again.append(best is not piece)
         if refitted:
+            if 2 * sum(again) >= len(pieces):  # the pieces left keep the width of the others
+                width = float(
+                    np.median([p.radius for p, a in zip(pieces, again, strict=True) if a])
+                )
+                pieces = [
+                    p if a else replace(p, radius=width) for p, a in zip(pieces, again, strict=True)
+                ]
             alive[i] = False
             pool.extend(pieces)
             alive.extend([True] * len(pieces))
@@ -560,6 +628,337 @@ def _trimmed(pipe: DetectedPipe) -> DetectedPipe:
     length = float(np.linalg.norm(end - start))
     cut = min(_JOIN_M, length / 4) / length
     return _piece(pipe, start + cut * (end - start), end - cut * (end - start))
+
+
+def _centre_on(q: np.ndarray, radius: float) -> np.ndarray | None:
+    """Where a circle of ``radius`` starting at the origin settles on the 2-D points ``q``; ``None``
+    when too few points stay near it or it leaves :data:`_FOLLOW_BAND_M`."""
+    centre = np.zeros(2)
+    gate, floor = _CENTRE_GATES_M
+    for _ in range(12):
+        d = q - centre
+        r = np.linalg.norm(d, axis=1) + 1e-9
+        res = r - radius
+        ok = np.abs(res) < gate
+        if ok.sum() < _CENTRE_MIN_VOXELS:
+            return None
+        j = d[ok] / r[ok, None]
+        step = np.linalg.solve(j.T @ j + 0.01 * int(ok.sum()) * np.eye(2), j.T @ res[ok])
+        centre += step
+        gate = max(floor, gate * 0.85)
+        if np.linalg.norm(step) < 1e-4:
+            break
+    return centre if np.linalg.norm(centre) < _FOLLOW_BAND_M else None
+
+
+def _polyline(pipe: DetectedPipe, along: np.ndarray, path: np.ndarray) -> list[DetectedPipe]:
+    """Pieces of ``pipe`` along ``path`` (stations ``along``), dropping the vertices within
+    :data:`_POLYLINE_M` of the line between their neighbours (Douglas-Peucker)."""
+    keep, stack = [0, len(path) - 1], [(0, len(path) - 1)]
+    while stack:
+        a, b = stack.pop()
+        if b - a < 2:
+            continue
+        t = (along[a + 1 : b] - along[a]) / (along[b] - along[a])
+        off = np.linalg.norm(path[a + 1 : b] - (path[a] + t[:, None] * (path[b] - path[a])), axis=1)
+        worst = int(np.argmax(off))
+        if off[worst] > _POLYLINE_M:
+            m = a + 1 + worst
+            keep.append(m)
+            stack += [(a, m), (m, b)]
+    keep.sort()
+    return [
+        _piece(pipe, path[a], path[b])
+        for a, b in itertools.pairwise(keep)
+        if np.linalg.norm(path[b] - path[a]) > 1e-3
+    ]
+
+
+def _follow(points: np.ndarray, pool: list[DetectedPipe], alive: list[bool]) -> None:
+    """Replace each pipe of ``pool`` by a polyline through the centres of its marked voxels, in
+    windows of :data:`_FOLLOW_M`, when more of them lie on it."""
+    for i in range(len(pool)):
+        if not alive[i]:
+            continue
+        pipe = pool[i]
+        start = np.asarray(pipe.start, dtype=np.float64)
+        end = np.asarray(pipe.end, dtype=np.float64)
+        length = float(np.linalg.norm(end - start))
+        if length < 1e-3:
+            continue
+        axis = (end - start) / length
+        _, _, lateral, up = _across(start, axis)
+        rel = points - start
+        u = rel @ axis
+        q = np.column_stack([rel @ lateral, rel @ up])
+        near = (
+            (u >= -0.02)
+            & (u <= length + 0.02)
+            & (np.abs(np.linalg.norm(q, axis=1) - pipe.radius) < _FOLLOW_BAND_M)
+        )
+        if near.sum() < _FOLLOW_MIN_VOXELS:
+            continue
+        edges = np.linspace(0.0, length, max(1, round(length / _FOLLOW_M)) + 1)
+        stations: list[float] = []
+        centres: list[np.ndarray] = []
+        for lo, hi in itertools.pairwise(edges):
+            window = near & (u >= lo) & (u < hi)
+            if window.sum() < _FOLLOW_MIN_VOXELS:
+                continue
+            centre = _centre_on(q[window], pipe.radius)
+            if centre is not None:
+                stations.append(float(lo + hi) / 2)
+                centres.append(centre)
+        if not centres:
+            continue
+        along = np.r_[0.0, stations, length]
+        offset = np.vstack([centres[0], *centres, centres[-1]])
+        path = start + along[:, None] * axis + offset[:, :1] * lateral + offset[:, 1:] * up
+        pieces = _polyline(pipe, along, path)
+        hit = np.zeros(len(points), dtype=bool)
+        for piece in pieces:
+            hit |= _near(piece, points, _EXPLAINED_M)
+        if pieces and hit.sum() > _FOLLOW_GAIN * _near(pipe, points, _EXPLAINED_M).sum():
+            alive[i] = False
+            pool.extend(pieces)
+            alive.extend([True] * len(pieces))
+
+
+def _track_step(
+    points: np.ndarray,
+    left: np.ndarray,
+    tip: DetectedPipe,
+    heading: np.ndarray,
+    others: list[DetectedPipe],
+) -> tuple[DetectedPipe | None, bool]:
+    """The next piece past ``tip`` along ``heading`` and whether tracking goes on after it. A
+    piece must explain some of the voxels ``left``: it would only double a pipe otherwise."""
+    ends = (np.asarray(tip.start, dtype=np.float64), np.asarray(tip.end, dtype=np.float64))
+    axis = (ends[1] - ends[0]) / np.linalg.norm(ends[1] - ends[0])
+    axis = axis if float(axis @ heading) >= 0.0 else -axis
+    front = max(ends, key=lambda e: float(e @ axis))
+    _, _, lateral, up = _across(front, axis)
+    rel = points - front
+    u = rel @ axis
+    window = (u >= 0.0) & (u < _TRACK_M)
+    if window.sum() < _FOLLOW_MIN_VOXELS:
+        return None, False
+    q = np.column_stack([rel[window] @ lateral, rel[window] @ up])
+    on = np.abs(np.linalg.norm(q, axis=1) - tip.radius) < 0.05
+    if on.sum() < _FOLLOW_MIN_VOXELS:
+        return None, False
+    centre = _centre_on(q[on], tip.radius)
+    if centre is None or np.linalg.norm(centre) > _TRACK_SHIFT_M:
+        return None, False
+    d = q[on] - centre
+    close = np.abs(np.linalg.norm(d, axis=1) - tip.radius) < 0.02
+    around = np.linalg.norm(q, axis=1) < tip.radius + _TRACK_AROUND_M
+    if close.sum() < _FOLLOW_MIN_VOXELS or close.sum() < _TRACK_SHARE * around.sum():
+        return None, False
+    angle = np.arctan2(d[close, 1], d[close, 0])
+    sectors = np.bincount(((angle + np.pi) / (np.pi / 6)).astype(int) % 12, minlength=12)
+    if int((sectors >= 2).sum()) < _TRACK_SECTORS:
+        return None, False
+    stop = front + _TRACK_M * axis + centre[0] * lateral + centre[1] * up
+    piece = _piece(tip, front, stop)
+    if not _overlaps(_trimmed(piece), others):
+        enough = _near(piece, left, _EXPLAINED_M).sum() >= _CENTRE_MIN_VOXELS
+        return (piece, True) if enough else (None, False)
+    for share in (0.75, 0.5):  # up to the pipe ahead, 10 cm at least
+        short = _piece(tip, front, front + share * (stop - front))
+        if not _overlaps(_trimmed(short), others):
+            enough = _near(short, left, _EXPLAINED_M).sum() >= _CENTRE_MIN_VOXELS
+            return (short if enough else None), False
+    return None, False
+
+
+def _track(points: np.ndarray, pool: list[DetectedPipe], alive: list[bool]) -> None:
+    """Carry each pipe of ``pool`` on past both ends over the marked voxels there, a step at a
+    time (see :data:`_TRACK_M`), and add what it gained as a polyline."""
+    explained = np.zeros(len(points), dtype=bool)
+    for pipe, kept in zip(pool, alive, strict=True):
+        if kept:
+            explained |= _near(pipe, points, _EXPLAINED_M)
+    for i in range(len(pool)):
+        if not alive[i]:
+            continue
+        for sign in (1.0, -1.0):
+            tip = pool[i]
+            left = points[~explained]
+            heading = sign * (np.asarray(tip.end, float) - np.asarray(tip.start, float))
+            others = [o for j, (o, a) in enumerate(zip(pool, alive, strict=True)) if a and j != i]
+            grown: list[DetectedPipe] = []
+            for _ in range(_TRACK_STEPS):
+                piece, more = _track_step(points, left, tip, heading, others)
+                if piece is not None:
+                    grown.append(piece)
+                    tip = piece
+                    heading = np.asarray(piece.end, float) - np.asarray(piece.start, float)
+                if not more:
+                    break
+            if grown:
+                path = np.array([grown[0].start, *(g.end for g in grown)], dtype=np.float64)
+                along = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))]
+                pieces = _polyline(pool[i], along, path)
+                for piece in pieces:
+                    explained |= _near(piece, points, _EXPLAINED_M)
+                pool.extend(pieces)
+                alive.extend([True] * len(pieces))
+
+
+def _free_circle(q: np.ndarray, r_bounds: tuple[float, float]) -> tuple[np.ndarray, float] | None:
+    """Centre and radius of the circle through the 2-D points ``q``, gated, or ``None``."""
+    low, high = r_bounds[0], min(r_bounds[1], _TUBE_MAX_RADIUS_M)
+    cx, cy, r0 = _circle(q)
+    centre = np.array([cx, cy], dtype=np.float64)
+    radius = float(np.clip(r0, low, high))
+    gate = 0.05
+    for _ in range(12):
+        d = q - centre
+        r = np.linalg.norm(d, axis=1) + 1e-9
+        res = r - radius
+        ok = np.abs(res) < gate
+        if ok.sum() < 12:
+            return None
+        a = np.column_stack([d[ok] / r[ok, None], np.ones(int(ok.sum()))])
+        step = np.linalg.solve(a.T @ a + 1e-3 * int(ok.sum()) * np.eye(3), a.T @ res[ok])
+        centre += step[:2]
+        radius = float(np.clip(radius + step[2], low, high))
+        gate = max(0.025, gate * 0.85)
+        if np.linalg.norm(step) < 1e-4:
+            break
+    return centre, radius
+
+
+def _bow(u: np.ndarray, q: np.ndarray) -> float:
+    """How far the middle third of the 2-D sections ``q`` along ``u`` lies off the line between
+    the outer two: a bent thin cable also fits one wide circle, but its sections wander."""
+    third = np.digitize(u, np.quantile(u, [1 / 3, 2 / 3]))
+    if len(np.unique(third)) < 3:
+        return 0.0
+    first, middle, last = (q[third == k].mean(axis=0) for k in range(3))
+    return float(np.linalg.norm(middle - (first + last) / 2))
+
+
+def _tube_pieces(
+    points: np.ndarray,
+    idx: np.ndarray,
+    r_bounds: tuple[float, float],
+    out: list[DetectedPipe],
+    depth: int = 0,
+) -> None:
+    """Append to ``out`` the tubes of the voxels ``idx``, halving them along their principal axis
+    until each piece is one (see :data:`_TUBE_SHARE`)."""
+    if len(idx) < _TUBE_MIN_VOXELS or depth > _TUBE_SPLITS:
+        return
+    x = points[idx]
+    middle = x.mean(axis=0)
+    vecs = np.linalg.eigh(np.cov((x - middle).T))[1]
+    axis, a, b = vecs[:, 2], vecs[:, 1], vecs[:, 0]
+    rel = x - middle
+    u = rel @ axis
+    span = float(np.ptp(u))
+    q = np.column_stack([rel @ a, rel @ b])
+    circle = _free_circle(q, r_bounds)
+    if circle is not None:
+        centre, radius = circle
+        d = q - centre
+        res = np.linalg.norm(d, axis=1) - radius
+        close = np.abs(res) < 0.02
+        angle = np.arctan2(d[close, 1], d[close, 0])
+        sectors = np.bincount(((angle + np.pi) / (np.pi / 6)).astype(int) % 12, minlength=12)
+        if (
+            close.mean() >= _TUBE_SHARE
+            and _bow(u, q) < _TUBE_BOW_M
+            and int((sectors >= 2).sum()) >= _TUBE_SECTORS
+            and span >= max(_TUBE_MIN_M, 1.5 * radius)
+        ):
+            base = middle + centre[0] * a + centre[1] * b
+            lo, hi = np.percentile(u[close], [1, 99])
+            start, end = base + lo * axis, base + hi * axis
+            out.append(
+                DetectedPipe(
+                    axis_point=(start + end) / 2,
+                    direction=(end - start) / np.linalg.norm(end - start),
+                    radius=radius,
+                    start=start,
+                    end=end,
+                    n_inliers=int(close.sum()),
+                    rms_error=float(np.sqrt(np.mean(res[close] ** 2))),
+                )
+            )
+            return
+    if span > _TUBE_MIN_M:
+        half = np.median(u)
+        _tube_pieces(points, idx[u < half], r_bounds, out, depth + 1)
+        _tube_pieces(points, idx[u >= half], r_bounds, out, depth + 1)
+
+
+def _on_a_pipe(tube: DetectedPipe, pipes: list[DetectedPipe]) -> bool:
+    """True when the middle of ``tube`` lies inside a pipe or within 6 cm of its surface: the
+    voxels there belong to that pipe, and a thin cylinder on them would report a pipe that is not
+    there."""
+    x = (np.asarray(tube.start, float) + np.asarray(tube.end, float)) / 2
+    for other in pipes:
+        a = np.asarray(other.start, float)
+        run = np.asarray(other.end, float) - a
+        squared = float(run @ run)
+        if squared < 1e-9:
+            continue
+        t = float((x - a) @ run / squared)
+        if -0.1 <= t <= 1.1 and np.linalg.norm(x - (a + t * run)) < other.radius + 0.06:
+            return True
+    return False
+
+
+def _long_chains(tubes: list[DetectedPipe]) -> list[DetectedPipe]:
+    """The ``tubes`` in chains at least :data:`_CHAIN_MIN_M` long that run somewhere (see
+    :data:`_CHAIN_SPAN`)."""
+    if not tubes:
+        return []
+    starts = np.array([t.start for t in tubes], dtype=np.float64)
+    ends = np.array([t.end for t in tubes], dtype=np.float64)
+    lengths = np.linalg.norm(ends - starts, axis=1)
+    dirs = (ends - starts) / lengths[:, None]
+    gap = np.stack(
+        [cdist(starts, starts), cdist(starts, ends), cdist(ends, starts), cdist(ends, ends)]
+    ).min(axis=0)
+    linked = (np.abs(dirs @ dirs.T) >= _CHAIN_COS) & (gap < _CHAIN_GAP_M)
+    _, group = connected_components(coo_matrix(linked), directed=False)
+    total = np.bincount(group, lengths)
+    tips = np.vstack([starts, ends])
+    of_tip = np.tile(group, 2)
+    span = [float(cdist(tips[of_tip == g], tips[of_tip == g]).max()) for g in range(len(total))]
+    return [
+        t
+        for t, g in zip(tubes, group, strict=True)
+        if total[g] >= _CHAIN_MIN_M and span[g] >= _CHAIN_SPAN * total[g]
+    ]
+
+
+def _tubes(
+    points: np.ndarray,
+    pool: list[DetectedPipe],
+    alive: list[bool],
+    r_bounds: tuple[float, float],
+) -> None:
+    """Add to ``pool`` the long thin tubes among the marked voxels no pipe explains."""
+    left = np.ones(len(points), dtype=bool)
+    pipes = [p for p, a in zip(pool, alive, strict=True) if a]
+    for pipe in pipes:
+        left &= ~_near(pipe, points, _EXPLAINED_M)
+    idx = np.flatnonzero(left)
+    if len(idx) < _TUBE_MIN_VOXELS:
+        return
+    pairs = cKDTree(points[idx]).query_pairs(_LINK_M, output_type="ndarray")
+    graph = coo_matrix((np.ones(len(pairs)), (pairs[:, 0], pairs[:, 1])), shape=(len(idx),) * 2)
+    _, group = connected_components(graph, directed=False)
+    tubes: list[DetectedPipe] = []
+    for g in np.flatnonzero(np.bincount(group) >= _TUBE_MIN_VOXELS):
+        _tube_pieces(points, idx[group == g], r_bounds, tubes)
+    kept = _long_chains([t for t in tubes if not _on_a_pipe(t, pipes)])
+    pool.extend(kept)
+    alive.extend([True] * len(kept))
 
 
 def _extend(points: np.ndarray, pool: list[DetectedPipe], alive: list[bool]) -> None:

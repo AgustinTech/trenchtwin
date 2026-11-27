@@ -113,6 +113,24 @@ _RIM_SEGMENTED_VOXELS = 500
 #: within 3 cm of its surface is marked as utility. Over the 40 held-out development captures
 #: this cost 0.01 points of the pipe surfaces' coverage and gave 2.37 points more precision.
 _MIN_MARKED_SHARE = 0.5
+#: With the network's probabilities, each pipe is judged in pieces this long (m) ...
+_TRIM_PIECE_M = 0.05
+#: ... and loses those where under this share of the surface points only they explain (at least
+#: _TRIM_MIN_POINTS) reach _TRIM_SURE, the weakest _TRIM_ROUND of them at a time. Chosen on the
+#: best F1 of 0.53, 0.65 and 0.8 over the 40 held-out development captures, four analysis seeds:
+#: 0.92 points less recall of the pipe surfaces, 2.23 points more precision.
+_TRIM_SHARE = 0.53
+_TRIM_SURE = 0.5
+_TRIM_MIN_POINTS = 4
+_TRIM_ROUND = 0.15
+#: ... and is carried on past its ends, one piece at a time and up to _CARRY_M (m), while this share
+#: of the next piece's surface points that no other pipe explains (at least _CARRY_MIN_POINTS)
+#: reach _TRIM_SURE. Chosen on the best F1 of 0.53, 0.65 and 0.8 over the 40 held-out development
+#: captures; over four analysis seeds it gave 1.85 points more recall of the pipes alone, 0.25
+#: with the parts, and 0.09 points less precision.
+_CARRY_M = 0.3
+_CARRY_SHARE = 0.8
+_CARRY_MIN_POINTS = 6
 #: Largest share of a fitted cylinder's surface count observed inside it (an earth bank or a
 #: floor-wall corner fitted as a large pipe encloses material; a pipe is hollow to the scanner)
 _MAX_ENCLOSED = 0.02
@@ -1684,10 +1702,13 @@ def _segmented_utilities(
     config: AnalysisConfig,
     xyz: np.ndarray,
     marked: np.ndarray,
+    prob: np.ndarray,
 ) -> list[Utility]:
     """``utilities`` and those fitted to the network's utility points (2 cm voxels) that they do
     not explain, without the ones a better supported fit replaces or whose surface points
-    (``xyz``) are mostly not ``marked`` (:data:`_MIN_MARKED_SHARE`), numbered anew. A fit at the
+    (``xyz``) are mostly not ``marked`` (:data:`_MIN_MARKED_SHARE`), without the stretches the
+    network's ``prob`` does not back (see :func:`_trimmed`) and carried on where it backs more
+    (see :func:`_carried_on`), numbered anew. A fit at the
     trench rim (see :func:`_at_the_rim`) is kept only on :data:`_RIM_SEGMENTED_VOXELS` voxels:
     in the held-out development captures where the rim check dropped fits on more, 70-93% of
     the annotated points on their surfaces were utility, on fewer 0-30%."""
@@ -1722,7 +1743,143 @@ def _segmented_utilities(
         if i not in replaced and _marked_share(u, xyz, marked) >= _MIN_MARKED_SHARE
     ]
     added = _utilities_from_pipes(pipes, det.frame, det.length, det.surface)
-    return [replace(u, id=f"U{i}") for i, u in enumerate(kept + added, start=1)]
+    trimmed = _trimmed(kept + added, xyz, prob, det.frame, det.length, det.surface)
+    carried = _carried_on(trimmed, xyz, prob, det.frame, det.length, det.surface)
+    return [replace(u, id=f"U{i}") for i, u in enumerate(carried, start=1)]
+
+
+def _carried_on(
+    utilities: list[Utility],
+    xyz: np.ndarray,
+    prob: np.ndarray,
+    frame: TrenchFrame,
+    length: float,
+    ground: GroundSurface,
+) -> list[Utility]:
+    """``utilities`` with each run carried on past its ends while the network backs the surface
+    ahead that no other pipe explains (see :data:`_CARRY_SHARE`); a pipe that does not move is
+    returned as the same object."""
+    taken = np.zeros(len(xyz), dtype=np.int32)
+    for u in utilities:
+        taken[_surface_points(u, xyz, 0.0)[0]] += 1
+    out: list[Utility] = []
+    for u in utilities:
+        on, along, d = _surface_points(u, xyz, _CARRY_M)
+        half = u.visible_length / 2
+        inside = np.abs(along) <= half
+        free = taken[on] == inside.astype(np.int32)
+        sure = prob[on] >= _TRIM_SURE
+        hi = _carried_to(along, free, sure, half)
+        lo = _carried_to(-along, free, sure, half)
+        if hi == half and lo == half:
+            out.append(u)
+            continue
+        pipe = DetectedPipe(
+            axis_point=u.axis_point + d * (hi - lo) / 2,
+            direction=d,
+            radius=u.radius,
+            start=u.axis_point - d * lo,
+            end=u.axis_point + d * hi,
+            n_inliers=max(1, round(u.inliers * (hi + lo) / u.visible_length)),
+            rms_error=u.rmse,
+        )
+        out.extend(_utilities_from_pipes([pipe], frame, length, ground))
+        taken[on[(along >= -lo) & (along <= hi) & ~inside]] += 1
+    return out
+
+
+def _surface_points(
+    u: Utility, xyz: np.ndarray, margin: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Indices of the points within 3 cm of ``u``'s surface, along its run and ``margin`` (m) past
+    each end, their position along the axis from its centre, and the unit axis."""
+    d = u.direction / np.linalg.norm(u.direction)
+    rel = xyz - u.axis_point
+    along = rel @ d
+    near = np.flatnonzero(np.abs(along) <= u.visible_length / 2 + margin)
+    radial = np.linalg.norm(rel[near] - np.outer(along[near], d), axis=1)
+    keep = np.abs(radial - u.radius) <= 0.03
+    return near[keep], along[near][keep], d
+
+
+def _carried_to(s: np.ndarray, free: np.ndarray, sure: np.ndarray, edge: float) -> float:
+    """How far along ``s`` a run ending at ``edge`` goes on (see :data:`_CARRY_SHARE`)."""
+    for _ in range(round(_CARRY_M / _TRIM_PIECE_M)):
+        piece = free & (s > edge) & (s <= edge + _TRIM_PIECE_M)
+        if piece.sum() < _CARRY_MIN_POINTS or sure[piece].mean() < _CARRY_SHARE:
+            break
+        edge += _TRIM_PIECE_M
+    return edge
+
+
+def _trimmed(
+    utilities: list[Utility],
+    xyz: np.ndarray,
+    prob: np.ndarray,
+    frame: TrenchFrame,
+    length: float,
+    ground: GroundSurface,
+) -> list[Utility]:
+    """``utilities`` without their :data:`_TRIM_PIECE_M` pieces the network does not back (see
+    :data:`_TRIM_SHARE`). Points another piece also explains do not count: dropping the piece
+    would leave them on a pipe. A pipe cut into runs is reported as one utility per run; a single
+    dropped piece does not split it."""
+    if not utilities:
+        return []
+    hits, pieces, first = [], [], [0]
+    for u in utilities:
+        d = u.direction / np.linalg.norm(u.direction)
+        rel = xyz - u.axis_point
+        along = rel @ d
+        near = np.flatnonzero(np.abs(along) <= u.visible_length / 2)
+        radial = np.linalg.norm(rel[near] - np.outer(along[near], d), axis=1)
+        on = near[np.abs(radial - u.radius) <= 0.03]
+        n = max(1, round(u.visible_length / _TRIM_PIECE_M))
+        edges = np.linspace(-u.visible_length / 2, u.visible_length / 2, n + 1)
+        piece = np.clip(np.searchsorted(edges, along[on], side="right") - 1, 0, n - 1)
+        hits.append(on)
+        pieces.append(first[-1] + piece)
+        first.append(first[-1] + n)
+    surface, points = np.unique(np.concatenate(hits), return_inverse=True)
+    piece_of = np.concatenate(pieces)
+    sure = prob[surface] >= _TRIM_SURE
+    alive = np.ones(first[-1], dtype=bool)
+    while True:
+        live = alive[piece_of]
+        own = live & (np.bincount(points[live], minlength=len(surface))[points] == 1)
+        total = np.bincount(piece_of[own], minlength=len(alive))
+        backed = np.bincount(piece_of[own], weights=sure[points[own]], minlength=len(alive))
+        share = backed / np.maximum(total, 1)
+        weak = np.flatnonzero(alive & (total >= _TRIM_MIN_POINTS) & (share < _TRIM_SHARE))
+        if not weak.size:
+            break
+        worst_first = weak[np.argsort(share[weak], kind="stable")]
+        alive[worst_first[: max(1, int(_TRIM_ROUND * weak.size))]] = False
+
+    out: list[Utility] = []
+    for i, u in enumerate(utilities):
+        n = first[i + 1] - first[i]
+        left = np.flatnonzero(alive[first[i] : first[i + 1]])
+        if not left.size:
+            continue
+        d = u.direction / np.linalg.norm(u.direction)
+        for run in np.split(left, np.flatnonzero(np.diff(left) > 2) + 1):
+            if run[0] == 0 and run[-1] == n - 1:
+                out.append(u)
+                continue
+            lo = u.visible_length * (run[0] / n - 0.5)
+            hi = u.visible_length * ((run[-1] + 1) / n - 0.5)
+            piece_pipe = DetectedPipe(
+                axis_point=u.axis_point + d * (lo + hi) / 2,
+                direction=d,
+                radius=u.radius,
+                start=u.axis_point + d * lo,
+                end=u.axis_point + d * hi,
+                n_inliers=max(1, round(u.inliers * (hi - lo) / u.visible_length)),
+                rms_error=u.rmse,
+            )
+            out.extend(_utilities_from_pipes([piece_pipe], frame, length, ground))
+    return out
 
 
 def _marked_share(u: Utility, xyz: np.ndarray, marked: np.ndarray) -> float:
@@ -2000,7 +2157,7 @@ def run_pipeline(cloud: PointCloud, config: AnalysisConfig) -> Analysis:
             inv = inv.ravel()
             vox = np.stack([np.bincount(inv, pts[:, i]) for i in range(3)], axis=1) / cnt[:, None]
             utilities = _segmented_utilities(
-                vox, utilities, det, left, right, config, local, marked
+                vox, utilities, det, left, right, config, local, marked, prob
             )
             parts = _utility_parts(local, prob, utilities, det)
         t1 = _tick("segmentation", t1)
